@@ -1,0 +1,53 @@
+name: Launcher checks
+
+on:
+  push:
+    branches: [dev, main, "release/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Python errors (ruff)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install ruff==0.17.6
+      # Only real errors: syntax errors, undefined names, invalid comparisons and statements (E9, F63, F7, F82).
+      # Style warnings such as unused imports are left out on purpose.
+      - run: ruff check --select E9,F63,F7,F82 --output-format github .
+
+  tests:
+    name: Launcher tests (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        # 3.12 is the launcher's minimum; 3.14 is what Install.bat ships (and runs the Zstandard NUP tests).
+        python: ["3.12", "3.14"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Run tests (Windows)
+        if: runner.os == 'Windows'
+        # The runner's default TEMP is an 8.3 short path (C:\Users\RUNNER~1\...), while the launcher stores resolved
+        # long paths, so tests comparing the two fail. A long-path temporary folder matches a player's PC.
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: python -B -m unittest discover -s launcher/tests
+      - name: Run tests (Linux, virtual display for Tk)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python -B -m unittest discover -s launcher/tests
