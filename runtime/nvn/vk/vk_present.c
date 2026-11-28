@@ -508,7 +508,7 @@ static int present_one(const pq_item *it) {
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL};
     vkBeginCommandBuffer(f->cb, &bi);
     int ow = 0, oh = 0, ox = 0, oy = 0;
-    int corner = it->serial && g_p.ov_pipe && g_p.ov_view && f->ov_buf && f->ov_mem.map ? fps_overlay() : -1;
+    int corner = it->serial && g_p.ov_pipe && g_p.ov_view && f->ov_ds && f->ov_buf ? fps_overlay() : -1;
     if (corner >= 0) {
         int margin = g_fps.font_size / 2;
         if ((uint32_t)(g_fps.width + 2 * margin) <= g_p.ext.width &&
@@ -729,17 +729,18 @@ int vkp_init(int mode) {
         VkFenceCreateInfo fc = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}; vkCreateFence(g_vk.dev, &fc, NULL, &f->fence);
         VkDescriptorSetAllocateInfo da = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, g_p.dp, 1, &g_p.dsl};
         vkAllocateDescriptorSets(g_vk.dev, &da, &f->ds);
-        vkAllocateDescriptorSets(g_vk.dev, &da, &f->ov_ds);
+        if (vkAllocateDescriptorSets(g_vk.dev, &da, &f->ov_ds) != VK_SUCCESS) continue;
         VkBufferCreateInfo obi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, (VkDeviceSize)OVW * OVH * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL};
         if (vkCreateBuffer(g_vk.dev, &obi, NULL, &f->ov_buf) == VK_SUCCESS) {
             VkMemoryRequirements obr; vkGetBufferMemoryRequirements(g_vk.dev, f->ov_buf, &obr);
             if (vk_alloc_mem(&obr, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0, &f->ov_mem) || !f->ov_mem.map ||
                 vkBindBufferMemory(g_vk.dev, f->ov_buf, f->ov_mem.mem, f->ov_mem.off) != VK_SUCCESS) {
                 vkDestroyBuffer(g_vk.dev, f->ov_buf, NULL); f->ov_buf = VK_NULL_HANDLE;
+                if (f->ov_mem.mem) vk_free_mem(&f->ov_mem);
             }
         }
     }
-    {   // the overlay image (sampled; written by a copy each frame it shows)
+    {   // the overlay image (uploaded when the counter text changes)
         VkImageCreateInfo oic = ic; oic.format = VK_FORMAT_B8G8R8A8_UNORM; oic.extent = (VkExtent3D){OVW, OVH, 1};
         VkMemoryRequirements omr;
         if (vkCreateImage(g_vk.dev, &oic, NULL, &g_p.ov_img) == VK_SUCCESS) {
