@@ -4,10 +4,16 @@ The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
 ## v0.1.6.1 (unreleased)
 
+[Draft release notes](docs/RELEASE_NOTES_v0.1.6.1.md) · [Validation and settings compatibility](docs/VALIDATION_v0.1.6.1.md)
+
 - Fixed the installation folder picker. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/25).
 - Liftoff previews a NUP's game, publisher, packages and display versions, and explains when the base game is required. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/26).
 - Liftoff accepts NUP package metadata stored between the table of contents and the file data. Thanks to [mario841859784](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/30).
 - Added launcher checks on Windows and Linux with Python 3.12 and 3.14. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/27).
+
+- Added an FPS counter, initially contributed by KingsmanZer0, and live presentation settings on Windows and X11.
+- Added verified retries and offline decoder source reuse for shader preparation.
+- Retained occlusion queries at high usage and added audio output recovery and diagnostics.
 
 ## v0.1.6
 
