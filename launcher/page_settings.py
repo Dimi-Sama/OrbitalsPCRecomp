@@ -4,7 +4,7 @@
 import re
 
 from . import dialogs, graphics, navigation
-from .core import (BUTTON_LAYOUTS, DEFAULT_SETTINGS, GYRO_BUTTONS, GYRO_BUTTON_MODES, GYRO_MODES, GYRO_SENSITIVITIES,
+from .core import (BUTTON_LAYOUTS, DEFAULT_SETTINGS, FPS_COUNTER_CORNERS, GYRO_BUTTONS, GYRO_BUTTON_MODES, GYRO_MODES, GYRO_SENSITIVITIES,
                    LOG, WINDOWS, LauncherError, gamepad_inventory, gpu_writeback_mode, graphics_settings)
 from .look import native_size
 from .neo import motion_allowed
@@ -12,7 +12,8 @@ from .rows import Rows
 
 PRESET_OF_MODE_LABELS = {"TV": "1920×1080 (TV)", "Portable": "1600×900 (handheld)"}
 REMOVED = object()   # a setting taken out of the profile: its default again
-DISPLAY_KEYS = ("fps", "mode", "display", "size", "upscale", "vsync", "tv_resolution", "stretch_wide")
+DISPLAY_KEYS = ("fps", "mode", "display", "size", "upscale", "vsync", "tv_resolution", "stretch_wide", "fps_counter",
+                "fps_counter_corner")
 
 
 def mode_label(mode):
@@ -76,6 +77,10 @@ class GraphicsPage(SettingsPage):
         rows.choice("Frame rate", graphics.FPS_CHOICES, describe=self.fps_text, enabled=free, **setting("fps"))
         rows.switch("VSync", describe="The picture waits for the monitor, so it does not tear. Off: the lowest delay.",
                     enabled=free, **setting("vsync"))
+        rows.switch("FPS counter", describe="Shows the frames per second in a corner of the game window. "
+                    "F10 in the game turns it on or off too.", enabled=free, **setting("fps_counter"))
+        rows.choice("Counter position", FPS_COUNTER_CORNERS, describe="The corner of the game window the FPS counter sits in.",
+                    indent=True, enabled=lambda: free() and self.app.settings()["fps_counter"], **setting("fps_counter_corner"))
         rows.group("Display")
         tv_resolution = self.get("tv_resolution")
         aspect = lambda: graphics.tv_aspect_ratio(tv_resolution())

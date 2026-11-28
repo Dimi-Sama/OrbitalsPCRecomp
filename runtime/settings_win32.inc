@@ -4,16 +4,17 @@
 
 enum { SETTINGS_MESSAGE=WM_APP+9, SETTINGS_MENU=0x1C10, SETTINGS_WIDTH=640, SETTINGS_HEIGHT=540,
        SETTINGS_ROWS_Y=150, SETTINGS_ROW_STEP=82, SETTINGS_ROW_HEIGHT=72, SETTINGS_FROM_GAME=0x10000 };
-enum SettingsRow { SET_DISPLAY, SET_SIZE, SET_VSYNC, SET_FPS, SET_SCENE, SET_VOLUME, SET_KEYBOARD, SET_MOUSE, SET_MOUSE_SENSITIVITY, SET_VIBRATION };
+enum SettingsRow { SET_DISPLAY, SET_SIZE, SET_VSYNC, SET_FPS, SET_SCENE, SET_FPS_COUNTER, SET_FPS_CORNER, SET_VOLUME, SET_KEYBOARD, SET_MOUSE, SET_MOUSE_SENSITIVITY, SET_VIBRATION };
 
 static HWND settings_window;
 static int settings_tab, settings_row, settings_saved_size, settings_vsync, settings_fps, settings_audio_muted;
+static int settings_fps_counter, settings_fps_corner;   /* the FPS counter: shown or not, and its corner (FpsCorner) */
 static char settings_path[MAX_PATH];
 static const char* const settings_tabs[]={"Display","Graphics","Audio","Controls"};
 static const int settings_first[]={SET_DISPLAY,SET_SCENE,SET_VOLUME,SET_KEYBOARD,SET_VIBRATION+1};
-static const char* const settings_keys[]={"borderless","window_height","vsync","fps","scene_height","volume","keyboard","mouse","mouse_sensitivity","vibration"};
+static const char* const settings_keys[]={"borderless","window_height","vsync","fps","scene_height","fps_counter","fps_counter_corner","volume","keyboard","mouse","mouse_sensitivity","vibration"};
 static const char* const settings_names[]={
-  "Window mode","Window resolution","VSync","Frame rate","3D resolution","Master volume","Keyboard player","Right stick","Mouse sensitivity","Vibration"
+  "Window mode","Window resolution","VSync","Frame rate","3D resolution","FPS counter","Counter position","Master volume","Keyboard player","Right stick","Mouse sensitivity","Vibration"
 };
 static const char* const settings_details[]={
   "Switch between a resizable window and the full display.",
@@ -21,6 +22,8 @@ static const char* const settings_details[]={
   "Vulkan presentation mode. Applies at the next launch.",
   "60 FPS is experimental. Applies at the next launch.",
   "Set the resolution of the 3D scene.",
+  "Show the frames the game presents each second.",
+  "Choose the corner of the window the counter sits in.",
   "Adjust the sound sent to your audio device.",
   "Assign the keyboard and mouse to a player.",
   "Use the mouse as the right stick alongside I J K L.",
@@ -29,6 +32,9 @@ static const char* const settings_details[]={
 };
 static const int settings_window_sizes[]={540,720,900,1080};
 static const int settings_frame_rates[]={0,30,60};
+enum FpsCorner { FPS_TOP_LEFT, FPS_TOP_RIGHT, FPS_BOTTOM_LEFT, FPS_BOTTOM_RIGHT };
+static const char* const settings_corner_names[]={"Top left","Top right","Bottom left","Bottom right"};
+static void fps_counter_apply(void);
 
 static void adjust_client_rect(RECT* r, DWORD style);
 
@@ -38,6 +44,9 @@ static void settings_load(void){
   settings_vsync=!present || strcmp(present,"immediate")!=0;
   settings_fps=interval && atoi(interval)==1?60:async && atoi(async)>0?30:0;
   settings_audio_muted=mute && *mute=='1';
+  const char* counter=getenv("SWR_FPS_COUNTER"), *corner=getenv("SWR_FPS_COUNTER_CORNER");   /* the launcher's FPS counter rows */
+  settings_fps_counter=counter && *counter=='1';
+  if(corner && corner[0]>='0' && corner[0]<='3' && !corner[1]) settings_fps_corner=corner[0]-'0';
   char path[sizeof g_exedir+32];
   snprintf(path,sizeof path,"%sorbitals-pc-settings.ini",g_exedir);
   DWORD length=GetFullPathNameA(path,sizeof settings_path,settings_path,NULL);
@@ -60,6 +69,10 @@ static void settings_load(void){
   }
   value=(int)GetPrivateProfileIntA("Settings","scene_height",-1,settings_path);
   if(value==0 || value==540 || value==720 || value==900 || value==1080) orbitals_scene_request(value);
+  value=(int)GetPrivateProfileIntA("Settings","fps_counter",-1,settings_path);
+  if(value==0 || value==1) settings_fps_counter=value;
+  value=(int)GetPrivateProfileIntA("Settings","fps_counter_corner",-1,settings_path);
+  if(value>=FPS_TOP_LEFT && value<=FPS_BOTTOM_RIGHT) settings_fps_corner=value;
   swr_audio_volume_set((int)GetPrivateProfileIntA("Settings","volume",-1,settings_path));
   value=(int)GetPrivateProfileIntA("Settings","keyboard",-1,settings_path);
   if(value==1 || value==2) __atomic_store_n(&g_kb_player,value,__ATOMIC_RELAXED);
@@ -90,6 +103,7 @@ static int settings_enabled(enum SettingsRow row){
   if(row==SET_SCENE) return orbitals_scene_available();
   if(row==SET_VOLUME) return !settings_audio_muted;
   if(row==SET_MOUSE_SENSITIVITY) return g_mouse_mode;
+  if(row==SET_FPS_CORNER) return settings_fps_counter;
   if(row==SET_FPS || row==SET_VSYNC){ extern int g_gpu_nvn; return g_gpu_nvn; }
   return 1;
 }
@@ -110,6 +124,8 @@ static void settings_value(enum SettingsRow row, char* text, size_t size){
     else snprintf(text,size,"%d x %d",height*16/9,height);
     break;
   }
+  case SET_FPS_COUNTER: snprintf(text,size,"%s",settings_fps_counter?"On":"Off"); break;
+  case SET_FPS_CORNER: snprintf(text,size,"%s",settings_corner_names[settings_fps_corner&3]); break;
   case SET_VOLUME:
     if(settings_audio_muted) snprintf(text,size,"Muted at launch");
     else snprintf(text,size,"%d%%",swr_audio_volume());
@@ -148,6 +164,8 @@ static void settings_change(enum SettingsRow row, int direction){
     value=settings_cycle(cw_scene_heights,sizeof cw_scene_heights/sizeof *cw_scene_heights,orbitals_scene_requested(),direction);
     orbitals_scene_request(value);
     break;
+  case SET_FPS_COUNTER: value=settings_fps_counter=!settings_fps_counter; fps_counter_apply(); break;
+  case SET_FPS_CORNER: value=settings_fps_corner=(settings_fps_corner+direction+4)%4; fps_counter_apply(); break;
   case SET_VOLUME:
     value=swr_audio_volume()+direction*5;
     if(value<0) value=0;
@@ -349,4 +367,106 @@ static int settings_controller(const WinGamepad* devices, const u64* scripted, i
   if(consume) drain=1;
   else if(drain && !(held[0]|held[1])) drain=0;
   return consume || drain;
+}
+
+/* The FPS counter: plain text in one corner of the game window, with a faint 1-pixel dark outline so it reads on any picture. A child
+   window cannot let the Vulkan picture show through, so the text is a click-through layered window owned by the game window
+   (per-pixel alpha, UpdateLayeredWindow): it follows the window, hides with it when minimized, and takes no focus or input.
+   Twice a second it shows the frames the game presented over the last half second (the count frames.csv records). Off by default. */
+enum { FPS_COUNTER_TIMER=0x1C11, FPS_COUNTER_PERIOD_MS=500 };
+static HWND fps_counter_window;
+static char fps_counter_text[32]="-- FPS";
+extern int g_frames;
+
+static int fps_counter_font_px(void){ int px=g_wh/40; return px<13?13:px>36?36:px; }
+static HFONT fps_counter_font(void){
+  return CreateFontA(-fps_counter_font_px(),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,
+                     ANTIALIASED_QUALITY,DEFAULT_PITCH,"Segoe UI");
+}
+
+/* The text as a premultiplied BGRA image: white glyphs over a dark outline, transparent elsewhere. Then placed in the corner. */
+static void fps_counter_draw(void){
+  if(!fps_counter_window) return;
+  if(!settings_fps_counter || IsIconic(g_hwnd)){ ShowWindow(fps_counter_window,SW_HIDE); return; }
+  HDC screen=GetDC(NULL), dc=CreateCompatibleDC(screen);
+  HFONT font=fps_counter_font();
+  HGDIOBJ old_font=SelectObject(dc,font);
+  SIZE text={0,0};
+  GetTextExtentPoint32A(dc,"000 FPS",7,&text);
+  int outline=1, width=text.cx+4*outline, height=text.cy+2*outline;
+  BITMAPINFO info={{sizeof(BITMAPINFOHEADER),width,-height,1,32,BI_RGB}};
+  u32 *mask=NULL, *glyphs=NULL;
+  HBITMAP mask_image=CreateDIBSection(dc,&info,DIB_RGB_COLORS,(void**)&mask,NULL,0);
+  HBITMAP glyph_image=CreateDIBSection(dc,&info,DIB_RGB_COLORS,(void**)&glyphs,NULL,0);
+  if(mask_image && glyph_image){
+    SetBkMode(dc,TRANSPARENT); SetTextColor(dc,RGB(255,255,255));
+    int length=(int)strlen(fps_counter_text), x0=settings_fps_corner&1? width-2*outline : 2*outline;
+    SetTextAlign(dc,(settings_fps_corner&1? TA_RIGHT : TA_LEFT)|TA_TOP);
+    HGDIOBJ old_image=SelectObject(dc,mask_image);   /* the outline: the text stamped around its place */
+    memset(mask,0,(size_t)width*height*4);
+    for(int dy=-outline;dy<=outline;dy++) for(int dx=-outline;dx<=outline;dx++) TextOutA(dc,x0+dx,outline+dy,fps_counter_text,length);
+    SelectObject(dc,glyph_image);
+    memset(glyphs,0,(size_t)width*height*4);
+    TextOutA(dc,x0,outline,fps_counter_text,length);
+    GdiFlush();
+    for(int i=0;i<width*height;i++){
+      u32 text_alpha=glyphs[i]&0xff, shadow=(mask[i]&0xff)*140/255;
+      u32 alpha=text_alpha+shadow*(255-text_alpha)/255;
+      glyphs[i]=alpha<<24|text_alpha<<16|text_alpha<<8|text_alpha;   /* premultiplied: white times its coverage over black */
+    }
+    POINT corner={settings_fps_corner&1? g_ww-width-text.cy/2 : text.cy/2, settings_fps_corner&2? g_wh-height-text.cy/2 : text.cy/2};
+    ClientToScreen(g_hwnd,&corner);
+    POINT origin={0,0};
+    SIZE size={width,height};
+    BLENDFUNCTION blend={AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+    if(!UpdateLayeredWindow(fps_counter_window,screen,&corner,&size,dc,&origin,0,&blend,ULW_ALPHA))
+      WARN("FPS counter: UpdateLayeredWindow failed (%lu)\n",(unsigned long)GetLastError());
+    else if(!IsWindowVisible(fps_counter_window)) ShowWindow(fps_counter_window,SW_SHOWNOACTIVATE);
+    SelectObject(dc,old_image);
+  }
+  if(mask_image) DeleteObject(mask_image);
+  if(glyph_image) DeleteObject(glyph_image);
+  SelectObject(dc,old_font); DeleteObject(font);
+  DeleteDC(dc); ReleaseDC(NULL,screen);
+}
+
+static void fps_counter_position(void){ fps_counter_draw(); }
+
+static void fps_counter_tick(void){
+  static long seen=-1; static u64 last;
+  long frames=__atomic_load_n(&g_frames,__ATOMIC_RELAXED);   /* one per presented frame (nvn_hook.c swr_nvn_frame) */
+  u64 now=plat_ns();
+  if(seen>=0 && now>last){
+    double fps=(frames-seen)*1e9/(double)(now-last);
+    snprintf(fps_counter_text,sizeof fps_counter_text,"%d FPS",(int)(fps+0.5));
+  }
+  seen=frames; last=now;
+  fps_counter_draw();
+}
+
+static void fps_counter_apply(void){
+  if(!g_hwnd) return;
+  if(settings_fps_counter){
+    snprintf(fps_counter_text,sizeof fps_counter_text,"-- FPS");
+    fps_counter_tick();
+    SetTimer(g_hwnd,FPS_COUNTER_TIMER,FPS_COUNTER_PERIOD_MS,NULL);
+  } else KillTimer(g_hwnd,FPS_COUNTER_TIMER);
+  fps_counter_draw();
+}
+
+static LRESULT CALLBACK fps_counter_proc(HWND window,UINT message,WPARAM w,LPARAM l){
+  if(message==WM_NCHITTEST) return HTTRANSPARENT;
+  if(message==WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+  return DefWindowProcA(window,message,w,l);
+}
+
+static void fps_counter_create(HINSTANCE instance){
+  WNDCLASSA counter={0}; counter.hInstance=instance; counter.lpfnWndProc=fps_counter_proc;
+  counter.hCursor=LoadCursor(NULL,IDC_ARROW); counter.lpszClassName="OrbitalsFpsCounter";
+  RegisterClassA(&counter);
+  fps_counter_window=CreateWindowExA(WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,"OrbitalsFpsCounter","FPS",
+                                     WS_POPUP|WS_DISABLED,0,0,1,1,g_hwnd,NULL,instance,NULL);
+  if(!fps_counter_window){ WARN("FPS counter: window creation failed (%lu)\n",(unsigned long)GetLastError()); return; }
+  LOG("FPS counter: %s, %s\n",settings_fps_counter?"on":"off",settings_corner_names[settings_fps_corner&3]);
+  fps_counter_apply();
 }

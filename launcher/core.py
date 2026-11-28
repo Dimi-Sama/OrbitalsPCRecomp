@@ -42,11 +42,13 @@ ISSUES_URL = "https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues"
 DEFAULT_SETTINGS = {
     "mode": "Portable", "display": "Windowed", "size": "1280x720",
     "upscale": "Standard", "stretch_wide": False, "vsync": True, "volume": 100, "keyboard": 1, "wb_gpu": None,
-    "mouse_camera": None, "mouse_sensitivity": None, "vibration": True,
+    "mouse_camera": None, "mouse_sensitivity": None, "vibration": True, "fps_counter": False, "fps_counter_corner": "Top left",
     "fps": "30 (reference)", "gfx_preset": "High", "tv_resolution": "1080p (console)",
     "button_layout": "Nintendo", "gyro": "Off", "gyro_sensitivity_x": 1.5, "gyro_sensitivity_y": 1.5,
     "gyro_button": "Touchpad click", "gyro_button_mode": "Hold to pause", "gyro_calibrate": False,
 }
+# The in-game FPS counter's corners, in the order of the runtime's SWR_FPS_COUNTER_CORNER (0 to 3) and its fps_counter_corner
+FPS_COUNTER_CORNERS = ("Top left", "Top right", "Bottom left", "Bottom right")
 # Orbitals.ini values of the controls settings; Nintendo is the game as it is.
 BUTTON_LAYOUTS = {"Nintendo": None, "Xbox": "xbox", "PlayStation": "playstation"}
 GYRO_MODES = {"Off": "off", "Always": "always", "While aiming (left trigger)": "aim"}
@@ -741,6 +743,8 @@ def launch_options(game, run, cache, settings):
                NXRT_VK_UPSCALE=settings["upscale"].lower(),
                NXRT_VK_STRETCH_WIDE=str(int(settings["stretch_wide"])),
                SWR_AUDIO_VOLUME=str(settings["volume"]),
+               SWR_FPS_COUNTER=str(int(settings["fps_counter"])),
+               SWR_FPS_COUNTER_CORNER=str(FPS_COUNTER_CORNERS.index(settings["fps_counter_corner"])),
                NXRT_SHADER_CACHE=str(cache / "cache"), NXRT_VK_CACHE_DIR=str(cache / "vk"),
                NXRT_VK_WB_GPU=gpu_writeback_mode(settings),
                # The flight recorder (the last 120 frames and every draw, for F5 / gamectl captures) is a development tool: ~440 MB of host memory
@@ -1001,6 +1005,7 @@ def validate_settings(settings):
             or not isinstance(settings["vsync"], bool)
             or settings.get("wb_gpu") is not None and type(settings["wb_gpu"]) is not bool
             or not isinstance(settings["vibration"], bool)
+            or not isinstance(settings["fps_counter"], bool) or settings["fps_counter_corner"] not in FPS_COUNTER_CORNERS
             or settings["mouse_camera"] is not None and type(settings["mouse_camera"]) is not bool
             or settings["mouse_sensitivity"] is not None and (
                 type(settings["mouse_sensitivity"]) is not int or not 10 <= settings["mouse_sensitivity"] <= 500)
@@ -1614,6 +1619,10 @@ def import_pc_settings(run, profiles):
         changes["mouse_sensitivity"] = int(sensitivity)
     if raw.get("vibration") in ("0", "1"):
         changes["vibration"] = raw["vibration"] == "1"
+    if raw.get("fps_counter") in ("0", "1"):
+        changes["fps_counter"] = raw["fps_counter"] == "1"
+    if raw.get("fps_counter_corner") in ("0", "1", "2", "3"):
+        changes["fps_counter_corner"] = FPS_COUNTER_CORNERS[int(raw["fps_counter_corner"])]
     if changes:
         updated = profile | {"settings": profile["settings"] | changes}
         profiles.update(profiles=profiles.entries | {profile_id: updated})

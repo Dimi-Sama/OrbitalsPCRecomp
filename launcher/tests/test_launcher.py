@@ -159,6 +159,24 @@ class LocalStateTest(unittest.TestCase):
         args, _ = core.launch_options(core.installation(self.native), run, self.root / "cache", self.profiles.settings)
         self.assertIn("--mouse_sensitivity=1.75", args)
 
+    def test_fps_counter_reaches_the_game_and_comes_back_from_it(self):
+        game = core.installation(self.native)
+        run = self.profiles.directory / "runs" / "session"
+        run.mkdir(parents=True)
+        _, env = core.launch_options(game, run, self.root / "cache", self.profiles.settings)
+        self.assertEqual((env["SWR_FPS_COUNTER"], env["SWR_FPS_COUNTER_CORNER"]), ("0", "0"))
+        self.profiles.update_active(settings={"fps_counter": True, "fps_counter_corner": "Bottom right"})
+        _, env = core.launch_options(game, run, self.root / "cache", self.profiles.settings)
+        self.assertEqual((env["SWR_FPS_COUNTER"], env["SWR_FPS_COUNTER_CORNER"]), ("1", "3"))
+        with self.assertRaises(core.LauncherError):
+            core.validate_settings(self.profiles.settings | {"fps_counter_corner": "Middle"})
+        (run / "orbitals-pc-settings.ini").write_text("[Settings]\nfps_counter=0\nfps_counter_corner=1\n", encoding="ascii")
+        core.import_pc_settings(run, self.profiles)
+        self.assertEqual((self.profiles.settings["fps_counter"], self.profiles.settings["fps_counter_corner"]), (False, "Top right"))
+        (run / "orbitals-pc-settings.ini").write_text("[Settings]\nfps_counter=1\nfps_counter_corner=7\n", encoding="ascii")
+        core.import_pc_settings(run, self.profiles)
+        self.assertEqual((self.profiles.settings["fps_counter"], self.profiles.settings["fps_counter_corner"]), (True, "Top right"))
+
     def fake_shader_tools(self, prepare_body):
         tools = self.native / "nxshader"
         tools.mkdir()
