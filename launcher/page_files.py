@@ -171,8 +171,6 @@ class FilesPage:
             notes = [f"title {package.title_id:016X}"] if package.title_id else []
             if package.standalone:
                 notes.append("needs the base game")
-            if package.build_id:
-                notes.append(f"build {package.build_id[:16]}")
             self.text(body, f"{package.kind_name} {package.version_text}" + (f"  ({', '.join(notes)})" if notes else ""),
                       color=CYAN if package.kind == nup.KIND_BASE else MUTED)
 

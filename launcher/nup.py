@@ -46,7 +46,11 @@ class Extent:
     codec: int
 
 
-ORBITALS_TITLE_ID = 0x040004F027560000
+# Application IDs seen in Orbitals dumps. A base, its update (+0x800) and its add-ons (+0x1000 + n) share the bits above
+# 0x1FFF, so packages are compared by that family. Dumps of the game carry both IDs; others may exist (another region or
+# edition), which is why an unknown ID alone does not reject an archive (ArchiveInfo.other_game).
+ORBITALS_TITLE_IDS = (0x040032B023CA4000, 0x040004F027560000)
+TITLE_FAMILY_MASK = ~0x1FFF
 KIND_NAMES = {0: "Base game", 1: "Update", 2: "DLC", 3: "DLC update", 4: "System data"}
 META_DISPLAY_VERSION, META_TITLE, META_PUBLISHER, META_BUILD_ID = 4, 5, 6, 7
 MAX_META_TEXT = 1024
@@ -93,9 +97,12 @@ class ArchiveInfo:
         return next((package.publisher for package in (self.base, *self.packages) if package and package.publisher), "")
 
     def other_game(self):
-        """True when every package names another title ID (archives without IDs, such as test fixtures, are not judged)."""
-        ids = {package.title_id for package in self.packages} - {0}
-        return bool(ids) and ORBITALS_TITLE_ID not in ids
+        """True only with evidence of another game: no package of a known Orbitals family, and a title name in the
+        metadata that is not Orbitals. An unknown ID without a name (or an archive without IDs) is not judged."""
+        families = {title_id & TITLE_FAMILY_MASK for title_id in ORBITALS_TITLE_IDS}
+        if any(package.title_id & TITLE_FAMILY_MASK in families for package in self.packages):
+            return False
+        return bool(self.title) and "orbitals" not in self.title.casefold()
 
     def problem(self):
         """Why setup cannot use this archive, in words for the player, or "" when it has exactly one usable base."""
@@ -157,7 +164,8 @@ def describe(archive):
             title, _, exefs, romfs, package_version, kind, package_flags, *_, meta_at, meta_size, _ = (
                 PACKAGE.unpack_from(toc, TOC.size + index * PACKAGE.size))
             meta = {}
-            if meta_size and blob_start <= meta_at <= length - meta_size and meta_size <= MAX_METADATA:
+            # The spec only bounds meta_offset by the file: some dumps keep metadata between the TOC and blob_start.
+            if meta_size and toc_start + toc_size <= meta_at <= length - meta_size and meta_size <= MAX_METADATA:
                 meta = read_meta_fields(stream, meta_at, meta_size)
             packages.append(PackageInfo(title, package_version, kind, bool(package_flags & 1),
                                         exefs != NO_DIR, romfs != NO_DIR, **meta))

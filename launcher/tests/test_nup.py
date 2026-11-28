@@ -253,7 +253,7 @@ class DescribeTest(unittest.TestCase):
     def test_reads_title_publisher_display_version_and_build_id(self):
         blob = with_metadata(archive_bytes(self.files), 0, [
             (0x8001, b"private, skipped"), (5, "Orbitals".encode()), (6, b"Kepler Interactive"),
-            (4, b"1.0.5"), (7, bytes(range(32))), (2, bytes(64))], title_id=nup.ORBITALS_TITLE_ID)
+            (4, b"1.0.5"), (7, bytes(range(32))), (2, bytes(64))], title_id=nup.ORBITALS_TITLE_IDS[1])
         info = self.describe(blob)
         base = info.base
         self.assertEqual((info.title, info.publisher, base.version_text), ("Orbitals", "Kepler Interactive", "1.0.5"))
@@ -265,6 +265,31 @@ class DescribeTest(unittest.TestCase):
         self.assertIsNotNone(info.base)
         self.assertTrue(info.other_game())
         self.assertEqual(info.problem(), "This NUP is for another game (Other), not Orbitals. Choose a NUP of Orbitals.")
+
+    def test_reads_metadata_stored_between_the_toc_and_the_blob(self):
+        blob = archive_bytes(self.files)
+        toc_size, = struct.unpack_from("<Q", blob, 16)
+        meta = struct.pack("<HHI", 5, 0, 8) + b"Orbitals"
+        at = 128 + toc_size
+        blob[at:at] = meta + bytes(16)           # describe() reads no file extents, so shifting the blob is harmless here
+        struct.pack_into("<QI", blob, 128 + 48 + 0x20, at, len(meta))
+        blob[24:56] = hashlib.sha256(blob[128:128 + toc_size]).digest()
+        blob_start, = struct.unpack_from("<Q", blob, 56)
+        struct.pack_into("<QQ", blob, 56, blob_start + len(meta) + 16, len(blob))
+        self.assertEqual(self.describe(blob).title, "Orbitals")
+
+    def test_known_families_unknown_ids_and_names(self):
+        def info(title_id, name=None, kind=0):
+            records = [(5, name.encode())] if name else []
+            return self.describe(with_metadata(archive_bytes(self.files, package_kind=kind), 0, records, title_id=title_id))
+        # Deluxe Edition dump: base ...4000, its update ...4800 and add-on ...5001, without a title name.
+        for title_id, kind in ((0x040032B023CA4000, 0), (0x040032B023CA4800, 1), (0x040032B023CA5001, 2),
+                               (0x040004F027560000, 1)):
+            with self.subTest(title_id=f"{title_id:016X}"):
+                self.assertFalse(info(title_id, kind=kind).other_game())
+        self.assertFalse(info(0x0400AAAA00000000, "Orbitals Deluxe Edition").other_game())  # unknown ID, Orbitals by name
+        self.assertFalse(info(0x0400AAAA00000000).other_game())                             # unknown ID, no name: not judged
+        self.assertTrue(info(0x0400AAAA00000000, "Mario Kart World").other_game())
 
     def test_rejects_unwritten_header_and_bad_toc(self):
         blob = archive_bytes(self.files)
