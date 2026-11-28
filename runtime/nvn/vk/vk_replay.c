@@ -27,6 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+_Noreturn void nxrt_die(const char *fmt, ...);
 void dm_guest_write_prepare(void *addr, size_t len);
 int nvn_dpool_base(const void *pool, int tex);   // hle_nvn.c: where a descriptor pool's IDs start in the host table
 void vk_note_fence_sync(sync_t *s);              // gfx_vk.c: the sync gets the submission's value at the commit
@@ -133,7 +134,7 @@ static void view_keep(VkBufferView v) {
 }
 
 // ---------- Fixed resources ----------
-static struct { VkBuffer zero, sink, support, quads, bounce; vk_alloc zero_m, sink_m, support_m, quads_m, bounce_m; VkSampler samp; VkQueryPool qp; } R0;
+static struct { VkBuffer zero, sink, support, quads, bounce; vk_alloc zero_m, sink_m, support_m, quads_m, bounce_m; VkSampler samp; } R0;
 // A storage buffer at an offset Vulkan cannot bind (minStorageBufferOffsetAlignment; Metal binds at any 4-byte offset): for a dispatch its bytes are copied into
 // an aligned place of R0.bounce, bound there and, when the shader writes it, copied back after the dispatch (M6: a 4-byte counter of a gameplay compute shader)
 enum { BOUNCE_SIZE = 1 << 20, BOUNCE_MAX = 64 << 10 };
@@ -232,14 +233,25 @@ static void wb_flush(void) {
 }
 
 // ---------- Occlusion queries: samples counted from a reset to each report, summed on the CPU when the GPU is done (in submission order) ----------
-static _Atomic uint8_t g_qbusy[NQ]; static uint32_t g_qnext; static uint64_t g_vis_acc;
-typedef struct { int kind; uint32_t q; uint64_t addr; } qpost;   // kind 0 add the result of q, 1 reset, 2 report into addr
+typedef struct query_pool {
+    VkQueryPool handle;
+    _Atomic uint32_t in_use;
+    _Atomic uint8_t busy[NQ];
+    uint32_t next_slot;
+    struct query_pool *next;
+} query_pool;
+typedef struct { query_pool *pool; uint32_t slot; } query_ref;
+static query_pool *g_query_pools;
+static uint64_t g_vis_acc;
+typedef struct { int kind; query_ref query; uint64_t addr; } qpost;   // kind 0 add a result, 1 reset, 2 report into addr
 static void q_post_run(void *arg) {
     qpost *p = arg;
     if (p->kind == 0) {
         uint64_t v = 0;
-        if (vkGetQueryPoolResults(g_vk.dev, R0.qp, p->q, 1, sizeof v, &v, sizeof v, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) g_vis_acc += v;
-        atomic_store(&g_qbusy[p->q], 0);
+        query_ref query = p->query;
+        if (vkGetQueryPoolResults(g_vk.dev, query.pool->handle, query.slot, 1, sizeof v, &v, sizeof v, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) g_vis_acc += v;
+        atomic_store(&query.pool->busy[query.slot], 0);
+        atomic_fetch_sub(&query.pool->in_use, 1);
     } else if (p->kind == 1) g_vis_acc = 0;
     else {
         // diagnostics: NXRT_VK_QUERY_ALL_VISIBLE=<s> reports every query as visible from <s> seconds of guest time on (occlusion
@@ -257,13 +269,44 @@ static void q_post_run(void *arg) {
     }
     free(p);
 }
-static void q_post(int kind, uint32_t q, uint64_t addr) { qpost *p = malloc(sizeof *p); p->kind = kind; p->q = q; p->addr = addr; vks_post_fn(q_post_run, p); }
-static int q_alloc(void) {
-    for (int round = 0; round < 2; round++) {
-        for (uint32_t k = 0; k < NQ; k++) { uint32_t q = (g_qnext + k) % NQ; if (!atomic_load(&g_qbusy[q])) { g_qnext = q + 1; atomic_store(&g_qbusy[q], 1); vkResetQueryPool(g_vk.dev, R0.qp, q, 1); return (int)q; } }
-        RED_ONCE(3, "all %d occlusion queries in flight", NQ); return -1;
+static void q_post(int kind, query_ref query, uint64_t addr) {
+    qpost *p = malloc(sizeof *p);
+    if (!p) nxrt_die("Vulkan could not allocate an occlusion query result");
+    *p = (qpost){kind, query, addr};
+    vks_post_fn(q_post_run, p);
+}
+
+static query_pool *q_pool_create(void) {
+    query_pool *pool = calloc(1, sizeof *pool);
+    if (!pool) return NULL;
+    VkQueryPoolCreateInfo ci = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_OCCLUSION, NQ, 0};
+    if (vkCreateQueryPool(g_vk.dev, &ci, NULL, &pool->handle) != VK_SUCCESS) {
+        free(pool);
+        return NULL;
     }
-    return -1;
+    atomic_init(&pool->in_use, 0);
+    for (uint32_t slot = 0; slot < NQ; slot++) atomic_init(&pool->busy[slot], 0);
+    pool->next = g_query_pools;
+    g_query_pools = pool;
+    return pool;
+}
+
+static query_ref q_alloc(void) {
+    // The replay thread allocates slots. The completion thread releases a slot after reading its result.
+    // A single recording can exceed one pool before it can be submitted, so waiting alone cannot free a slot.
+    query_pool *pool = g_query_pools;
+    while (pool && atomic_load(&pool->in_use) == NQ) pool = pool->next;
+    if (!pool) {
+        pool = q_pool_create();
+        if (!pool) nxrt_die("Vulkan could not allocate an occlusion query pool");
+    }
+    uint32_t slot = pool->next_slot;
+    while (atomic_load(&pool->busy[slot])) slot = (slot + 1) % NQ;
+    pool->next_slot = (slot + 1) % NQ;
+    atomic_fetch_add(&pool->in_use, 1);
+    atomic_store(&pool->busy[slot], 1);
+    vkResetQueryPool(g_vk.dev, pool->handle, slot, 1);
+    return (query_ref){pool, slot};
 }
 
 // ---------- Render passes (dynamic rendering) ----------
@@ -272,9 +315,16 @@ typedef struct {
     VkImageView cv[8]; vkt_image *ci[8]; VkFormat cf[8]; uint32_t cw[8], ch[8], cnl[8], clv[8], cl0[8];   // clv / cl0: the level and first layer (partial clears)
     VkImageView dv; vkt_image *di; VkFormat df; int hd, hs; uint32_t dw, dh, dnl, dlv, dl0;
     uint32_t w, h, layers; uint8_t samples;
-    int query;
+    query_ref query;
 } pass_t;
-static pass_t P = {.query = -1};
+static pass_t P;
+
+static void q_end(VkCommandBuffer cb) {
+    if (!P.query.pool) return;
+    vkCmdEndQuery(cb, P.query.pool->handle, P.query.slot);
+    q_post(0, P.query, 0);
+    P.query = (query_ref){0};
+}
 static uint32_t mipd(uint32_t s, uint32_t l) { s >>= l; return s ? s : 1; }
 
 // The dump frame's colour targets as they stand when each pass ends (a target the game uses for a moment is something else by the end of the frame):
@@ -351,7 +401,7 @@ static void pass_end(void) {
     if (!P.open) return;
     VkCommandBuffer cb = vks_cb();
     vkq_close(cb);
-    if (P.query >= 0) { vkCmdEndQuery(cb, R0.qp, (uint32_t)P.query); q_post(0, (uint32_t)P.query, 0); P.query = -1; }
+    q_end(cb);
     vkCmdEndRendering(cb);
     if (g_gt_on) { char nm[40]; snprintf(nm, sizeof nm, "%s fs %s", g_gt_fmt, g_gt_fs); gt_mark(cb, 'p', g_gt_w, g_gt_h, g_st.draws - g_gt_d0, nm); }
     g_pass_in_frame++; vkq_reset_if(cb);
@@ -1646,7 +1696,11 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
             S->stream[st].stride, S->stream[st].divisor, (unsigned long long)S->vbuf[st].address, (unsigned long long)S->vbuf[st].size, sh[0]->in[i].ct, v0, hx); }
     }
     if (vkq_on()) vkq_close(cb);
-    if (S->vis_on && P.query < 0) { int q = q_alloc(); if (q >= 0) { vkCmdBeginQuery(cb, R0.qp, (uint32_t)q, 0); P.query = q; g_st.queries++; } }
+    if (S->vis_on && !P.query.pool) {
+        P.query = q_alloc();
+        vkCmdBeginQuery(cb, P.query.pool->handle, P.query.slot, 0);
+        g_st.queries++;
+    }
     // the draw
     uint32_t inst = (uint32_t)((dw ? dw->instances : di->instances) > 0 ? (dw ? dw->instances : di->instances) : 1);
     if (g_vk.has.checkpoints >= 2) { char ck[48]; const vks_shader *vt = sh[0] ? sh[0] : sh[4];   // the pixel shader, and the vertex (or mesh) shader in brackets
@@ -1661,7 +1715,7 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
                 int tid = (int)((bb->kind == VKB_TEX_UBO ? ubo_handle_word(s, bb->reg, bb->ubo_off) : tex_slot_h(s, (unsigned)bb->reg)) & 0xfffff); vkt_reg r; const vkf_info *fi;
                 if (tid > 0 && vkt_reg_copy(tid, &r) && !r.gone && r.t.d.target == NVN_TEXTURE_TARGET_BUFFER && r.t.mem && (fi = tbuf_fi(&r, bb->ct))) {
                     uint64_t n = (uint64_t)r.t.d.width * fi->bpb; vkw_note(cb, fr->vs, s, 200 + (int)bb->binding, (uint64_t)(uintptr_t)r.t.mem, (uint32_t)(n > 0xffffffffu ? 0xffffffffu : n)); } } } }
-    if (vkq_on() && fr && !vkq_resetting()) vkq_begin(cb, fr->vs, fr->ps, dw ? (uint32_t)dw->count : (uint32_t)di->count, di ? di->base_vertex : dw->first, di ? di->ibuf : 0, (uint32_t)P_index(), fr->rt, P.query < 0);
+    if (vkq_on() && fr && !vkq_resetting()) vkq_begin(cb, fr->vs, fr->ps, dw ? (uint32_t)dw->count : (uint32_t)di->count, di ? di->base_vertex : dw->first, di ? di->ibuf : 0, (uint32_t)P_index(), fr->rt, !P.query.pool);
     // NXRT_VK_REPEAT=<vertex shader key>:<n> (test, the GPU freeze): that shader's direct draws are recorded n times in a row, same state, so a fault that
     // depends on one draw comes n times sooner (the picture changes where they blend)
     int rep = 1;
@@ -2140,16 +2194,16 @@ static int rc_value(uint64_t a, uint64_t *v) {   // 0: not known at replay
 static void report_counter(uint64_t type, uint64_t addr) {
     if (DM_GAME_RENDER_COND) rc_note(addr, type == NVN_COUNTER_TYPE_TIMESTAMP || type == NVN_COUNTER_TYPE_TIMESTAMP_TOP);
     if (type == NVN_COUNTER_TYPE_SAMPLES_PASSED) {
-        if (P.query >= 0) { vkCmdEndQuery(vks_cb(), R0.qp, (uint32_t)P.query); q_post(0, (uint32_t)P.query, 0); P.query = -1; }
-        q_post(2, 0, addr); return;
+        q_end(vks_cb());
+        q_post(2, (query_ref){0}, addr); return;
     }
     if (type != NVN_COUNTER_TYPE_TIMESTAMP && type != NVN_COUNTER_TYPE_TIMESTAMP_TOP) { static uint32_t seen; if (!(seen >> (type & 31) & 1)) { seen |= 1u << (type & 31); VKRED("counter type %llu is reported as 0 (only timestamps and samples passed are counted)", (unsigned long long)type); } }
     vks_post_counter(addr, (uint32_t)type);
 }
 static void reset_counter(uint64_t type) {
     if (type != NVN_COUNTER_TYPE_SAMPLES_PASSED) return;
-    if (P.query >= 0) { vkCmdEndQuery(vks_cb(), R0.qp, (uint32_t)P.query); q_post(0, (uint32_t)P.query, 0); P.query = -1; }
-    q_post(1, 0, 0); S->vis_on = 1;
+    q_end(vks_cb());
+    q_post(1, (query_ref){0}, 0); S->vis_on = 1;
 }
 
 // ---------- State records (nvn_mtl.m state_op) ----------
@@ -2531,7 +2585,7 @@ static void split_now_(void) {   // what is recorded so far goes to the GPU, rec
     if (g_sub.tq) vkCmdWriteTimestamp2(vks_cb(), VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, g_tqp, 2 * (uint32_t)(g_sub.tq - 1) + 1);
     subres *r = malloc(sizeof *r); *r = g_sub; memset(&g_sub, 0, sizeof g_sub); vks_post_fn(subres_done, r);
     vks_split();
-    P.valid = 0; P.open = 0; P.query = -1; g_last_pipe = VK_NULL_HANDLE; g_nwb = 0; ds_forget();
+    P.valid = 0; P.open = 0; P.query = (query_ref){0}; g_last_pipe = VK_NULL_HANDLE; g_nwb = 0; ds_forget();
     sub_open_rest();
 }
 void vkr_sub_begin(void) {
@@ -2540,7 +2594,7 @@ void vkr_sub_begin(void) {
     g_split_t = now_ns(); g_split_ms = vkc_int("split_ms", 4);   // 4 ms: the GPU starts sooner on a long submission (co-op corridor 51.3 -> 53.0 FPS, p95 23.0 ms; 2 ms is no faster and worse at p95)
     memset(&g_sub, 0, sizeof g_sub); g_memo_sub++;   // the texture / sampler memo starts again with each submission
     vkm_wb_drop(g_wb, g_nwb);   // (none: the last submission's end wrote them back; a plan left over would hold the write-back ring)
-    P.valid = 0; P.open = 0; P.query = -1; g_last_pipe = VK_NULL_HANDLE; g_nwb = 0; g_nrtrb = 0; ds_forget();
+    P.valid = 0; P.open = 0; P.query = (query_ref){0}; g_last_pipe = VK_NULL_HANDLE; g_nwb = 0; g_nrtrb = 0; ds_forget();
     if (!S) S = rs_get(0);
     g_rc_npend = 0; S->render_skip = 0;
     // the slot's reset is recorded (VUID-vkResetQueryPool-firstQuery-02741: a host reset may meet the slot's last use still running while loading floods the queue)
@@ -2761,9 +2815,7 @@ int vkr_init(void) {
     VkSamplerCreateInfo sci = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, NULL, 0, VK_FILTER_NEAREST, VK_FILTER_NEAREST, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                                VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, 0, VK_FALSE, 1, VK_FALSE, VK_COMPARE_OP_NEVER, 0, VK_LOD_CLAMP_NONE, VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK, VK_FALSE};
     if (vkCreateSampler(g_vk.dev, &sci, NULL, &R0.samp) != VK_SUCCESS) return -1;
-    VkQueryPoolCreateInfo qci = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_OCCLUSION, NQ, 0};
-    if (vkCreateQueryPool(g_vk.dev, &qci, NULL, &R0.qp) != VK_SUCCESS) return -1;
-    vkResetQueryPool(g_vk.dev, R0.qp, 0, NQ);
+    if (!q_pool_create()) return -1;
     VkQueryPoolCreateInfo tci = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_TIMESTAMP, 2 * NTQ, 0};
     if (g_vk.props.limits.timestampComputeAndGraphics && vkCreateQueryPool(g_vk.dev, &tci, NULL, &g_tqp) == VK_SUCCESS) vkResetQueryPool(g_vk.dev, g_tqp, 0, 2 * NTQ);
     S = rs_get(0);
@@ -2781,7 +2833,13 @@ void vkr_shutdown(void) {
     memset(g_recent_program, 0, sizeof g_recent_program);
     while (g_free_chunks) { rchunk *c = g_free_chunks; g_free_chunks = c->next; vkDestroyBuffer(g_vk.dev, c->buf, NULL); vk_free_mem(&c->mem); free(c); }
     while (g_free_pools) { rdpool *p = g_free_pools; g_free_pools = p->next; vkDestroyDescriptorPool(g_vk.dev, p->pool, NULL); free(p); }
-    if (R0.qp) vkDestroyQueryPool(g_vk.dev, R0.qp, NULL);
+    while (g_query_pools) {
+        query_pool *pool = g_query_pools;
+        g_query_pools = pool->next;
+        vkDestroyQueryPool(g_vk.dev, pool->handle, NULL);
+        free(pool);
+    }
+    g_vis_acc = 0;
     if (g_gtp) { vkDestroyQueryPool(g_vk.dev, g_gtp, NULL); g_gtp = VK_NULL_HANDLE; }
     if (g_tqp) vkDestroyQueryPool(g_vk.dev, g_tqp, NULL);
     g_tqp = VK_NULL_HANDLE;
