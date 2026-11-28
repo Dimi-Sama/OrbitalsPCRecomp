@@ -27,8 +27,11 @@ def archive_bytes(files, *, package_kind=0, compressed=None):
     return package_archive([(package_kind, files, compressed or {})])
 
 
-def package_archive(packages):
-    """Encode a small archive using the layouts in the NUP v1 specification."""
+def package_archive(packages, *, metadata_gap=False):
+    """Encode a small archive using the layouts in the NUP v1 specification.
+
+    metadata_gap: place a per-package TLV metadata block for the base package in the
+    gap between the end of the TOC and blob_start, as real publishers may do."""
     dirs, files, compressed = set(), {}, {}
     for package_index, (_, package_files, frames) in enumerate(packages):
         root = (package_index,)
@@ -67,7 +70,16 @@ def package_archive(packages):
     file_names = {parts: name(parts) for parts in files}
     pool_offset = 48 + len(package_records) + len(dir_records) + 80 * len(files) + len(slots)
     toc_size = pool_offset + len(pool)
-    blobs_at = (128 + toc_size + 15) & ~15
+    meta_block = b""
+    meta_at = meta_size = 0
+    if metadata_gap:
+        package_struct = struct.Struct("<QIIIIBBHIQI20x")
+        meta_block = struct.pack("<HHI", 1, 0, 8) + b"metadata" + b"\0" * 4
+        meta_at = 128 + toc_size
+        meta_size = len(meta_block)
+        package_records[:package_struct.size] = package_struct.pack(
+            *struct.Struct("<QIIIIBBHIQI20s").unpack_from(package_records)[:9], meta_at, meta_size)
+    blobs_at = (128 + toc_size + meta_size + 15) & ~15
     blobs = bytearray()
     dedup = {}
     for parts, payload in files.items():
@@ -83,7 +95,10 @@ def package_archive(packages):
     uuid = hashlib.sha256(identity).digest()[:16]
     header = struct.pack("<4sHHQQ32sQQII16s32x", b"NUP\x01", 128, 1, 128, len(toc), hashlib.sha256(toc).digest(),
                          blobs_at, blobs_at + len(blobs), len(packages), 0, uuid)
-    return bytearray(header + toc + bytes(blobs_at - 128 - len(toc)) + blobs)
+    gap = bytes(blobs_at - 128 - len(toc))
+    if metadata_gap:
+        gap = gap[:meta_at - 128 - len(toc)] + meta_block + gap[meta_at - 128 - len(toc) + meta_size:]
+    return bytearray(header + toc + gap + blobs)
 
 
 class NupTest(unittest.TestCase):
@@ -111,6 +126,11 @@ class NupTest(unittest.TestCase):
         total = sum(map(len, files.values()))
         self.assertEqual(progress[0], (0, total))
         self.assertEqual(progress[-1], (total, total))
+
+    def test_extracts_when_metadata_sits_between_the_toc_and_the_blob(self):
+        self.extract(package_archive([(0, self.files, {})], metadata_gap=True))
+        self.assertEqual((self.output / "exefs/main").read_bytes(), b"program")
+        self.assertEqual((self.output / "romfs/hello.txt").read_bytes(), b"hello")
 
     def test_rejects_bad_toc_payload_and_truncation(self):
         for where, message in ((129, "table of contents"), (-1, "SHA-256")):
