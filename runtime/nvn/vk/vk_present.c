@@ -42,12 +42,17 @@ static struct {
     int stretch_wide;
     VkPipeline ov_pipe; VkImage ov_img; VkImageView ov_view; vk_alloc ov_mem; int ov_ready;
 } g_p;
+static _Atomic int g_vsync_request = -1;
 static _Atomic unsigned g_fps_config;   // bit 2 enables the counter, bits 0 and 1 select its corner
 static struct {
     uint32_t pixels[OVW * OVH];
     uint64_t sample_ns, sample_count;
     int width, height, font_size, fps, dirty;
 } g_fps;   // accessed by the present thread
+
+void nvn_vsync_set(int enabled) {
+    atomic_store(&g_vsync_request, enabled ? VKP_FIFO : VKP_IMMEDIATE);
+}
 
 void nvn_fps_counter_set(int enabled, int corner) {
     atomic_store(&g_fps_config, (enabled ? 4u : 0u) | ((unsigned)corner & 3));
@@ -214,9 +219,14 @@ static int make_swapchain(void) {
         if (!format.format) format = f[0];
         free(f);
     }
-    if (!g_p.sc) {
-        uint32_t nm = 0; vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.pd, g_p.surf, &nm, NULL);
-        VkPresentModeKHR *m = calloc(nm + 1, sizeof *m); vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.pd, g_p.surf, &nm, m);
+    {
+        uint32_t nm = 0;
+        VkResult modes = vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.pd, g_p.surf, &nm, NULL);
+        if (modes != VK_SUCCESS || !nm) return 1;
+        VkPresentModeKHR *m = calloc(nm, sizeof *m);
+        if (!m) return -1;
+        modes = vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.pd, g_p.surf, &nm, m);
+        if (modes != VK_SUCCESS) { free(m); return 1; }
         VkPresentModeKHR want = g_p.want_mode == VKP_MAILBOX ? VK_PRESENT_MODE_MAILBOX_KHR : g_p.want_mode == VKP_IMMEDIATE ? VK_PRESENT_MODE_IMMEDIATE_KHR : VK_PRESENT_MODE_FIFO_KHR;
         g_p.mode = VK_PRESENT_MODE_FIFO_KHR;
         for (uint32_t i = 0; i < nm; i++) if (m[i] == want) g_p.mode = want;
@@ -440,6 +450,11 @@ static int splash_make(void) {
 }
 
 static int present_one(const pq_item *it) {
+    int requested_mode = atomic_load(&g_vsync_request);
+    if (requested_mode >= 0 && requested_mode != g_p.want_mode) {
+        g_p.want_mode = requested_mode;
+        g_p.stale = 1;
+    }
     if (g_p.stale || vkw_resize_serial() != g_p.resize_seen) { g_p.resize_seen = vkw_resize_serial(); int r = make_swapchain(); if (r) return r; }
     if (!g_p.sc) return 1;
     vkf_poll();
@@ -468,6 +483,20 @@ static int present_one(const pq_item *it) {
     float W = (float)g_p.ext.width, H = (float)g_p.ext.height, s = fminf(W / pw, H / ph), vw = floorf(pw * s + 0.5f), vh = floorf(ph * s + 0.5f);
     int stretch = have && it->serial && g_p.stretch_wide && W * ph > H * pw;
     if (stretch) { vw = W; vh = H; }
+    if (have && it->serial) {
+        static uint32_t last_source_w, last_source_h, last_output_w, last_output_h;
+        static uint64_t last_geometry_ns;
+        uint64_t now = now_ns();
+        if ((!last_geometry_ns || now - last_geometry_ns >= 1000000000ull) &&
+            ((uint32_t)pw != last_source_w || (uint32_t)ph != last_source_h ||
+             g_p.ext.width != last_output_w || g_p.ext.height != last_output_h)) {
+            last_source_w = (uint32_t)pw; last_source_h = (uint32_t)ph;
+            last_output_w = g_p.ext.width; last_output_h = g_p.ext.height;
+            last_geometry_ns = now;
+            VKLOG("present geometry: source %ux%u, viewport %.0fx%.0f, window %ux%u%s",
+                  last_source_w, last_source_h, vw, vh, last_output_w, last_output_h, stretch ? " (stretched)" : "");
+        }
+    }
     VkViewport vp = {floorf((W - vw) / 2), floorf((H - vh) / 2), vw, vh, 0, 1};
     VkRect2D sc = {{(int32_t)vp.x, (int32_t)vp.y}, {(uint32_t)vw, (uint32_t)vh}};
     VkDescriptorImageInfo dii = {g_p.samp, have ? src.view : g_p.dummy_view, have ? src.layout : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};

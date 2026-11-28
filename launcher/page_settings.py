@@ -77,8 +77,8 @@ class GraphicsPage(SettingsPage):
         rows.choice("Frame rate", graphics.FPS_CHOICES, describe=self.fps_text, enabled=free, **setting("fps"))
         rows.switch("VSync", describe="The picture waits for the monitor, so it does not tear. Off: the lowest delay.",
                     enabled=free, **setting("vsync"))
-        rows.switch("FPS counter", describe="Shows the frames per second in a corner of the game window."
-                    + (" F10 in the game turns it on or off too." if WINDOWS else ""), enabled=free, **setting("fps_counter"))
+        rows.switch("FPS counter", describe="Shows the frames per second in a corner of the game window. "
+                    "F10 in the game turns it on or off too.", enabled=free, **setting("fps_counter"))
         rows.choice("Counter position", FPS_COUNTER_CORNERS, describe="The corner of the game window the FPS counter sits in.",
                     indent=True, enabled=lambda: free() and self.app.settings()["fps_counter"], **setting("fps_counter_corner"))
         rows.group("Display")

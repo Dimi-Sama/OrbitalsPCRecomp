@@ -318,6 +318,7 @@ int  orbitals_scene_available(void);
 int  orbitals_scene_requested(void);
 void orbitals_scene_request(int height);
 void nvn_fps_counter_set(int enabled, int corner);
+void nvn_vsync_set(int enabled);
 void orbitals_scene_poll(void);
 
 /* romfs / files */

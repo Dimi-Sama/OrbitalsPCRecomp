@@ -2,7 +2,7 @@
 /* Included by backend_win32.c. The panel and its preferences belong to the window thread. */
 #include <windowsx.h>
 
-enum { SETTINGS_MESSAGE=WM_APP+9, SETTINGS_MENU=0x1C10, SETTINGS_WIDTH=640, SETTINGS_HEIGHT=540,
+enum { SETTINGS_MESSAGE=WM_APP+9, SETTINGS_MENU=0x1C10, SETTINGS_REVERT_TIMER=0x1C11, SETTINGS_WIDTH=640, SETTINGS_HEIGHT=540,
        SETTINGS_ROWS_Y=150, SETTINGS_ROW_STEP=82, SETTINGS_ROW_HEIGHT=72, SETTINGS_FROM_GAME=0x10000 };
 enum SettingsRow { SET_DISPLAY, SET_SIZE, SET_VSYNC, SET_FPS, SET_SCENE, SET_FPS_COUNTER, SET_FPS_CORNER, SET_VOLUME, SET_KEYBOARD, SET_MOUSE, SET_MOUSE_SENSITIVITY, SET_VIBRATION };
 
@@ -10,6 +10,13 @@ static HWND settings_window;
 static int settings_tab, settings_row, settings_saved_size, settings_vsync, settings_fps, settings_audio_muted;
 static int settings_fps_counter, settings_fps_corner;   /* the FPS counter: shown or not, and its corner (FpsCorner) */
 static char settings_path[MAX_PATH];
+static struct {
+  ULONGLONG deadline;
+  RECT previous_rect;
+  int previous_fullscreen;
+  enum SettingsRow row;
+  int value;
+} settings_display;
 static const char* const settings_tabs[]={"Display","Graphics","Audio","Controls"};
 static const int settings_first[]={SET_DISPLAY,SET_SCENE,SET_VOLUME,SET_KEYBOARD,SET_VIBRATION+1};
 static const char* const settings_keys[]={"borderless","window_height","vsync","fps","scene_height","fps_counter","fps_counter_corner","volume","keyboard","mouse","mouse_sensitivity","vibration"};
@@ -19,8 +26,8 @@ static const char* const settings_names[]={
 static const char* const settings_details[]={
   "Switch between a resizable window and the full display.",
   "Set the window's client area in pixels.",
-  "Vulkan presentation mode. Applies at the next launch.",
-  "60 FPS is experimental. Applies at the next launch.",
+  "Change Vulkan presentation mode while the game runs.",
+  "60 FPS is experimental. Restart required.",
   "Set the resolution of the 3D scene.",
   "Show the frames the game presents each second.",
   "Choose the corner of the window the counter sits in.",
@@ -137,8 +144,34 @@ static void settings_value(enum SettingsRow row, char* text, size_t size){
   }
 }
 
+static void settings_display_finish(int keep){
+  if(!settings_display.deadline) return;
+  settings_display.deadline=0;
+  KillTimer(settings_window,SETTINGS_REVERT_TIMER);
+  if(keep) settings_save(settings_display.row,settings_display.value);
+  else{
+    if(g_fullscreen!=settings_display.previous_fullscreen){
+      if(g_fullscreen) ShowCursor(FALSE);
+      set_fullscreen(settings_display.previous_fullscreen);
+      if(g_fullscreen) ShowCursor(TRUE);
+    }
+    if(!g_fullscreen){
+      RECT r=settings_display.previous_rect;
+      g_requested_outer_w=r.right-r.left;
+      g_requested_outer_h=r.bottom-r.top;
+      SetWindowPos(g_hwnd,NULL,r.left,r.top,g_requested_outer_w,g_requested_outer_h,SWP_NOZORDER|SWP_NOACTIVATE);
+    }
+  }
+  InvalidateRect(settings_window,NULL,FALSE);
+}
+
 static void settings_change(enum SettingsRow row, int direction){
-  if(!settings_enabled(row)) return;
+  if(!settings_enabled(row) || settings_display.deadline) return;
+  int confirm=row==SET_DISPLAY || row==SET_SIZE;
+  if(confirm){
+    if(!GetWindowRect(g_hwnd,&settings_display.previous_rect)) return;
+    settings_display.previous_fullscreen=g_fullscreen;
+  }
   int value;
   switch(row){
   case SET_DISPLAY:
@@ -156,7 +189,7 @@ static void settings_change(enum SettingsRow row, int direction){
     if(!SetWindowPos(g_hwnd,NULL,0,0,g_requested_outer_w,g_requested_outer_h,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE)) return;
     break;
   }
-  case SET_VSYNC: value=settings_vsync=!settings_vsync; break;
+  case SET_VSYNC: value=settings_vsync=!settings_vsync; nvn_vsync_set(value); break;
   case SET_FPS:
     value=settings_fps=settings_cycle(settings_frame_rates,3,settings_fps,direction);
     break;
@@ -186,7 +219,12 @@ static void settings_change(enum SettingsRow row, int direction){
     break;
   default: return;
   }
-  settings_save(row,value);
+  if(confirm){
+    settings_display.row=row;
+    settings_display.value=value;
+    settings_display.deadline=GetTickCount64()+15000;
+    if(!SetTimer(settings_window,SETTINGS_REVERT_TIMER,250,NULL)) settings_display_finish(0);
+  } else settings_save(row,value);
   InvalidateRect(settings_window,NULL,FALSE);
 }
 
@@ -252,7 +290,16 @@ static void settings_paint(HWND window){
     cw_text(buffer,body,value,412,y+9,140,32,DT_CENTER,control);
   }
   cw_rect(buffer,28,494,584,1,selected);
-  cw_text(buffer,small,"Arrows / D-pad   Adjust     Tab / L / R   Category     Esc / East button   Close",28,503,584,28,DT_LEFT,muted);
+  if(settings_display.deadline){
+    char countdown[80];
+    ULONGLONG now=GetTickCount64(), left=settings_display.deadline>now?settings_display.deadline-now:0;
+    snprintf(countdown,sizeof countdown,"Keep display changes? Reverting in %llu s.",(unsigned long long)(left+999)/1000);
+    cw_text(buffer,small,countdown,28,503,350,28,DT_LEFT,text);
+    cw_rect(buffer,376,500,110,32,selected);
+    cw_text(buffer,small,"Keep (Enter)",376,500,110,32,DT_CENTER,accent);
+    cw_rect(buffer,496,500,116,32,surface);
+    cw_text(buffer,small,"Revert (Esc)",496,500,116,32,DT_CENTER,text);
+  }else cw_text(buffer,small,"Arrows / D-pad   Adjust     Tab / L / R   Category     Esc / East button   Close",28,503,584,28,DT_LEFT,muted);
   StretchBlt(output,0,0,client.right,client.bottom,buffer,0,0,SETTINGS_WIDTH,SETTINGS_HEIGHT,SRCCOPY);
   SelectObject(buffer,old_font);
   DeleteObject(title); DeleteObject(body); DeleteObject(small);
@@ -262,6 +309,7 @@ static void settings_paint(HWND window){
 }
 
 static void settings_close(void){
+  settings_display_finish(0);
   DestroyWindow(settings_window);
   settings_window=NULL;
   InterlockedExchange(&g_settings_open,0);
@@ -272,6 +320,11 @@ static void settings_close(void){
 }
 
 static void settings_key(WPARAM key){
+  if(settings_display.deadline){
+    if(key==VK_RETURN) settings_display_finish(1);
+    else if(key==VK_ESCAPE || key==VK_F10) settings_display_finish(0);
+    return;
+  }
   int first=settings_first[settings_tab], count=settings_first[settings_tab+1]-first;
   switch(key){
   case VK_ESCAPE: case VK_F10: settings_close(); return;
@@ -291,15 +344,27 @@ static LRESULT CALLBACK settings_proc(HWND window,UINT message,WPARAM key,LPARAM
   case WM_ERASEBKGND: return 1;
   case WM_CLOSE: settings_close(); return 0;
   case WM_SETCURSOR: SetCursor(LoadCursor(NULL,IDC_ARROW)); return TRUE;
+  case WM_TIMER:
+    if(key==SETTINGS_REVERT_TIMER && settings_display.deadline){
+      if(GetTickCount64()>=settings_display.deadline) settings_display_finish(0);
+      else InvalidateRect(window,NULL,FALSE);
+      return 0;
+    }
+    break;
   case WM_KEYDOWN: case WM_SYSKEYDOWN:
     if(key==VK_F4 && message==WM_SYSKEYDOWN) break;
-    if((key!=VK_F10 && key!=VK_ESCAPE) || !(data&(1L<<30))) settings_key(key);
+    if((key!=VK_F10 && key!=VK_ESCAPE && !(settings_display.deadline && key==VK_RETURN)) || !(data&(1L<<30))) settings_key(key);
     return 0;
   case WM_LBUTTONUP: {
     RECT rect;
     GetClientRect(window,&rect);
     if(!rect.right || !rect.bottom) return 0;
     int x=GET_X_LPARAM(data)*SETTINGS_WIDTH/rect.right, y=GET_Y_LPARAM(data)*SETTINGS_HEIGHT/rect.bottom;
+    if(settings_display.deadline){
+      if(y>=500 && y<532 && x>=376 && x<486) settings_display_finish(1);
+      else if(y>=500 && y<532 && x>=496 && x<612) settings_display_finish(0);
+      return 0;
+    }
     if(y>=28 && y<62 && x>=544 && x<612) settings_close();
     else if(y>=94 && y<138 && x>=28 && x<612 && (x-28)%148<140) settings_select_tab((x-28)/148);
     else if(y>=SETTINGS_ROWS_Y && x>=28 && x<612){

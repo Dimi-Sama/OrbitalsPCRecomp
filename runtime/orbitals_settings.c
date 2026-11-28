@@ -91,6 +91,8 @@ void orbitals_scene_init(void){
     orbitals_widget_install(mod);
 #endif
     orbitals_parse_res_install(mod);
+    if(g_opt_docked && g_opt_display_h && !parse_res_orig)
+      WARN("Orbitals: the requested TV resolution could not be bound to this module. Rebuild code if it came from an older kit.\n");
     { extern void orbitals_input_install(const SwrModInfo*); orbitals_input_install(mod); }
     if(mod->size<0x9c48a38 || mod->text_size<0x2ddc5c8) return;
     u64 load=mod->base+0x2ddc5bc;
@@ -99,6 +101,8 @@ void orbitals_scene_init(void){
     LOG("Orbitals: internal 3D resolution control available\n");
     return;
   }
+  if(g_opt_docked && g_opt_display_h)
+    WARN("Orbitals: native TV resolution changes are unavailable for this game build. The game uses its original TV resolution.\n");
 }
 
 int orbitals_scene_available(void){ return scene_slot!=0; }

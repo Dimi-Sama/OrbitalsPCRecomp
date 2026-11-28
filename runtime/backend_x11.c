@@ -7,6 +7,8 @@
    scripted input) */
 #include "rt.h"
 #include "desktop_input.h"
+#include "audio.h"
+#include <X11/cursorfont.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/Xatom.h>
@@ -27,6 +29,9 @@ static int mouse_mode, mouse_invert, mouse_sensitivity=100;
 static int mouse_focused, mouse_captured, mouse_x, mouse_y, mouse_moved;
 static u64 mouse_buttons, mouse_time;
 extern int g_opt_fps;
+static void pc_load(int *width,int *height);
+static void pc_toggle(void);
+static void mouse_capture_update(void);
 
 void backend_ini(const char* k, const char* v){
   if(!strcmp(k,"fullscreen")) g_want_fs=atoi(v);
@@ -202,16 +207,16 @@ static void screensaver_inhibit(void){
 }
 
 void video_init(const char* title){
-  snprintf(g_title,sizeof g_title,"%s  (F1 help)",title);   /* the SwitchRecomp credit stays on the startup screen and in README.md (NOTICE.txt) */
+  snprintf(g_title,sizeof g_title,"%s  (F10 settings / F1 help)",title);   /* the SwitchRecomp credit stays on the startup screen and in README.md (NOTICE.txt) */
   XInitThreads();
   /* let mesa run its own glthread so the driver work isn't on our GPU thread (deck, AMD/intel on linux) */
   if(!getenv("SWR_NO_GLTHREAD")) setenv("mesa_glthread","true",0);
   dpy=XOpenDisplay(NULL); if(!dpy) fatal("No X11 display (DISPLAY is not set). Start the game from a desktop session.");
   int scr=DefaultScreen(dpy);
   int width=1280,height=720;
-  startup_window_size(&width,&height); g_ww=width; g_wh=height;
-  const char* counter=getenv("SWR_FPS_COUNTER"), *corner=getenv("SWR_FPS_COUNTER_CORNER");
-  nvn_fps_counter_set(counter && !strcmp(counter,"1"),corner && corner[0]>='0' && corner[0]<='3' && !corner[1]?corner[0]-'0':0);
+  startup_window_size(&width,&height);
+  pc_load(&width,&height);
+  g_ww=width; g_wh=height;
   extern int g_gpu_nvn;
   long events=KeyPressMask|KeyReleaseMask|StructureNotifyMask|FocusChangeMask;
   if(g_gpu_nvn){
@@ -306,12 +311,16 @@ static int key_once(KeySym k, int down){
   for(i=0;i<8;i++) if(!held[i]){ held[i]=k; break; }
   return 1; }
 
+#include "settings_x11.inc"
+
 static void key_down(XKeyEvent* e){
   KeySym k=XLookupKeysym(e,0);
   int once=key_once(k,1);
+  if(pc_window){ if(once) pc_key(k); return; }
   if(k==XK_Return && (e->state&Mod1Mask)){ if(once) set_fullscreen(!g_fullscreen); return; }
   switch(k){
     case XK_Escape: g_quit=1; return;
+    case XK_F10: if(once) pc_toggle(); return;
     case XK_F11: if(once) set_fullscreen(!g_fullscreen); return;
     case XK_F1: if(once){ LOG("%s\n",HELP); plat_message(HELP,0,0); } return;
     case XK_F2: if(once) mouse_mode=!mouse_mode; return;
@@ -357,7 +366,7 @@ static void pad_script(PadState* pad, const char* script, u64 elapsed){
 }
 
 static void mouse_capture_update(void){
-  if(mouse_mode && mouse_focused && !g_quit){
+  if(mouse_mode && mouse_focused && !pc_window && !g_quit){
     if(mouse_captured) return;
     unsigned mask=PointerMotionMask|ButtonPressMask|ButtonReleaseMask;
     mouse_captured=XGrabPointer(dpy,win,False,mask,GrabModeAsync,GrabModeAsync,win,g_blank,CurrentTime)==GrabSuccess;
@@ -375,6 +384,7 @@ static void mouse_capture_update(void){
 
 void video_poll(void){
   while(XPending(dpy)){ XEvent e; XNextEvent(dpy,&e);
+    if(pc_window && e.xany.window==pc_window){ pc_event(&e); continue; }
     if(e.type==KeyPress) key_down(&e.xkey);
     else if(e.type==KeyRelease){ KeySym k=XLookupKeysym(&e.xkey,0); key_once(k,0); keys_held&=~keymap(k); }
     else if(e.type==FocusIn && e.xfocus.mode!=NotifyGrab && e.xfocus.mode!=NotifyUngrab) mouse_focused=1;
@@ -398,9 +408,18 @@ void video_poll(void){
         if(mouse_captured) XWarpPointer(dpy,None,win,0,0,0,0,g_ww/2,g_wh/2);
         mouse_moved=0;
         extern void nvn_window_resized(int,int); nvn_window_resized(width,height);
+        pc_position();
       }
     }
     else if(e.type==ClientMessage && (Atom)e.xclient.data.l[0]==wm_delete){ LOG("window: closed by the user\n"); g_quit=1; } }
+  if(pc_display.deadline){
+    if(plat_ns()>=pc_display.deadline) pc_display_finish(0);
+    else{
+      static u64 next_repaint;
+      u64 now=plat_ns();
+      if(now>=next_repaint){ pc_paint(); next_repaint=now+250000000ull; }
+    }
+  }
   u64 k=keys_held;
   PadState pads[2]={{0}};
   pad_scan();
@@ -431,6 +450,7 @@ void video_poll(void){
   if(g_press && el>=g_press_at && el<g_press_at+g_press_len) pads[0].buttons|=g_press;
   if(g_script[0]) pad_script(&pads[0],g_script,el);
   if(g_script2[0]) pad_script(&pads[1],g_script2,el);
+  pc_controller(pads);
   for(int slot=0;slot<2;slot++) stick_buttons(&pads[slot]);
   g_pad=pads[0]; g_pad2=pads[1];
   __atomic_store_n(&g_pad1_connected,g_pad_gc[0]!=NULL || g_script[0]!=0,__ATOMIC_RELEASE);
