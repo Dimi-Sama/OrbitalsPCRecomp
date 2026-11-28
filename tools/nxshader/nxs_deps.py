@@ -20,7 +20,9 @@ GCC 15's); Python 3.14's zstd, or the zstandard wheel from PyPI on older Pythons
 
 One JSON object per line on stdout: {"phase": "deps", "component": ..., "status": kept|downloading|installed} then
 {"phase": "deps_ready", "dotnet": ..., "spirv_tools": ..., "cxx": ...} or {"phase": "error", ...}."""
-import argparse, hashlib, io, json, os, shutil, sys, tarfile, urllib.request, zipfile
+import argparse, hashlib, io, json, os, shutil, sys, tarfile, zipfile
+
+from nxs_fetch import publish_download, verified_download
 
 PKGS = {   # name: (url, algorithm, digest, size)
     'dotnet': ('https://builds.dotnet.microsoft.com/dotnet/Runtime/10.0.15/dotnet-runtime-10.0.15-linux-x64.tar.gz', 'sha512',
@@ -54,11 +56,9 @@ def fetch(name, dest, offline, table=PKGS):
         data = open(path, 'rb').read()
         if digest(data, algo) == want: return data
     if offline: raise RuntimeError(f'{name} is not in {dest} and --offline was given')
-    emit('deps', component=name, status='downloading', url=url)
-    with urllib.request.urlopen(url, timeout=300) as r: data = r.read()
-    if digest(data, algo) != want: raise RuntimeError(f'{name}: the download does not match its pinned {algo} (damaged or changed upstream)')
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    open(path + '.part', 'wb').write(data); os.replace(path + '.part', path)
+    data = verified_download(url, name, algo, want, timeout=90,
+                             progress=lambda status: emit('deps', component=name, status=status))
+    publish_download(path, data)
     return data
 
 

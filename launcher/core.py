@@ -827,35 +827,54 @@ def shader_preparation(game, profiles):
     return info if isinstance(info, dict) and info.get("discovered") else None
 
 
-def run_tool(task, args, timeout, env):
-    """subprocess.run with its output, under a task that can stop it and what it starts."""
-    with task.process(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL) as process:
+def run_shader_tool(task, args, timeout, env, on_progress):
+    """Forward JSON progress from a shader setup tool while it runs."""
+    events = []
+    timed_out = threading.Event()
+    with tempfile.TemporaryFile() as stderr, task.process(
+            args, env=env, stdout=subprocess.PIPE, stderr=stderr, text=True, stdin=subprocess.DEVNULL) as process:
+        tree = task.tree
+
+        def terminate():
+            timed_out.set()
+            tree.end()
+
+        timer = threading.Timer(timeout, terminate)
+        timer.daemon = True
+        timer.start()
         try:
-            out, err = process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            task.tree.end()
-            raise
-    task.check("The shader preparation was stopped.")
-    return subprocess.CompletedProcess(args, process.returncode, out, err)
+            for line in process.stdout:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict):
+                    events.append(event)
+                    if event.get("phase") not in ("built", "error"):
+                        on_progress(event)
+            code = process.wait()
+        finally:
+            timer.cancel()
+            timer.join()
+        task.check("The shader preparation was stopped.")
+        if timed_out.is_set():
+            raise LauncherError(f"{Path(args[2]).name} timed out while setting up shader preparation.")
+        stderr.seek(0, os.SEEK_END)
+        stderr.seek(max(0, stderr.tell() - 300))
+        error = stderr.read().decode("utf-8", errors="replace").strip()
+    return code, events, error
 
 
 def linux_shader_deps(profiles, tools, env, on_progress=lambda event: None, task=None):
     """Linux (SteamOS included): the .NET runtime, SPIRV-Tools and a C++ compiler for the decoder in the launcher's private folder
     (tools/nxshader/nxs_deps.py: official downloads checked by digest, nothing installed on the system; kept for later runs, which are
     then offline). Returns env with them and the compiler path."""
-    result = run_tool(task or Task(), [sys.executable, "-B", str(tools / "nxs_deps.py"), "--dest", str(profiles.root / "tools" / "shader-deps")],
-                      3600, env)
-    ready = None
-    for line in result.stdout.splitlines():
-        if line.startswith("{"):
-            event = json.loads(line)
-            on_progress(event)
-            if event.get("phase") == "deps_ready":
-                ready = event
-            elif event.get("phase") == "error":
-                raise LauncherError("The shader tools could not be set up: " + str(event.get("error")))
-    if result.returncode or not ready:
-        raise LauncherError("The shader tools could not be set up: " + (result.stderr.strip()[-300:] or f"exit {result.returncode}"))
+    args = [sys.executable, "-B", str(tools / "nxs_deps.py"), "--dest", str(profiles.root / "tools" / "shader-deps")]
+    code, events, error = run_shader_tool(task or Task(), args, 3600, env, on_progress)
+    ready = next((event for event in events if event.get("phase") == "deps_ready"), None)
+    if code or not ready:
+        last = events[-1] if events else {}
+        raise LauncherError("The shader tools could not be set up: " + str(last.get("error") or error or f"exit {code}"))
     dotnet = Path(ready["dotnet"]).parent
     env = dict(env, DOTNET_ROOT=str(dotnet), NXSHADER_TOOLS=ready["spirv_tools"],
                PATH=os.pathsep.join((str(dotnet), ready["spirv_tools"], env.get("PATH", ""))))
@@ -866,7 +885,7 @@ def shader_decoder(profiles, tools, env, on_progress=lambda event: None, cxx=Non
     """The Kraken decoder for the game's shader archives, built once on this PC from ooz's source (tools/nxshader/nxs_kraken.py)."""
     folder = profiles.root / "tools" / "kraken"
     library = folder / ("ooz_kraken.dll" if WINDOWS else "libooz_kraken.so")
-    if library.is_file():
+    if library.is_file() and library.stat().st_size:
         return library
     on_progress({"phase": "decoder", "status": "building"})
     if WINDOWS:
@@ -874,12 +893,11 @@ def shader_decoder(profiles, tools, env, on_progress=lambda event: None, cxx=Non
             if (gcc / "x86_64-w64-mingw32-g++.exe").is_file():
                 env = dict(env, PATH=str(gcc) + os.pathsep + env.get("PATH", ""))
                 break
-    result = run_tool(task or Task(), [sys.executable, "-B", str(tools / "nxs_kraken.py"), "--out", str(folder),
-                                       *(["--cxx", str(cxx)] if cxx else [])], 600, env)
-    lines = [line for line in result.stdout.splitlines() if line.startswith("{")]
-    event = json.loads(lines[-1]) if lines else {}
-    if result.returncode or event.get("phase") != "built" or not library.is_file():
-        raise LauncherError("The shader archive decoder could not be built: " + str(event.get("error") or result.stderr.strip()[-300:]))
+    args = [sys.executable, "-B", str(tools / "nxs_kraken.py"), "--out", str(folder), *(["--cxx", str(cxx)] if cxx else [])]
+    code, events, error = run_shader_tool(task or Task(), args, 600, env, on_progress)
+    event = events[-1] if events else {}
+    if code or event.get("phase") != "built" or not library.is_file() or not library.stat().st_size:
+        raise LauncherError("The shader archive decoder could not be built: " + str(event.get("error") or error or f"exit {code}"))
     LOG.info("event=shader_decoder_built")
     return library
 

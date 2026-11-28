@@ -20,7 +20,8 @@ def shader_progress(event):
 def shader_progress_text(event):
     phase = event.get("phase")
     if phase == "decoder":
-        return "Shaders · building the archive decoder"
+        status = event.get("status", "building")
+        return "Shaders · building the archive decoder" if status == "building" else f"Shaders · archive decoder source · {status}"
     if phase == "deps":
         return f"Shaders · {event.get('component', 'tools')}: {event.get('status', '')}"
     if phase in ("start", "extract"):
