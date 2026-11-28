@@ -12,7 +12,10 @@ Frames shown are the presented image scaled to 1280x720 in the swapchain's forma
 import argparse, collections, struct, sys, zlib
 from pathlib import Path
 
-FL = {1: 'drawn', 2: 'indexed', 4: 'indirect', 8: 'mdi', 16: 'mesh', 32: 'rc_skip', 64: 'hidden', 128: 'mdi_cut', 256: 'dispatch'}
+FL = {1: 'drawn', 2: 'indexed', 4: 'indirect', 8: 'mdi', 16: 'mesh', 32: 'rc_skip', 64: 'hidden', 128: 'mdi_cut', 256: 'dispatch',
+      512: 'mdi_cpu_unreadable', 1024: 'unsupported_primitive', 2048: 'missing_shader',
+      4096: 'missing_target', 8192: 'missing_pipeline', 16384: 'gpu_args',
+      32768: 'gpu_count', 65536: 'missing_buffer'}
 ROW = struct.Struct('<QQ8I5II6I')
 
 
@@ -95,9 +98,22 @@ def key_of(row):
 
 
 def describe(row):
-    vs, ps, pas, flags, rt, mdi_i, mdi_cnt, binst, args_i, pad, *rest = row
-    a, g = rest[0:5], rest[6:12]
-    return f'pass {pas} flags {"|".join(v for k, v in FL.items() if flags & k)} a {list(a)}' + (f' gpu {list(g)}' if args_i else '')
+    _, _, pass_id, flags, _, mdi_i, mdi_count, _, args_i, _, *rest = row
+    cpu, primitive, gpu = rest[:5], rest[5], rest[6:12]
+    reasons = "|".join(label for bit, label in FL.items() if flags & bit)
+    fields = [f"pass {pass_id} flags {reasons} a {cpu}"]
+    if flags & 8:
+        count = "unreadable" if flags & 512 else str(mdi_count)
+        fields.append(f"draw_index {mdi_i} cpu_count {count}")
+    if flags & 1024:
+        fields.append(f"primitive {primitive}")
+    if flags & 16384:
+        fields.append(f"gpu_args {gpu[:5] if flags & 2 else gpu[:4]}")
+    if flags & 32768:
+        fields.append(f"gpu_count {gpu[5]}")
+    if args_i and not flags & (16384 | 32768):
+        fields.append(f"gpu {gpu} (legacy)")
+    return " ".join(fields)
 
 
 def rows(a):
@@ -106,9 +122,9 @@ def rows(a):
         sys.exit(f'frame {a.frame} not in the recording ({fl.frames[0][0]}..{fl.frames[-1][0]})')
     groups = collections.OrderedDict()
     for r in rs:
-        groups.setdefault(key_of(r), []).append(r)
+        groups.setdefault((*key_of(r), r[3]), []).append(r)
     for k, v in groups.items():
-        print(len(v), *k, describe(v[0]))
+        print(len(v), *k[:3], describe(v[0]))
 
 
 def diff(a):

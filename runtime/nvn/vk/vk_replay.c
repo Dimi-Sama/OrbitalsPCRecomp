@@ -1478,12 +1478,17 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
     if (mesh) { prim = NVN_DRAW_PRIMITIVE_TRIANGLES; if (!g_vk.has.mesh_shader || !vkCmdDrawMeshTasksEXT) { RED_ONCE(96, "task and mesh draws: the device has no VK_EXT_mesh_shader, they are not drawn"); return; }
         if (dw->first) RED_ONCE(97, "a mesh draw from a first workgroup other than 0: Vulkan has no parameter for it, drawn from 0"); }
     uint64_t ind = dw ? dw->ind : di->ind, mdi = dw ? dw->mdi_cnt : di->mdi_cnt; int mdi_i = dw ? dw->mdi_i : di->mdi_i;
-    if (mdi) { uint32_t cnt; int rd = read_u32(mdi, &cnt);
-        if (fr) fr->mdi_cnt = cnt;
-        if (rd && (uint32_t)mdi_i >= cnt) { if (fr) { fr->flags |= FL_MDI_CUT; vkf_note_args(fr, ind, dw ? 16 : 20, mdi); } return; }
+    if (ind) vkf_note_args(fr, ind, dw ? 16 : 20, mdi);
+    if (mdi) { uint32_t cnt = 0; int rd = read_u32(mdi, &cnt);
+        if (fr) { fr->mdi_cnt = cnt; if (!rd) fr->flags |= FL_MDI_UNREADABLE; }
+        if (rd && (uint32_t)mdi_i >= cnt) { if (fr) fr->flags |= FL_MDI_CUT; return; }
         RED_ONCE(52, "an indirect-count multi-draw: its count is read from guest memory at replay (a count the GPU writes in the same submission is missed)"); }
     VkPrimitiveTopology topo = vkp_topology(prim, &expand);
-    if (expand == VKP_EXPAND_UNSUPPORTED || expand == VKP_EXPAND_LINE_LOOP) { static int n; if (n++ < 4) VKRED("primitive type %d is not drawn", prim); g_st.draws_skipped++; return; }
+    if (expand == VKP_EXPAND_UNSUPPORTED || expand == VKP_EXPAND_LINE_LOOP) {
+        static int n; if (n++ < 4) VKRED("primitive type %d is not drawn", prim);
+        if (fr) { fr->flags |= FL_UNSUPPORTED_PRIMITIVE; fr->primitive = (uint32_t)prim; }
+        g_st.draws_skipped++; return;
+    }
     if (S->poly.cull == NVN_FACE_FRONT_AND_BACK && !S->rast_discard) return;
     const vks_shader *sh[5] = {0};
     for (int s = 0; s < 5; s++) if (S->bst[s]) sh[s] = prog_stage(S->bst[s], s);
@@ -1492,9 +1497,9 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
     if (mesh) {   // a mesh program has no vertex or geometry stage, and a task shader only if it is the same program's: what an earlier program left in those places goes
         sh[0] = sh[2] = NULL;
         if (sh[3] && (sh[3]->mesh != 1 || S->bst[3] != S->bst[4])) sh[3] = NULL;
-        if (!sh[4] || sh[4]->mesh != 2) { g_st.skip_no_shader++; g_st.draws_skipped++; return; }
+        if (!sh[4] || sh[4]->mesh != 2) { if (fr) fr->flags |= FL_MISSING_SHADER; g_st.skip_no_shader++; g_st.draws_skipped++; return; }
     } else if (sh[4] && sh[4]->mesh) sh[3] = sh[4] = NULL;
-    if (!mesh && (!sh[0] || (S->bst[1] && !sh[1] && !S->rast_discard))) { g_st.skip_no_shader++; g_st.draws_skipped++; return; }
+    if (!mesh && (!sh[0] || (S->bst[1] && !sh[1] && !S->rast_discard))) { if (fr) fr->flags |= FL_MISSING_SHADER; g_st.skip_no_shader++; g_st.draws_skipped++; return; }
     if (!mesh) sh[0] = vin_shader(sh[0]);
     if (S->rast_discard) sh[1] = NULL;
     // the render pass, its scissor and viewport (nvn_mtl.m draw_: viewport flipped for the lower-left origin there; Vulkan's y axis runs the other way)
@@ -1511,7 +1516,7 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
             if (c < 0 || (c > 0 && b->kind == VKB_SBUF)) end = 1; }
         if (end) { PASS_END(); g_ubk_ends++; }
     }
-    if (!P.open && !pass_begin()) { g_st.skip_no_target++; g_st.draws_skipped++; return; }
+    if (!P.open && !pass_begin()) { if (fr) fr->flags |= FL_MISSING_TARGET; g_st.skip_no_target++; g_st.draws_skipped++; return; }
     uint32_t tw = P.any ? P.w : (uint32_t)(S->vp[0][0] + S->vp[0][2]), th = P.any ? P.h : (uint32_t)(S->vp[0][1] + S->vp[0][3]);
     VkRect2D sc; if (!scissor_rect(tw, th, &sc)) { if (!S->rast_discard) return; sc = (VkRect2D){{0, 0}, {tw, th}}; }
     VkViewport vp = S->has_vp ? (VkViewport){S->vp[0][0], S->vp[0][1], S->vp[0][2], S->vp[0][3], S->dr[0], S->dr[1]} : (VkViewport){0, 0, (float)tw, (float)th, S->dr[0], S->dr[1]};
@@ -1573,7 +1578,7 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
     if (!mesh) set_vertex_input(cb, sh[0], &k, &used, &use_zero);
     VkPipelineLayout layout;
     VkPipeline pipe = vkp_graphics(&k, &layout);
-    if (!pipe) { g_st.skip_no_pipeline++; g_st.draws_skipped++; return; }
+    if (!pipe) { if (fr) fr->flags |= FL_MISSING_PIPELINE; g_st.skip_no_pipeline++; g_st.draws_skipped++; return; }
     if (pipe != g_last_pipe) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); g_last_pipe = pipe;
         // a pipeline without some of the draws' dynamic states (vk_pipe.c: no blend state without colour targets, no topology, restart or vertex input in a mesh pipeline)
         // applies its static values: what g_ds holds for those no longer counts
@@ -1707,7 +1712,7 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
         snprintf(ck, sizeof ck, "%s%s%.16s%s", sh[1] ? sh[1]->key : "", sh[1] && vt ? " (vs " : "", vt ? vt->key : "", sh[1] && vt ? ")" : "");
         uint64_t cks = vk_checkpoint(cb, 'd', ck, inst, 0, 0, ind != 0);
         if (cks && sh[0]) { char nb[300]; snprintf(nb, sizeof nb, "%s; %s %u from %d", g_vsnote, di ? "indexed, base vertex" : "vertices", di ? (unsigned)di->count : dw ? (unsigned)dw->count : 0u, di ? (int)di->base_vertex : dw ? (int)dw->first : 0); vk_ck_note(cks, nb); } }
-    if (fr) { fr->flags |= FL_DRAWN; fr->binst = g_draw_binst; if (ind) vkf_note_args(fr, ind, dw ? 16 : 20, mdi); g_pv_ps = fr->ps;
+    if (fr) { fr->binst = g_draw_binst; g_pv_ps = fr->ps;
         if (vkw_wants(fr->ps) || vkw_wants(fr->vs)) for (int s = 0; s < 2; s++) if (sh[s]) for (int i = 0; i < sh[s]->nb; i++) { const vks_bind *bb = &sh[s]->b[i];
             if (bb->kind == VKB_CBUF && S->ubo[s][bb->reg].addr) vkw_note(cb, fr->vs, s, bb->reg, S->ubo[s][bb->reg].addr, (uint32_t)S->ubo[s][bb->reg].size);
             if (bb->kind == VKB_SBUF && bb->reg >= 0 && bb->reg < 16 && S->ssbo[s][bb->reg].addr) vkw_note(cb, fr->vs, s, 100 + bb->reg, S->ssbo[s][bb->reg].addr, (uint32_t)S->ssbo[s][bb->reg].size);
@@ -1750,7 +1755,7 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
             if (a[0] >= 4 && a[1]) { vkCmdBindIndexBuffer(cb, R0.quads, 0, VK_INDEX_TYPE_UINT32); vkCmdDrawIndexed(cb, (a[0] / 4 < 65536 ? a[0] / 4 : 65536) * 6, a[1], 0, (int32_t)a[2], a[3]); }
         }
         else if (ind) { VkBuffer b; VkDeviceSize o;
-            if (!vkm_use(ind, 16, &b, &o)) { RED_ONCE(59, "indirect draw arguments at %#llx are in no memory pool", (unsigned long long)ind); return; }
+            if (!vkm_use(ind, 16, &b, &o)) { if (fr) fr->flags |= FL_MISSING_BUFFER; RED_ONCE(59, "indirect draw arguments at %#llx are in no memory pool", (unsigned long long)ind); return; }
             vkCmdDrawIndirect(cb, b, o, 1, 16); }
         else if (expand == VKP_EXPAND_QUADS) { if (dw->count >= 4) { vkCmdBindIndexBuffer(cb, R0.quads, 0, VK_INDEX_TYPE_UINT32); vkCmdDrawIndexed(cb, (uint32_t)(dw->count / 4) * 6, inst, 0, dw->first, (uint32_t)dw->base_instance); } }
         else if (dw->count > 0) for (int r = 0; r < rep; r++) vkCmdDraw(cb, (uint32_t)dw->count, inst, (uint32_t)dw->first, (uint32_t)dw->base_instance);
@@ -1771,13 +1776,14 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
             uint32_t icount = (uint32_t)(di->count > 0 ? di->count : 1);
             if (ind && !read_u32(ind, &icount)) icount = 4096;   // an indirect draw's index count, as guest memory holds it now
             uint64_t n = (uint64_t)(icount ? icount : 1) * isz;
-            if (!vkm_use(di->ibuf, n, &b, &o) && !vkm_use(di->ibuf, (uint64_t)isz, &b, &o)) { RED_ONCE(62, "index buffer at %#llx is in no memory pool", (unsigned long long)di->ibuf); return; }
+            if (!vkm_use(di->ibuf, n, &b, &o) && !vkm_use(di->ibuf, (uint64_t)isz, &b, &o)) { if (fr) fr->flags |= FL_MISSING_BUFFER; RED_ONCE(62, "index buffer at %#llx is in no memory pool", (unsigned long long)di->ibuf); return; }
             if (o % isz) { RED_ONCE(63, "index buffer at an address not aligned to its index size: not drawn"); return; }
             vkCmdBindIndexBuffer(cb, b, o, it);
-            if (ind) { VkBuffer ab; VkDeviceSize ao; if (!vkm_use(ind, 20, &ab, &ao)) { RED_ONCE(59, "indirect draw arguments are in no memory pool"); return; } vkCmdDrawIndexedIndirect(cb, ab, ao, 1, 20); }
+            if (ind) { VkBuffer ab; VkDeviceSize ao; if (!vkm_use(ind, 20, &ab, &ao)) { if (fr) fr->flags |= FL_MISSING_BUFFER; RED_ONCE(59, "indirect draw arguments are in no memory pool"); return; } vkCmdDrawIndexedIndirect(cb, ab, ao, 1, 20); }
             else if (di->count > 0) for (int r = 0; r < rep; r++) vkCmdDrawIndexed(cb, (uint32_t)di->count, inst, 0, di->base_vertex, (uint32_t)di->base_instance);
         }
     }
+    if (fr) fr->flags |= FL_DRAWN;
     g_st.draws++;
     if (g_rh_on) rh_note((uint32_t)vp.width, (uint32_t)fabsf(vp.height), tw, th);
     (void)swrites;
@@ -2581,6 +2587,7 @@ static void split_now(void) { PH0(); split_now_(); PH1(PH_SPLIT); }
 static void split_now_(void) {   // what is recorded so far goes to the GPU, recording goes on in a new slot (no pass may be open)
     g_split_t = now_ns(); g_splits++;
     if (g_nwb) wb_flush();
+    vkf_args_flush(vks_cb());
     gt_mark(vks_cb(), 'e', 0, 0, 0, "split");
     if (g_sub.tq) vkCmdWriteTimestamp2(vks_cb(), VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, g_tqp, 2 * (uint32_t)(g_sub.tq - 1) + 1);
     subres *r = malloc(sizeof *r); *r = g_sub; memset(&g_sub, 0, sizeof g_sub); vks_post_fn(subres_done, r);
@@ -2604,6 +2611,7 @@ void vkr_sub_end(void) {
     PASS_END();
     if (g_nrtrb) rt_readback_flush();
     if (g_nwb) wb_flush();
+    vkf_args_flush(vks_cb());
     gt_mark(vks_cb(), 'e', 0, 0, 0, "end");
     if (g_sub.tq) vkCmdWriteTimestamp2(vks_cb(), VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, g_tqp, 2 * (uint32_t)(g_sub.tq - 1) + 1);
     subres *r = malloc(sizeof *r); *r = g_sub; memset(&g_sub, 0, sizeof g_sub);
