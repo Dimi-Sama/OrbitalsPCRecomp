@@ -16,7 +16,9 @@
 
 enum { PQ = 4, NFR = 3, TRING = 256, STAT_N = 300 };
 typedef struct { uint64_t serial, wait_value; double period; int crop[4], has_crop, flip; uint64_t t_enq, frame; const void *native; uint64_t frame_number, submitted_tick; char *capture_path; } pq_item;
-typedef struct { VkCommandPool pool; VkCommandBuffer cb; VkSemaphore acq; VkFence fence; VkDescriptorSet ds; int used; } frame_t;
+typedef struct { VkCommandPool pool; VkCommandBuffer cb; VkSemaphore acq; VkFence fence; VkDescriptorSet ds, ov_ds; VkBuffer ov_buf; vk_alloc ov_mem; int used; } frame_t;
+// The overlay (vkp_overlay_set): a small premultiplied BGRA image the runtime draws (the FPS counter), blended into a corner of every present
+enum { OVW = 512, OVH = 128 };
 typedef struct { VkImage image; VkImageView view; VkSemaphore ready; } present_image;
 
 static struct {
@@ -37,7 +39,9 @@ static struct {
     int upscale; float sharpness;   // presentation shader modes: standard (0), sharp (2), EASU (3)
     int upscale_logged;
     int stretch_wide;
+    VkPipeline ov_pipe; VkImage ov_img; VkImageView ov_view; vk_alloc ov_mem; int ov_ready;
 } g_p;
+static struct { SRWLOCK lk; uint32_t px[OVW * OVH]; int w, h, corner, margin; } g_ov;   // the runtime's latest overlay; w = 0: none
 
 static uint64_t t0_ns;
 
@@ -61,13 +65,21 @@ static int make_pipeline(VkFormat fmt) {
     VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, NULL, 0, VK_SAMPLE_COUNT_1_BIT};
     VkPipelineColorBlendAttachmentState ba = {VK_FALSE, 0, 0, 0, 0, 0, 0, 0xf};
     VkPipelineColorBlendStateCreateInfo cb = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, NULL, 0, VK_FALSE, 0, 1, &ba};
+    VkPipelineColorBlendAttachmentState oba = {VK_TRUE, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD,
+                                               VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE, VK_BLEND_OP_ADD, 0xf};
+    VkPipelineColorBlendStateCreateInfo ocb = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, NULL, 0, VK_FALSE, 0, 1, &oba};
     VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
     VkPipelineDynamicStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0, 2, dyn};
     VkPipelineRenderingCreateInfo ri = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, 0, 1, &fmt, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED};
     VkGraphicsPipelineCreateInfo pci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &ri, 0, 2, st, &vi, &ia, NULL, &vp, &rs, &ms, NULL, &cb, &ds, g_p.pl,
                                         VK_NULL_HANDLE, 0, VK_NULL_HANDLE, -1};
     VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pci, NULL, &g_p.pipe);
-    void vkpc_note_created(int n); vkpc_note_created(1);
+    if (g_p.ov_pipe) { vkDestroyPipeline(g_vk.dev, g_p.ov_pipe, NULL); g_p.ov_pipe = VK_NULL_HANDLE; }
+    if (r == VK_SUCCESS) {
+        pci.pColorBlendState = &ocb;
+        if (vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pci, NULL, &g_p.ov_pipe) != VK_SUCCESS) { g_p.ov_pipe = VK_NULL_HANDLE; VKLOG("present: no overlay pipeline (the FPS counter stays hidden)"); }
+    }
+    void vkpc_note_created(int n); vkpc_note_created(g_p.ov_pipe ? 2 : 1);
     vkDestroyShaderModule(g_vk.dev, vs, NULL); vkDestroyShaderModule(g_vk.dev, fs, NULL);
     if (r != VK_SUCCESS) { VKRED("cannot create the present pipeline (%d)", r); return -1; }
     g_p.pipe_fmt = fmt;
@@ -376,6 +388,27 @@ static int present_one(const pq_item *it) {
     vkResetCommandPool(g_vk.dev, f->pool, 0);
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL};
     vkBeginCommandBuffer(f->cb, &bi);
+    int ow = 0, oh = 0, ox = 0, oy = 0;   // the overlay this frame: copied through the frame's staging buffer (its fence is done)
+    if (g_p.ov_pipe && g_p.ov_view && f->ov_buf && f->ov_mem.map) {
+        AcquireSRWLockShared(&g_ov.lk);
+        ow = g_ov.w; oh = g_ov.h;
+        if (ow > 0 && oh > 0 && (uint32_t)ow + 2u * g_ov.margin <= g_p.ext.width && (uint32_t)oh + 2u * g_ov.margin <= g_p.ext.height) {
+            memcpy(f->ov_mem.map, g_ov.px, (size_t)ow * oh * 4);
+            ox = g_ov.corner & 1 ? (int)g_p.ext.width - ow - g_ov.margin : g_ov.margin;
+            oy = g_ov.corner & 2 ? (int)g_p.ext.height - oh - g_ov.margin : g_ov.margin;
+        } else ow = oh = 0;
+        ReleaseSRWLockShared(&g_ov.lk);
+    }
+    if (ow) {
+        vk_image_barrier(f->cb, g_p.ov_img, VK_IMAGE_ASPECT_COLOR_BIT, g_p.ov_ready ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                         VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        VkBufferImageCopy oc = {0, (uint32_t)ow, (uint32_t)oh, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {(uint32_t)ow, (uint32_t)oh, 1}};
+        vkCmdCopyBufferToImage(f->cb, f->ov_buf, g_p.ov_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &oc);
+        vk_image_barrier(f->cb, g_p.ov_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                         VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        g_p.ov_ready = 1;
+    }
     vk_image_barrier(f->cb, img->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
     VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, img->view, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0, VK_NULL_HANDLE,
@@ -393,6 +426,19 @@ static int present_one(const pq_item *it) {
     float pc[12] = {u0, v0, u1, v1, mode, (float)(atomic_load(&g_p.count) + 1), pw, ph, g_p.sharpness, vw, vh, 0};
     vkCmdPushConstants(f->cb, g_p.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, pc);
     vkCmdDraw(f->cb, 3, 1, 0, 0);
+    if (ow) {
+        VkViewport ovp = {(float)ox, (float)oy, (float)ow, (float)oh, 0, 1};
+        VkRect2D osc = {{ox, oy}, {(uint32_t)ow, (uint32_t)oh}};
+        VkDescriptorImageInfo odi = {g_p.samp, g_p.ov_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet ow_ = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, f->ov_ds, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &odi, NULL, NULL};
+        vkUpdateDescriptorSets(g_vk.dev, 1, &ow_, 0, NULL);
+        vkCmdBindPipeline(f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.ov_pipe);
+        vkCmdSetViewport(f->cb, 0, 1, &ovp); vkCmdSetScissor(f->cb, 0, 1, &osc);
+        vkCmdBindDescriptorSets(f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pl, 0, 1, &f->ov_ds, 0, NULL);
+        float opc[12] = {0, 0, (float)ow / OVW, (float)oh / OVH, 4.0f, 0, (float)ow, (float)oh, 0, (float)ow, (float)oh, 0};
+        vkCmdPushConstants(f->cb, g_p.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof opc, opc);
+        vkCmdDraw(f->cb, 3, 1, 0, 0);
+    }
     vkCmdEndRendering(f->cb);
     int sync_capture = atomic_load(&g_p.cap_want);
     int cap = (it->capture_path || sync_capture) && g_p.cap_ok && capture_buffer((size_t)g_p.ext.width * g_p.ext.height * 4);
@@ -529,8 +575,8 @@ int vkp_init(int mode) {
     if (g_p.upscale == 2) VKLOG("present: sharpness %.2f (NXRT_VK_SHARPNESS 0..1)", g_p.sharpness);
     VkPipelineLayoutCreateInfo pl = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &g_p.dsl, 1, &pcr};
     vkCreatePipelineLayout(g_vk.dev, &pl, NULL, &g_p.pl);
-    VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, NFR};
-    VkDescriptorPoolCreateInfo dp = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, NFR, 1, &ps};
+    VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * NFR};
+    VkDescriptorPoolCreateInfo dp = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, 2 * NFR, 1, &ps};
     vkCreateDescriptorPool(g_vk.dev, &dp, NULL, &g_p.dp);
     VkSamplerCreateInfo sci = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, NULL, 0, VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST,
                                VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, 0, VK_FALSE, 1, VK_FALSE,
@@ -562,6 +608,28 @@ int vkp_init(int mode) {
         VkFenceCreateInfo fc = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}; vkCreateFence(g_vk.dev, &fc, NULL, &f->fence);
         VkDescriptorSetAllocateInfo da = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, g_p.dp, 1, &g_p.dsl};
         vkAllocateDescriptorSets(g_vk.dev, &da, &f->ds);
+        vkAllocateDescriptorSets(g_vk.dev, &da, &f->ov_ds);
+        VkBufferCreateInfo obi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, (VkDeviceSize)OVW * OVH * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL};
+        if (vkCreateBuffer(g_vk.dev, &obi, NULL, &f->ov_buf) == VK_SUCCESS) {
+            VkMemoryRequirements obr; vkGetBufferMemoryRequirements(g_vk.dev, f->ov_buf, &obr);
+            if (vk_alloc_mem(&obr, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0, &f->ov_mem) || !f->ov_mem.map ||
+                vkBindBufferMemory(g_vk.dev, f->ov_buf, f->ov_mem.mem, f->ov_mem.off) != VK_SUCCESS) {
+                vkDestroyBuffer(g_vk.dev, f->ov_buf, NULL); f->ov_buf = VK_NULL_HANDLE;
+            }
+        }
+    }
+    {   // the overlay image (sampled; written by a copy each frame it shows)
+        VkImageCreateInfo oic = ic; oic.format = VK_FORMAT_B8G8R8A8_UNORM; oic.extent = (VkExtent3D){OVW, OVH, 1};
+        VkMemoryRequirements omr;
+        if (vkCreateImage(g_vk.dev, &oic, NULL, &g_p.ov_img) == VK_SUCCESS) {
+            vkGetImageMemoryRequirements(g_vk.dev, g_p.ov_img, &omr);
+            VkImageViewCreateInfo ovci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, g_p.ov_img, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_B8G8R8A8_UNORM, {0},
+                                          {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+            if (vk_alloc_mem(&omr, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, &g_p.ov_mem) ||
+                vkBindImageMemory(g_vk.dev, g_p.ov_img, g_p.ov_mem.mem, g_p.ov_mem.off) != VK_SUCCESS ||
+                vkCreateImageView(g_vk.dev, &ovci, NULL, &g_p.ov_view) != VK_SUCCESS) g_p.ov_view = VK_NULL_HANDLE;
+        }
+        if (!g_p.ov_view) VKLOG("present: no overlay image (the FPS counter stays hidden)");
     }
     g_p.resize_seen = vkw_resize_serial();
     if (make_swapchain() < 0) return -1;
@@ -579,7 +647,11 @@ void vkp_shutdown(void) {
     AcquireSRWLockExclusive(&g_p.lk); WakeAllConditionVariable(&g_p.cv); ReleaseSRWLockExclusive(&g_p.lk);
     WaitForSingleObject(g_p.thread, 5000); CloseHandle(g_p.thread); g_p.thread = NULL; atomic_store(&g_vk.presenting, 0);
     AcquireSRWLockExclusive(&g_vk.qlock); vkQueueWaitIdle(g_vk.q); ReleaseSRWLockExclusive(&g_vk.qlock);
-    for (int i = 0; i < NFR; i++) { frame_t *f = &g_p.fr[i]; vkDestroyCommandPool(g_vk.dev, f->pool, NULL); vkDestroySemaphore(g_vk.dev, f->acq, NULL); vkDestroyFence(g_vk.dev, f->fence, NULL); }
+    for (int i = 0; i < NFR; i++) { frame_t *f = &g_p.fr[i]; vkDestroyCommandPool(g_vk.dev, f->pool, NULL); vkDestroySemaphore(g_vk.dev, f->acq, NULL); vkDestroyFence(g_vk.dev, f->fence, NULL);
+                                    if (f->ov_buf) { vkDestroyBuffer(g_vk.dev, f->ov_buf, NULL); vk_free_mem(&f->ov_mem); } }
+    if (g_p.ov_pipe) vkDestroyPipeline(g_vk.dev, g_p.ov_pipe, NULL);
+    if (g_p.ov_view) vkDestroyImageView(g_vk.dev, g_p.ov_view, NULL);
+    if (g_p.ov_img) { vkDestroyImage(g_vk.dev, g_p.ov_img, NULL); vk_free_mem(&g_p.ov_mem); }
     destroy_swapchain_views();
     if (g_p.sc) vkDestroySwapchainKHR(g_vk.dev, g_p.sc, NULL);
     if (g_p.pipe) vkDestroyPipeline(g_vk.dev, g_p.pipe, NULL);
@@ -592,6 +664,17 @@ void vkp_shutdown(void) {
 }
 
 void vkp_set_resolver(vkp_resolve_fn fn) { g_p.resolve = fn; }
+
+// The runtime's overlay: w x h premultiplied BGRA pixels (rows of w), shown from the next present in a corner (0 top left, 1 top right,
+// 2 bottom left, 3 bottom right) margin pixels from the edges; w = 0 hides it. Any thread; the pixels are copied.
+void vkp_overlay_set(const uint32_t *px, int w, int h, int corner, int margin) {
+    if (w > OVW || h > OVH || w < 0 || h < 0 || (w && !px)) w = h = 0;
+    AcquireSRWLockExclusive(&g_ov.lk);
+    if (w && h) memcpy(g_ov.px, px, (size_t)w * h * 4);
+    g_ov.w = w; g_ov.h = h; g_ov.corner = corner & 3; g_ov.margin = margin < 0 ? 0 : margin;
+    ReleaseSRWLockExclusive(&g_ov.lk);
+}
+void nvn_overlay_set(const uint32_t *px, int w, int h, int corner, int margin) { vkp_overlay_set(px, w, h, corner, margin); }
 
 uint64_t vkp_enqueue(uint64_t serial, double period, uint64_t wait_value, const int crop[4], int flip,
                      const void *native, uint64_t frame_number, uint64_t submitted_tick, char *capture_path) {

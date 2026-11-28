@@ -277,7 +277,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l){
   case WM_CLOSE: LOG("window: closed by the user or the system\n"); g_quit=1; return 0;
   case WM_QUERYENDSESSION: LOG("window: Windows is logging off / shutting down\n"); break;
   case WM_POWERBROADCAST: if(w==PBT_APMSUSPEND) LOG("window: the PC is going to sleep\n"); else if(w==PBT_APMRESUMEAUTOMATIC) LOG("window: the PC resumed from sleep\n"); break;
-  case WM_MOVE: mouse_capture(); fps_counter_position(); break;
+  case WM_MOVE: mouse_capture(); break;
   case WM_SETFOCUS: mouse_capture(); return 0;
   case WM_GETMINMAXINFO: {
     MINMAXINFO* limits=(MINMAXINFO*)l;

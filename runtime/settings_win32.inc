@@ -369,31 +369,28 @@ static int settings_controller(const WinGamepad* devices, const u64* scripted, i
   return consume || drain;
 }
 
-/* The FPS counter: plain text in one corner of the game window, with a faint 1-pixel dark outline so it reads on any picture. A child
-   window cannot let the Vulkan picture show through, so the text is a click-through layered window owned by the game window
-   (per-pixel alpha, UpdateLayeredWindow): it follows the window, hides with it when minimized, and takes no focus or input.
-   Twice a second it shows the frames the game presented over the last half second (the count frames.csv records). Off by default. */
-enum { FPS_COUNTER_TIMER=0x1C11, FPS_COUNTER_PERIOD_MS=500 };
-static HWND fps_counter_window;
+/* The FPS counter: plain text with a faint 1-pixel dark outline in one corner of the picture. The text is drawn here with GDI into a small
+   premultiplied BGRA image, and the Vulkan present pass blends it into every frame (nvn_overlay_set, vk_present.c): a window over the game
+   would not show in borderless fullscreen, where the driver can present the game directly. Twice a second it shows the frames the game
+   presented over the last half second (the count frames.csv records). Off by default. */
+enum { FPS_COUNTER_TIMER=0x1C11, FPS_COUNTER_PERIOD_MS=500, FPS_COUNTER_MAX_W=512, FPS_COUNTER_MAX_H=128 };
 static char fps_counter_text[32]="-- FPS";
 extern int g_frames;
+extern void nvn_overlay_set(const u32* px, int w, int h, int corner, int margin);
 
-static int fps_counter_font_px(void){ int px=g_wh/40; return px<13?13:px>36?36:px; }
-static HFONT fps_counter_font(void){
-  return CreateFontA(-fps_counter_font_px(),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,
-                     ANTIALIASED_QUALITY,DEFAULT_PITCH,"Segoe UI");
-}
+static int fps_counter_font_px(void){ int px=g_wh/40; return px<13?13:px>54?54:px; }
 
-/* The text as a premultiplied BGRA image: white glyphs over a dark outline, transparent elsewhere. Then placed in the corner. */
 static void fps_counter_draw(void){
-  if(!fps_counter_window) return;
-  if(!settings_fps_counter || IsIconic(g_hwnd)){ ShowWindow(fps_counter_window,SW_HIDE); return; }
+  if(!settings_fps_counter){ nvn_overlay_set(NULL,0,0,0,0); return; }
   HDC screen=GetDC(NULL), dc=CreateCompatibleDC(screen);
-  HFONT font=fps_counter_font();
+  HFONT font=CreateFontA(-fps_counter_font_px(),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,
+                         ANTIALIASED_QUALITY,DEFAULT_PITCH,"Segoe UI");
   HGDIOBJ old_font=SelectObject(dc,font);
   SIZE text={0,0};
   GetTextExtentPoint32A(dc,"000 FPS",7,&text);
   int outline=1, width=text.cx+4*outline, height=text.cy+2*outline;
+  if(width>FPS_COUNTER_MAX_W) width=FPS_COUNTER_MAX_W;
+  if(height>FPS_COUNTER_MAX_H) height=FPS_COUNTER_MAX_H;
   BITMAPINFO info={{sizeof(BITMAPINFOHEADER),width,-height,1,32,BI_RGB}};
   u32 *mask=NULL, *glyphs=NULL;
   HBITMAP mask_image=CreateDIBSection(dc,&info,DIB_RGB_COLORS,(void**)&mask,NULL,0);
@@ -414,14 +411,7 @@ static void fps_counter_draw(void){
       u32 alpha=text_alpha+shadow*(255-text_alpha)/255;
       glyphs[i]=alpha<<24|text_alpha<<16|text_alpha<<8|text_alpha;   /* premultiplied: white times its coverage over black */
     }
-    POINT corner={settings_fps_corner&1? g_ww-width-text.cy/2 : text.cy/2, settings_fps_corner&2? g_wh-height-text.cy/2 : text.cy/2};
-    ClientToScreen(g_hwnd,&corner);
-    POINT origin={0,0};
-    SIZE size={width,height};
-    BLENDFUNCTION blend={AC_SRC_OVER,0,255,AC_SRC_ALPHA};
-    if(!UpdateLayeredWindow(fps_counter_window,screen,&corner,&size,dc,&origin,0,&blend,ULW_ALPHA))
-      WARN("FPS counter: UpdateLayeredWindow failed (%lu)\n",(unsigned long)GetLastError());
-    else if(!IsWindowVisible(fps_counter_window)) ShowWindow(fps_counter_window,SW_SHOWNOACTIVATE);
+    nvn_overlay_set(glyphs,width,height,settings_fps_corner,text.cy/2);
     SelectObject(dc,old_image);
   }
   if(mask_image) DeleteObject(mask_image);
@@ -430,7 +420,7 @@ static void fps_counter_draw(void){
   DeleteDC(dc); ReleaseDC(NULL,screen);
 }
 
-static void fps_counter_position(void){ fps_counter_draw(); }
+static void fps_counter_position(void){ fps_counter_draw(); }   /* the size follows the window height */
 
 static void fps_counter_tick(void){
   static long seen=-1; static u64 last;
@@ -454,19 +444,8 @@ static void fps_counter_apply(void){
   fps_counter_draw();
 }
 
-static LRESULT CALLBACK fps_counter_proc(HWND window,UINT message,WPARAM w,LPARAM l){
-  if(message==WM_NCHITTEST) return HTTRANSPARENT;
-  if(message==WM_MOUSEACTIVATE) return MA_NOACTIVATE;
-  return DefWindowProcA(window,message,w,l);
-}
-
 static void fps_counter_create(HINSTANCE instance){
-  WNDCLASSA counter={0}; counter.hInstance=instance; counter.lpfnWndProc=fps_counter_proc;
-  counter.hCursor=LoadCursor(NULL,IDC_ARROW); counter.lpszClassName="OrbitalsFpsCounter";
-  RegisterClassA(&counter);
-  fps_counter_window=CreateWindowExA(WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,"OrbitalsFpsCounter","FPS",
-                                     WS_POPUP|WS_DISABLED,0,0,1,1,g_hwnd,NULL,instance,NULL);
-  if(!fps_counter_window){ WARN("FPS counter: window creation failed (%lu)\n",(unsigned long)GetLastError()); return; }
+  (void)instance;
   LOG("FPS counter: %s, %s\n",settings_fps_counter?"on":"off",settings_corner_names[settings_fps_corner&3]);
   fps_counter_apply();
 }

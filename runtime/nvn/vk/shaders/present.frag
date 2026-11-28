@@ -3,6 +3,7 @@
 // Mode 0: the presented texture, bilinear ("Standard"). Mode 2: the same, upscaled sharp: each of the four source texels around the point is sharpened
 // against its four neighbours by how much contrast they leave room for (strong where the picture is flat, gentle at edges, so no halos), then the four
 // are blended bilinearly; our own, after the idea of contrast-adaptive sharpening. Used only when the window is larger than the picture.
+// Mode 4: the runtime's overlay (the FPS counter), premultiplied alpha, drawn by the blending overlay pipeline.
 // Mode 1: the test pattern shown until the replay draws frames: colour bars, a 16:9 grid that shows the letterboxing, and a bar that moves one step per
 // game present (so the window visibly runs at the game's pace)
 layout(location = 0) in vec2 uv;
@@ -23,6 +24,7 @@ vec3 sharpened(ivec2 q, ivec2 lo, ivec2 hi, float peak) {
 }
 
 void main() {
+    if (pc.misc.x > 3.5) { o = texture(src, uv); return; }
     if (pc.misc.x < 0.5) { o = vec4(texture(src, uv).rgb, 1.0); return; }
     if (pc.misc.x > 2.5) { o = vec4(presentEasu(), 1.0); return; }
     if (pc.misc.x > 1.5) {
