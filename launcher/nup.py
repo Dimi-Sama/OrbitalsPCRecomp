@@ -46,6 +46,132 @@ class Extent:
     codec: int
 
 
+# Application IDs seen in Orbitals dumps. A base, its update (+0x800) and its add-ons (+0x1000 + n) share the bits above
+# 0x1FFF, so packages are compared by that family. Dumps of the game carry both IDs; others may exist (another region or
+# edition), which is why an unknown ID alone does not reject an archive (ArchiveInfo.other_game).
+ORBITALS_TITLE_IDS = (0x040032B023CA4000, 0x040004F027560000)
+TITLE_FAMILY_MASK = ~0x1FFF
+KIND_NAMES = {0: "Base game", 1: "Update", 2: "DLC", 3: "DLC update", 4: "System data"}
+META_DISPLAY_VERSION, META_TITLE, META_PUBLISHER, META_BUILD_ID = 4, 5, 6, 7
+MAX_META_TEXT = 1024
+
+
+@dataclass(frozen=True, slots=True)
+class PackageInfo:
+    title_id: int
+    version: int
+    kind: int
+    standalone: bool
+    has_exefs: bool
+    has_romfs: bool
+    display_version: str = ""
+    title: str = ""
+    publisher: str = ""
+    build_id: str = ""
+
+    @property
+    def kind_name(self):
+        return KIND_NAMES.get(self.kind, f"Package kind {self.kind}")
+
+    @property
+    def version_text(self):
+        """The producer's display version, else the raw NCM version: the spec says to treat it as opaque, and decoding
+        it guesses wrong (Orbitals' update 1.0.5 is stored as 327680, which the major/minor/micro packing reads as 5.0.0)."""
+        return self.display_version or f"v{self.version}"
+
+
+@dataclass(frozen=True, slots=True)
+class ArchiveInfo:
+    packages: tuple
+
+    @property
+    def base(self):
+        return next((package for package in self.packages if package.kind == KIND_BASE), None)
+
+    @property
+    def title(self):
+        return next((package.title for package in (self.base, *self.packages) if package and package.title), "")
+
+    @property
+    def publisher(self):
+        return next((package.publisher for package in (self.base, *self.packages) if package and package.publisher), "")
+
+    def other_game(self):
+        """True only with evidence of another game: no package of a known Orbitals family, and a title name in the
+        metadata that is not Orbitals. An unknown ID without a name (or an archive without IDs) is not judged."""
+        families = {title_id & TITLE_FAMILY_MASK for title_id in ORBITALS_TITLE_IDS}
+        if any(package.title_id & TITLE_FAMILY_MASK in families for package in self.packages):
+            return False
+        return bool(self.title) and "orbitals" not in self.title.casefold()
+
+    def problem(self):
+        """Why setup cannot use this archive, in words for the player, or "" when it has exactly one usable base."""
+        if self.other_game():
+            name = f" ({self.title})" if self.title else ""
+            return f"This NUP is for another game{name}, not Orbitals. Choose a NUP of Orbitals."
+        bases = [package for package in self.packages if package.kind == KIND_BASE]
+        if len(bases) > 1:
+            return "This NUP contains more than one base game package."
+        if not bases:
+            found = ", ".join(f"{package.kind_name.lower()} {package.version_text}" for package in self.packages) or "no packages"
+            return (f"This NUP has no base game, only: {found}. An update needs the base game too: choose a NUP that "
+                    "contains the base game (with or without the update).")
+        if not (bases[0].has_exefs and bases[0].has_romfs):
+            return "The base game package in this NUP lacks its ExeFS or RomFS."
+        return ""
+
+
+def read_meta_fields(stream, offset, size):
+    fields = {}
+    end = offset + size
+    stream.seek(offset)
+    while end - stream.tell() >= META.size:
+        kind, reserved, length = META.unpack(read_exact(stream, META.size))
+        if reserved or length > end - stream.tell():
+            raise NupError("Invalid NUP metadata record.")
+        wanted = kind in (META_DISPLAY_VERSION, META_TITLE, META_PUBLISHER) and length <= MAX_META_TEXT or kind == META_BUILD_ID and length == 32
+        if wanted and kind not in fields:
+            fields[kind] = read_exact(stream, length)
+        else:
+            stream.seek(length, os.SEEK_CUR)
+    text = lambda kind: fields.get(kind, b"").decode("utf-8", "replace").strip("\0").strip()
+    return {"display_version": text(META_DISPLAY_VERSION), "title": text(META_TITLE), "publisher": text(META_PUBLISHER),
+            "build_id": fields[META_BUILD_ID].hex().upper() if META_BUILD_ID in fields else ""}
+
+
+def describe(archive):
+    """What a NUP holds (packages, versions, title), read from its header, TOC and metadata only: fast on any size.
+
+    It does not check the file trees or contents; extraction (read_plan) still validates everything."""
+    archive = Path(archive)
+    with archive.open("rb") as stream:
+        length = os.fstat(stream.fileno()).st_size
+        (magic, header_size, version, toc_start, toc_size, toc_hash, blob_start,
+         _, package_count, flags, _, _) = HEADER.unpack(read_exact(stream, HEADER.size))
+        if magic[:3] != b"NUP" or not any(magic):
+            raise NupError("This file is not a NUP archive (the header is missing or still being written).")
+        if (magic, version, flags) != (b"NUP\x01", 1, 0):
+            raise NupError("Unsupported NUP header. Choose a NUP v1 archive.")
+        if not (TOC.size <= toc_size <= MAX_TOC and header_size <= toc_start and toc_start + toc_size <= length
+                and 1 <= package_count <= (toc_size - TOC.size) // PACKAGE.size):
+            raise NupError("Invalid NUP header or archive size.")
+        stream.seek(toc_start)
+        toc = read_exact(stream, toc_size)
+        if hashlib.sha256(toc).digest() != toc_hash:
+            raise NupError("The NUP table of contents failed its SHA-256 check.")
+        packages = []
+        for index in range(package_count):
+            title, _, exefs, romfs, package_version, kind, package_flags, *_, meta_at, meta_size, _ = (
+                PACKAGE.unpack_from(toc, TOC.size + index * PACKAGE.size))
+            meta = {}
+            # The spec only bounds meta_offset by the file: some dumps keep metadata between the TOC and blob_start.
+            if meta_size and toc_start + toc_size <= meta_at <= length - meta_size and meta_size <= MAX_METADATA:
+                meta = read_meta_fields(stream, meta_at, meta_size)
+            packages.append(PackageInfo(title, package_version, kind, bool(package_flags & 1),
+                                        exefs != NO_DIR, romfs != NO_DIR, **meta))
+    return ArchiveInfo(tuple(packages))
+
+
 def read_exact(stream, size):
     data = stream.read(size)
     if len(data) != size:
