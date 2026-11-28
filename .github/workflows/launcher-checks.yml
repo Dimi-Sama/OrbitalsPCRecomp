@@ -42,7 +42,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Run tests (Windows)
         if: runner.os == 'Windows'
-        # The runner's default TEMP is an 8.3 short path (C:\Users\RUNNER~1\...), while the launcher stores resolved
+        # The runner's default TEMP uses an 8.3 short path, while the launcher stores resolved
         # long paths, so tests comparing the two fail. A long-path temporary folder matches a player's PC.
         env:
           TEMP: ${{ runner.temp }}
