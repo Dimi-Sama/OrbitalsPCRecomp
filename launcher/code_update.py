@@ -99,9 +99,10 @@ def plan(game, source=None):
     return READY if build.file_hash(game.exe) == build.file_hash(runtime) and not tools_differ(game) else FAST
 
 
-def assert_launchable(game, *, require_identity=False):
+def assert_launchable(game, *, require_identity=False, runtime=None):
     module = game.root / core.MODULE
-    contract = build.marker_value(game.exe, build.RUNTIME_MARKER)
+    contract = build.marker_value(runtime or game.exe, build.RUNTIME_MARKER)
+    require_identity = require_identity or runtime is not None
     manifest = build.read_manifest(module)
     if not require_identity and contract is None and not build.manifest_path(module).exists():
         if build.marker_value(module, build.MODULE_MARKER) is None:

@@ -52,9 +52,10 @@ class Launcher:
     version = VERSION
     spoken = staticmethod(spoken)
 
-    def __init__(self, root, local, selected=None, *, kit=None):
+    def __init__(self, root, local, selected=None, *, kit=None, runtime_override=None):
         self.root = root
         self.local = local
+        self.runtime_override = runtime_override
         self.profiles = Profiles(local, kit=kit)
         self.game = None
         self.notice = None           # a Card the title screen shows until it is dismissed (a failure)
@@ -81,7 +82,7 @@ class Launcher:
         self.icon = tk.PhotoImage(file=str(assets / "orbitals-icon.png"))
         root.iconphoto(True, self.icon)
         desktop.dress(root, BG, INK)
-        root.title("Liftoff · Orbitals PC Recomp")
+        root.title("Liftoff · Orbitals PC Recomp" + (" · Test runtime" if runtime_override else ""))
         root.configure(bg=BG)
         root.minsize(px(880), px(650))
         width = min(px(1160), max(px(880), root.winfo_screenwidth() - px(60)))
@@ -273,7 +274,7 @@ class Launcher:
         threading.Thread(target=self.update_result, daemon=True).start()
 
     def old_game(self):
-        if not self.game:
+        if not self.game or self.runtime_override:
             return None
         old = outdated_release(self.game)
         if not old and not code_update.kit_differs(self.game):
@@ -830,7 +831,8 @@ class Launcher:
                 self.prepare_shaders(confirm=False, then=self.play)
                 return
             self.profiles.update(shader_prep_declined=True)
-        self.background("Starting Orbitals…", lambda: launch(self.game, self.profiles), self.started)
+        options = {"runtime_override": self.runtime_override} if self.runtime_override else {}
+        self.background("Starting Orbitals…", lambda: launch(self.game, self.profiles, **options), self.started)
 
     def started(self, result):
         self.process, self.run = result

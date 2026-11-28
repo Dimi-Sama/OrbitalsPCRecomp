@@ -691,7 +691,7 @@ def shader_tools(game):
     return None
 
 
-def session_directory(game, profiles, *, run=None):
+def session_directory(game, profiles, *, run=None, runtime_override=None):
     """Create a fresh executable layout that keeps the runtime's native saves profile-specific."""
     if run is None:
         run = profiles.directory / "runs" / timestamp()
@@ -700,6 +700,9 @@ def session_directory(game, profiles, *, run=None):
     try:
         for binary in local_binary_files(game.root):
             target = run / binary.name
+            if binary.name == EXE and runtime_override is not None:
+                shutil.copy2(runtime_override, target)
+                continue
             try:
                 os.link(binary.resolve(strict=True), target)
             except OSError:
@@ -1037,7 +1040,7 @@ def version_tuple(text):
     """Comparable form of "v0.1.0", "0.1.0-rc1": a release candidate sorts before its release (0.1.0-rc1 < 0.1.0-rc2 < 0.1.0)."""
     main, _, pre = text.strip().lstrip("vV").partition("-")
     numbers = re.findall(r"\d+", main)
-    base = tuple(int(n) for n in numbers[:3]) + (0,) * (3 - min(3, len(numbers)))
+    base = tuple(int(n) for n in numbers[:4]) + (0,) * (4 - min(4, len(numbers)))
     if not pre:
         return base + (1, 0)
     rc = re.search(r"\d+", pre)
@@ -1506,7 +1509,7 @@ def apply_graphics(run, text, settings):
     return text
 
 
-def launch(game, profiles, *, overrides=None, run=None):
+def launch(game, profiles, *, overrides=None, run=None, runtime_override=None):
     from . import code_update
 
     settings = profiles.settings | (overrides or {})
@@ -1519,10 +1522,18 @@ def launch(game, profiles, *, overrides=None, run=None):
                 raise
         code_update.recover(game.root)
         game = installation(game.root)
-        code_update.assert_launchable(game)
-        run = session_directory(game, profiles, run=run)
+        if runtime_override is None:
+            code_update.assert_launchable(game)
+        else:
+            runtime_override = Path(runtime_override).resolve()
+            if not runtime_override.is_file():
+                raise LauncherError("The selected test runtime is missing.")
+        run = session_directory(game, profiles, run=run, runtime_override=runtime_override)
     cache = profiles.root / "shader-cache" / game.ids["main"]
     try:
+        if runtime_override is not None:
+            code_update.assert_launchable(game, runtime=run / EXE)
+            LOG.info("event=runtime_override")
         args, env = launch_options(game, run, cache, settings)
         seed_cache(game, cache)
         cache.mkdir(parents=True, exist_ok=True)
@@ -1644,7 +1655,7 @@ def finish_session(run, code, profiles=None):
     prune_run_payload(run)
 
 
-RELEASE_IN_EXE = re.compile(rb"(?<![\w.])(\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?) ([0-9a-f]{7,40}(?:-modified)?|unknown)\x00")
+RELEASE_IN_EXE = re.compile(rb"(?<![\w.])(\d+\.\d+\.\d+(?:\.\d+)?(?:-[A-Za-z0-9.]+)?) ([0-9a-f]{7,40}(?:-modified)?|unknown)\x00")
 
 
 def game_release(game):

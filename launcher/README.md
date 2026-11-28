@@ -92,6 +92,9 @@ runtime come from the first lines of its log, once a session has run.
 
 ## External launchers
 
+**Testing a runtime.** Run `python -m launcher --runtime-override /path/to/runtime` to use a compatible test build for that launcher session.
+Liftoff checks it against the existing recompiled module and copies it into each game session. The installed runtime stays in place.
+
 **RecompLauncher.** Easy Setup accepts a `.nup` containing the base game or a folder with `exefs/` and `romfs/` from your own copy.
 It builds the base game locally and can prepare the shaders. Keep the source folder in place for folder-based setups. A NUP setup keeps its
 extracted base data in the installation. Play uses Liftoff's profiles in the frontend's data directory and applies settings

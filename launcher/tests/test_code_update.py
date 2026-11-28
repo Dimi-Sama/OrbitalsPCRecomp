@@ -4,6 +4,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import module_build as build
@@ -71,6 +72,31 @@ class CodeUpdateTest(unittest.TestCase):
         for path, (info, contents) in before.items():
             self.assertTrue(os.path.samestat(path.stat(), info))
             self.assertEqual(path.read_bytes(), contents)
+
+    def test_runtime_override_uses_a_session_copy_and_checks_its_contract(self):
+        self.stamp()
+        previous = self.game.exe.read_bytes()
+        profiles = core.Profiles(self.root / "profiles")
+        real_popen = core.subprocess.Popen
+        started = []
+
+        def start(args, **options):
+            if Path(args[0]).name == core.EXE:
+                started.append(Path(args[0]))
+                return SimpleNamespace(pid=123)
+            return real_popen(args, **options)
+
+        with patch.object(core.subprocess, "Popen", side_effect=start):
+            _, run = core.launch(self.game, profiles, runtime_override=self.runtime)
+        self.assertEqual(started, [run / core.EXE])
+        self.assertEqual((run / core.EXE).read_bytes(), self.runtime.read_bytes())
+        self.assertEqual(self.game.exe.read_bytes(), previous)
+        self.assertFalse(os.path.samestat((run / core.EXE).stat(), self.game.exe.stat()))
+        self.write_runtime(self.runtime, "wrong", "e" * 64)
+        with patch.object(core.subprocess, "Popen", side_effect=start):
+            with self.assertRaisesRegex(core.LauncherError, "incompatible"):
+                core.launch(self.game, profiles, runtime_override=self.runtime)
+        self.assertEqual(started, [run / core.EXE])
 
     def test_legacy_and_codegen_changes_force_recompilation(self):
         self.assertEqual(update.plan(self.game), update.RECOMPILE)
