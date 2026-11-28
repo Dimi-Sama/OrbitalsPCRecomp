@@ -3,6 +3,7 @@
 
 import shutil
 import tkinter as tk
+from pathlib import Path
 from tkinter import filedialog, ttk
 
 from .core import REPO, WINDOWS, game_release, game_source, outdated_release, setup_log, shader_preparation, source_lacks
