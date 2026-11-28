@@ -205,6 +205,83 @@ class NupTest(unittest.TestCase):
                     self.extract(archive_bytes(files, compressed={member: bad}))
 
 
+def with_metadata(blob, package_index, records, title_id=None):
+    """Append a TLV meta block for one package (and optionally set its title ID), keeping the header and TOC hash valid."""
+    blob = bytearray(blob)
+    meta = b"".join(struct.pack("<HHI", kind, 0, len(payload)) + payload for kind, payload in records)
+    meta_at = len(blob)
+    blob += meta
+    record = 128 + 48 + package_index * 64
+    if title_id is not None:
+        struct.pack_into("<Q", blob, record, title_id)
+    struct.pack_into("<QI", blob, record + 0x20, meta_at, len(meta))
+    toc_size, = struct.unpack_from("<Q", blob, 16)
+    blob[24:56] = hashlib.sha256(blob[128:128 + toc_size]).digest()
+    struct.pack_into("<Q", blob, 64, len(blob))
+    return blob
+
+
+class DescribeTest(unittest.TestCase):
+    def setUp(self):
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        self.archive = Path(workspace.name) / "local.nup"
+        self.files = {("exefs", "main"): b"program", ("romfs", "hello.txt"): b"hello"}
+
+    def describe(self, blob):
+        self.archive.write_bytes(blob)
+        return nup.describe(self.archive)
+
+    def test_update_only_archive_explains_what_is_missing(self):
+        info = self.describe(archive_bytes(self.files, package_kind=1))
+        self.assertIsNone(info.base)
+        update, = info.packages
+        self.assertEqual((update.kind_name, update.standalone, update.version_text), ("Update", True, "v0"))
+        self.assertIn("no base game, only: update v0", info.problem())
+
+    def test_base_with_update_and_dlc_is_usable(self):
+        info = self.describe(package_archive([(1, self.files, {}), (0, self.files, {}), (2, self.files, {})]))
+        self.assertEqual([package.kind_name for package in info.packages], ["Update", "Base game", "DLC"])
+        self.assertFalse(any(package.standalone for package in info.packages))
+        self.assertEqual(info.problem(), "")
+        self.assertFalse(info.other_game())
+
+    def test_more_than_one_base_is_a_problem(self):
+        info = self.describe(package_archive([(0, self.files, {}), (0, self.files, {})]))
+        self.assertIn("more than one base game", info.problem())
+
+    def test_reads_title_publisher_display_version_and_build_id(self):
+        blob = with_metadata(archive_bytes(self.files), 0, [
+            (0x8001, b"private, skipped"), (5, "Orbitals".encode()), (6, b"Kepler Interactive"),
+            (4, b"1.0.5"), (7, bytes(range(32))), (2, bytes(64))], title_id=nup.ORBITALS_TITLE_ID)
+        info = self.describe(blob)
+        base = info.base
+        self.assertEqual((info.title, info.publisher, base.version_text), ("Orbitals", "Kepler Interactive", "1.0.5"))
+        self.assertEqual(base.build_id, bytes(range(32)).hex().upper())
+        self.assertFalse(info.other_game())
+
+    def test_rejects_another_games_archive_even_with_a_base(self):
+        info = self.describe(with_metadata(archive_bytes(self.files), 0, [(5, b"Other")], title_id=0x0400C3F00006E000))
+        self.assertIsNotNone(info.base)
+        self.assertTrue(info.other_game())
+        self.assertEqual(info.problem(), "This NUP is for another game (Other), not Orbitals. Choose a NUP of Orbitals.")
+
+    def test_rejects_unwritten_header_and_bad_toc(self):
+        blob = archive_bytes(self.files)
+        with self.assertRaisesRegex(nup.NupError, "not a NUP archive"):
+            self.describe(bytes(len(blob)))
+        blob[129] ^= 1
+        with self.assertRaisesRegex(nup.NupError, "SHA-256"):
+            self.describe(blob)
+
+    def test_page_summary_reports_unreadable_files(self):
+        from launcher import page_files
+        self.archive.write_bytes(b"not a nup at all" * 16)
+        info, problem = page_files.nup_summary(self.archive)
+        self.assertIsNone(info)
+        self.assertIn("Cannot read this NUP", problem)
+
+
 class CodecTest(unittest.TestCase):
     def test_only_verified_wheel_is_cached_and_reused(self):
         with tempfile.TemporaryDirectory() as work:
