@@ -139,6 +139,8 @@ class FilesPage:
             self.text(body, problem, color=PEACH)
         elif from_nup:
             self.text(body, "Liftoff verifies and extracts the base game into the installation folder.")
+            if len(info.packages) > 1:
+                self.text(body, "Setup uses the base game only. Bundled updates and DLC are left out.", color=PEACH)
         else:
             self.text(body, "Keep this folder in place: the installation links to it." if source else
                       "Choose a NUP containing the base game or the folder that holds exefs and romfs.")

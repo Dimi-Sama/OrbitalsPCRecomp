@@ -50,7 +50,9 @@ their own data folders.
 1. **GAME FILES** (Windows and Linux x86-64). Choose a `.nup` v1 archive containing the base game, or choose the folder extracted
    from your copy with `exefs/` and `romfs/`. Use `games/Orbitals` or choose an empty or new installation folder. An existing complete
    installation can be selected in place. Keep the ExeFS/RomFS source folder if you use the folder method. From a NUP with bundled
-   updates or DLC, Liftoff verifies the base package and extracts its ExeFS and RomFS. Keep enough free space for the base game and the build.
+   updates or DLC, Liftoff verifies the base package and extracts its ExeFS and RomFS. Setup leaves the bundled updates and DLC out.
+   To compare this with a folder install, use the base package's ExeFS and RomFS without applying an update.
+   Keep enough free space for the base game and the build.
    **Stop** during NUP extraction removes the temporary extraction and lets you start the import again.
    Windows setup downloads and verifies the build tools. Linux setup uses the dependencies in
    [BUILDING.md](../BUILDING.md#linux--steam-deck). The page shows progress and offers **Try again** on failure. Build output goes to

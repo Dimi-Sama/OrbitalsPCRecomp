@@ -430,13 +430,17 @@ class StagedInstallTest(unittest.TestCase):
         self.archive.write_bytes(package_archive([(0, self.files, {}), (1, update, {})]))
         progress = []
         compilation = []
-        with patch.object(core, "install_from_files", side_effect=self.fake_setup) as installer:
+        with (patch.object(core, "install_from_files", side_effect=self.fake_setup) as installer,
+              self.assertLogs(core.LOG) as logged):
             game = core.stage_install(self.archive, self.destination, from_nup=True, install_dir=self.shared,
                                       on_extract=progress.append, on_progress=lambda *event: compilation.append(event))
+        self.assertIn(f"event=install_published source_kind=nup exefs_main_build_id={game.ids['main']}", logged.output[-1])
         self.assertEqual(game.root, self.destination)
         self.assertEqual(game.exefs, self.destination / core.DATA / "exefs")
         self.assertEqual((game.exefs / "main").read_bytes(), self.files["exefs", "main"])
         self.assertFalse((game.romfs / "patch.txt").exists())
+        self.assertEqual({p.relative_to(game.root / core.DATA).parts: p.read_bytes()
+                          for p in (game.root / core.DATA).rglob("*") if p.is_file()}, self.files)
         self.assertEqual(core.game_source(game), self.destination / core.DATA)
         self.assertEqual(installer.call_args.args[0], installer.call_args.kwargs["game_dir"] / core.DATA)
         self.assertEqual(list(self.external.glob(".orbitals-stage-*")), [])

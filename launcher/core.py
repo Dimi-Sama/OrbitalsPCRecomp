@@ -1439,12 +1439,14 @@ def stage_install(source, destination=None, *, from_nup=False, install_dir=None,
                 extract_install_data(source, game_data, local, on_extract, task)
                 if task:
                     task.finish_without_stop("NUP extraction stopped. The temporary data was removed. Choose Install to start again.")
-            install_from_files(game_data, install_dir, on_progress, game_dir=stage)
+            staged_game = install_from_files(game_data, install_dir, on_progress, game_dir=stage)
             if custom and WINDOWS:
                 for name, target in (("toolchain", install_dir / "toolchain"), ("python", REPO / "python")):
                     if target.is_dir():
                         link_directory(stage / name, target)
             publish_installation(stage, destination, empty_directory)
+            LOG.info("event=install_published source_kind=%s exefs_main_build_id=%s",
+                     "nup" if from_nup else "folder", staged_game.ids["main"])
             try:
                 with (install_dir / "setup.log").open("a", encoding="utf-8") as log:
                     log.write(f"\nPublished installation: {destination}\n")
