@@ -8,6 +8,7 @@
 #include "../host/nvn_present_history.h"
 #include "present_vert.h"
 #include "present_frag.h"
+#include "fps_glyphs.h"
 #include <math.h>
 #include <process.h>
 #include <stdio.h>
@@ -17,7 +18,7 @@
 enum { PQ = 4, NFR = 3, TRING = 256, STAT_N = 300 };
 typedef struct { uint64_t serial, wait_value; double period; int crop[4], has_crop, flip; uint64_t t_enq, frame; const void *native; uint64_t frame_number, submitted_tick; char *capture_path; } pq_item;
 typedef struct { VkCommandPool pool; VkCommandBuffer cb; VkSemaphore acq; VkFence fence; VkDescriptorSet ds, ov_ds; VkBuffer ov_buf; vk_alloc ov_mem; int used; } frame_t;
-// The overlay (vkp_overlay_set): a small premultiplied BGRA image the runtime draws (the FPS counter), blended into a corner of every present
+// The FPS counter is blended into the present pass, including borderless fullscreen.
 enum { OVW = 512, OVH = 128 };
 typedef struct { VkImage image; VkImageView view; VkSemaphore ready; } present_image;
 
@@ -41,7 +42,96 @@ static struct {
     int stretch_wide;
     VkPipeline ov_pipe; VkImage ov_img; VkImageView ov_view; vk_alloc ov_mem; int ov_ready;
 } g_p;
-static struct { SRWLOCK lk; uint32_t px[OVW * OVH]; int w, h, corner, margin; } g_ov;   // the runtime's latest overlay; w = 0: none
+static _Atomic unsigned g_fps_config;   // bit 2 enables the counter, bits 0 and 1 select its corner
+static struct {
+    uint32_t pixels[OVW * OVH];
+    uint64_t sample_ns, sample_count;
+    int width, height, font_size, fps, dirty;
+} g_fps;   // accessed by the present thread
+
+void nvn_fps_counter_set(int enabled, int corner) {
+    atomic_store(&g_fps_config, (enabled ? 4u : 0u) | ((unsigned)corner & 3));
+}
+
+static void fps_text(int fps, int size) {
+    static const char chars[] = "0123456789FPS-";
+    char text[24];
+    if (fps < 0) snprintf(text, sizeof text, "-- FPS");
+    else snprintf(text, sizeof text, "%d FPS", fps);
+    int units = 1;
+    for (const char *c = text; *c; c++) {
+        const char *glyph = strchr(chars, *c);
+        units += glyph ? fps_glyphs[glyph - chars].advance : 6;
+    }
+    int width = (units * size + 23) / 24 + 2, height = size + 2;
+    if (width > OVW || height > OVH) { g_fps.width = 0; return; }
+
+    static uint8_t coverage[OVW * OVH];
+    memset(coverage, 0, (size_t)width * height);
+    int advance = 0;
+    for (const char *c = text; *c; c++) {
+        const char *symbol = strchr(chars, *c);
+        if (symbol) {
+            unsigned glyph = (unsigned)(symbol - chars);
+            int x = advance * size / 24 + 1;
+            int glyph_width = (16 * size + 23) / 24;
+            for (int y = 0; y < size; y++) {
+                uint64_t row = fps_glyphs[glyph].rows[y * 24 / size];
+                for (int col = 0; col < glyph_width && x + col < width - 1; col++) {
+                    unsigned alpha = (unsigned)((row >> ((col * 24 / size) * 4)) & 15) * 17;
+                    uint8_t *pixel = &coverage[(y + 1) * width + x + col];
+                    if (alpha > *pixel) *pixel = (uint8_t)alpha;
+                }
+            }
+            advance += fps_glyphs[glyph].advance;
+        } else advance += 6;
+    }
+    for (int y = 0; y < height; y++) {
+        for (int x = 0; x < width; x++) {
+            unsigned ink = coverage[y * width + x], outline = 0;
+            for (int dy = y > 0 ? -1 : 0; dy <= (y < height - 1); dy++) {
+                for (int dx = x > 0 ? -1 : 0; dx <= (x < width - 1); dx++) {
+                    unsigned neighbor = coverage[(y + dy) * width + x + dx];
+                    if (neighbor > outline) outline = neighbor;
+                }
+            }
+            unsigned alpha = ink + (outline * 140 / 255) * (255 - ink) / 255;
+            g_fps.pixels[y * width + x] = alpha << 24 | ink << 16 | ink << 8 | ink;
+        }
+    }
+    g_fps.width = width;
+    g_fps.height = height;
+    g_fps.dirty = 1;
+}
+
+static int fps_overlay(void) {
+    unsigned config = atomic_load(&g_fps_config);
+    if (!(config & 4)) {
+        g_fps.sample_ns = 0;
+        g_fps.width = 0;
+        return -1;
+    }
+    uint64_t now = now_ns(), count = atomic_load(&g_p.count);
+    int fps = g_fps.fps;
+    if (!g_fps.sample_ns) {
+        fps = -1;
+        g_fps.sample_ns = now;
+        g_fps.sample_count = count;
+    } else if (now - g_fps.sample_ns >= 500000000) {
+        double rate = (count - g_fps.sample_count) * 1e9 / (double)(now - g_fps.sample_ns);
+        fps = rate > 9999 ? 9999 : (int)(rate + 0.5);
+        g_fps.sample_ns = now;
+        g_fps.sample_count = count;
+    }
+    int size = (int)g_p.ext.height / 40;
+    size = size < 13 ? 13 : size > 54 ? 54 : size;
+    if (!g_fps.width || fps != g_fps.fps || size != g_fps.font_size) {
+        fps_text(fps, size);
+        g_fps.fps = fps;
+        g_fps.font_size = size;
+    }
+    return (int)(config & 3);
+}
 
 static uint64_t t0_ns;
 
@@ -388,18 +478,20 @@ static int present_one(const pq_item *it) {
     vkResetCommandPool(g_vk.dev, f->pool, 0);
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL};
     vkBeginCommandBuffer(f->cb, &bi);
-    int ow = 0, oh = 0, ox = 0, oy = 0;   // the overlay this frame: copied through the frame's staging buffer (its fence is done)
-    if (g_p.ov_pipe && g_p.ov_view && f->ov_buf && f->ov_mem.map) {
-        AcquireSRWLockShared(&g_ov.lk);
-        ow = g_ov.w; oh = g_ov.h;
-        if (ow > 0 && oh > 0 && (uint32_t)ow + 2u * g_ov.margin <= g_p.ext.width && (uint32_t)oh + 2u * g_ov.margin <= g_p.ext.height) {
-            memcpy(f->ov_mem.map, g_ov.px, (size_t)ow * oh * 4);
-            ox = g_ov.corner & 1 ? (int)g_p.ext.width - ow - g_ov.margin : g_ov.margin;
-            oy = g_ov.corner & 2 ? (int)g_p.ext.height - oh - g_ov.margin : g_ov.margin;
-        } else ow = oh = 0;
-        ReleaseSRWLockShared(&g_ov.lk);
+    int ow = 0, oh = 0, ox = 0, oy = 0;
+    int corner = it->serial && g_p.ov_pipe && g_p.ov_view && f->ov_buf && f->ov_mem.map ? fps_overlay() : -1;
+    if (corner >= 0) {
+        int margin = g_fps.font_size / 2;
+        if ((uint32_t)(g_fps.width + 2 * margin) <= g_p.ext.width &&
+            (uint32_t)(g_fps.height + 2 * margin) <= g_p.ext.height) {
+            ow = g_fps.width; oh = g_fps.height;
+            ox = corner & 1 ? (int)g_p.ext.width - ow - margin : margin;
+            oy = corner & 2 ? (int)g_p.ext.height - oh - margin : margin;
+        }
     }
-    if (ow) {
+    if (ow && (g_fps.dirty || !g_p.ov_ready)) {
+        memcpy(f->ov_mem.map, g_fps.pixels, (size_t)ow * oh * 4);
+        g_fps.dirty = 0;
         vk_image_barrier(f->cb, g_p.ov_img, VK_IMAGE_ASPECT_COLOR_BIT, g_p.ov_ready ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
                          VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
@@ -665,16 +757,6 @@ void vkp_shutdown(void) {
 
 void vkp_set_resolver(vkp_resolve_fn fn) { g_p.resolve = fn; }
 
-// The runtime's overlay: w x h premultiplied BGRA pixels (rows of w), shown from the next present in a corner (0 top left, 1 top right,
-// 2 bottom left, 3 bottom right) margin pixels from the edges; w = 0 hides it. Any thread; the pixels are copied.
-void vkp_overlay_set(const uint32_t *px, int w, int h, int corner, int margin) {
-    if (w > OVW || h > OVH || w < 0 || h < 0 || (w && !px)) w = h = 0;
-    AcquireSRWLockExclusive(&g_ov.lk);
-    if (w && h) memcpy(g_ov.px, px, (size_t)w * h * 4);
-    g_ov.w = w; g_ov.h = h; g_ov.corner = corner & 3; g_ov.margin = margin < 0 ? 0 : margin;
-    ReleaseSRWLockExclusive(&g_ov.lk);
-}
-void nvn_overlay_set(const uint32_t *px, int w, int h, int corner, int margin) { vkp_overlay_set(px, w, h, corner, margin); }
 
 uint64_t vkp_enqueue(uint64_t serial, double period, uint64_t wait_value, const int crop[4], int flip,
                      const void *native, uint64_t frame_number, uint64_t submitted_tick, char *capture_path) {

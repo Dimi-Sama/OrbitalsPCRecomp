@@ -294,9 +294,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l){
     SetWindowPos(h,NULL,r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_NOZORDER|SWP_NOACTIVATE);
     return 0;
   }
-  case WM_SIZE: mouse_capture(); g_ww=LOWORD(l); g_wh=HIWORD(l); if(g_ww<1) g_ww=1; if(g_wh<1) g_wh=1; { extern void nvn_window_resized(int,int); nvn_window_resized(g_ww,g_wh); } settings_position(); fps_counter_position(); return 0;
+  case WM_SIZE: mouse_capture(); g_ww=LOWORD(l); g_wh=HIWORD(l); if(g_ww<1) g_ww=1; if(g_wh<1) g_wh=1; { extern void nvn_window_resized(int,int); nvn_window_resized(g_ww,g_wh); } settings_position(); return 0;
   case WM_SYSCOMMAND: if((w&0xfff0)==SETTINGS_MENU){ settings_toggle(); return 0; } break;
-  case WM_TIMER: if(w==FPS_COUNTER_TIMER){ fps_counter_tick(); return 0; } break;
   case SETTINGS_MESSAGE:
     if(!w) settings_toggle();
     else if(w==SETTINGS_FROM_GAME){
@@ -407,7 +406,7 @@ static void win_thread(void* arg){ (void)arg;
   HMENU system=GetSystemMenu(g_hwnd,FALSE);
   if(system) InsertMenuA(system,SC_CLOSE,MF_BYCOMMAND|MF_STRING,SETTINGS_MENU,"PC settings\tF10");
   RAWINPUTDEVICE rid={1,2,0,g_hwnd}; RegisterRawInputDevices(&rid,1,sizeof rid);
-  fps_counter_create(hi);
+  fps_counter_apply();
   g_hdc=GetDC(g_hwnd);
   PIXELFORMATDESCRIPTOR pfd={sizeof pfd,1,PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,PFD_TYPE_RGBA,32};
   pfd.cDepthBits=24; pfd.cStencilBits=8; pfd.iLayerType=PFD_MAIN_PLANE;

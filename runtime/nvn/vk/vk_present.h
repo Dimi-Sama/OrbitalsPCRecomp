@@ -29,8 +29,7 @@ void vkp_set_stall(uint64_t ns);            // unit tests: an extra pause before
 int vkp_capture_next(uint32_t **pixels, int *w, int *h, int *bgr, uint32_t timeout_ms);
 void vkp_info(int *w, int *h, int *mode, VkFormat *fmt);
 void vkp_stats_line(char *out, size_t n);
-// An overlay the runtime draws over every present (the FPS counter): premultiplied BGRA, at most 512 x 128; w = 0 hides it
-void vkp_overlay_set(const uint32_t *px, int w, int h, int corner, int margin);
+
 
 #ifdef __cplusplus
 }

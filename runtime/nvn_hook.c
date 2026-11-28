@@ -258,5 +258,5 @@ int g_gpu_nvn; int gpu_nvn_wanted(void){ return 0; }
 void nvn_window_set(void* h){ (void)h; }
 void nvn_window_resized(int w, int h){ (void)w; (void)h; }
 void nvn_shot(const char* path){ (void)path; }
-void nvn_overlay_set(const u32* px, int w, int h, int corner, int margin){ (void)px; (void)w; (void)h; (void)corner; (void)margin; }
+void nvn_fps_counter_set(int enabled, int corner){ (void)enabled; (void)corner; }
 #endif

@@ -210,6 +210,8 @@ void video_init(const char* title){
   int scr=DefaultScreen(dpy);
   int width=1280,height=720;
   startup_window_size(&width,&height); g_ww=width; g_wh=height;
+  const char* counter=getenv("SWR_FPS_COUNTER"), *corner=getenv("SWR_FPS_COUNTER_CORNER");
+  nvn_fps_counter_set(counter && !strcmp(counter,"1"),corner && corner[0]>='0' && corner[0]<='3' && !corner[1]?corner[0]-'0':0);
   extern int g_gpu_nvn;
   long events=KeyPressMask|KeyReleaseMask|StructureNotifyMask|FocusChangeMask;
   if(g_gpu_nvn){
