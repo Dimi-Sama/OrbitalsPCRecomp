@@ -2,6 +2,8 @@
 """The Game files page: how to set the game up, what is installed, the running job, or what failed."""
 
 import shutil
+from pathlib import Path
+
 import tkinter as tk
 from tkinter import filedialog, ttk
 
