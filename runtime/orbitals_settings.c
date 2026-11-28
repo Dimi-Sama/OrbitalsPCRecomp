@@ -7,10 +7,9 @@
 static const u8 orbitals_main_id[32] = {
   0x0f,0x8e,0xf5,0x2c,0xf4,0xee,0xe3,0x76,0x28,0xf3,0x66,0xa5,0x39,0xd5,0xd6,0xad,
 };
-static u64 scene_slot;
+static u64 scene_slot, scene_target;
 static int scene_request;
 static int scene_applied;
-static int scene_initialized;
 static u32 scene_original;
 
 #ifdef _WIN32
@@ -115,14 +114,18 @@ void orbitals_scene_request(int height){
 
 void orbitals_scene_poll(void){
   int height=orbitals_scene_requested();
-  if(!scene_slot || !g_frames || height==scene_applied) return;
+  if(!scene_slot || !g_frames) return;
   u64 value=__atomic_load_n((const u64*)GP(scene_slot),__ATOMIC_ACQUIRE);
   if(!guest_span_writable(value,sizeof(u32),sizeof(u32))) return;
   u32* bits=(u32*)GP(value);
-  if(!scene_initialized){
-    scene_original=__atomic_load_n(bits,__ATOMIC_RELAXED);
-    scene_initialized=1;
+  if(value!=scene_target){
+    // Unreal can replace the live variable when it reinitializes its viewport.
+    // Keep this variable's default separate from the previous object's value.
+    scene_target=value;
+    scene_applied=0;
   }
+  if(height==scene_applied) return;
+  if(!scene_applied) scene_original=__atomic_load_n(bits,__ATOMIC_RELAXED);
   u32 next=scene_original;
   if(height){
     float percent=height==540? 50.0f : height==720? 66.6667f : height==900? 83.3333f : 100.0f;
