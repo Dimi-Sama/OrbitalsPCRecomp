@@ -11,7 +11,9 @@
 
 - The FPS counter is off by default. Enable it in Liftoff or F10 and choose one of four corners. It counts successful Vulkan presents and works through the shared Windows and X11 present path.
 - F10 opens PC Settings on Windows and X11. On a controller, press L + R + Plus. Window mode and size changes revert after 15 seconds unless kept. VSync changes recreate the presentation swapchain.
-- The renderer retains occlusion query results when one Vulkan query pool fills. Confirmation of the Deep Matter Caves fix requires a checkpoint run with the game data.
+- The renderer retains occlusion query results when one Vulkan query pool fills. The Deep Matter Caves progression blocker remains open until a checkpoint run opens the door and advances the objective.
+- The live 3D scale is reapplied when the supported game build replaces its viewport setting. TV aspect ratio, graphics presets, upscale and pacing choices apply on the next launch.
+- An opt-in Vulkan capture records why draws were skipped and marks whether indirect arguments came from the GPU. This helps investigate the invisible tether.
 - Audio output attempts to reopen the default device if the backend stops consuming samples or rejects a write. Logs include device format, queue depth and underruns. The reported Bluetooth, cinematic timing and gameplay echo problems remain open.
 
 ## Updating an existing installation
