@@ -132,6 +132,52 @@ class NupTest(unittest.TestCase):
         self.assertEqual((self.output / "exefs/main").read_bytes(), b"program")
         self.assertEqual((self.output / "romfs/hello.txt").read_bytes(), b"hello")
 
+    def test_previews_and_extracts_packages_with_metadata_in_both_regions(self):
+        blob = package_archive([(0, self.files, {}), (1, self.files, {}), (2, self.files, {})], metadata_gap=True)
+        toc_end = nup.HEADER.size + struct.unpack_from("<Q", blob, 16)[0]
+        blob[toc_end:toc_end + 16] = struct.pack("<HHI", 5, 0, 8) + b"Orbitals"
+        self.extract(with_metadata(blob, 1, [(4, b"1.0.5")]))
+        info = nup.describe(self.archive)
+        self.assertEqual(info.title, "Orbitals")
+        self.assertEqual([package.kind_name for package in info.packages], ["Base game", "Update", "DLC"])
+        self.assertEqual(info.packages[1].version_text, "1.0.5")
+        self.assertEqual(info.problem(), "")
+        self.assertEqual((self.output / "exefs/main").read_bytes(), b"program")
+
+    def test_rejects_invalid_metadata_extents_in_preview_and_extraction(self):
+        blob = archive_bytes(self.files)
+        toc_end = nup.HEADER.size + struct.unpack_from("<Q", blob, 16)[0]
+        for offset, size in ((0, 8), (nup.HEADER.size, 8), (toc_end - 1, 8), (toc_end, 0),
+                             (len(blob) - 1, 8), (2**64 - 1, 8), (toc_end, 2**32 - 1)):
+            with self.subTest(offset=offset, size=size):
+                with self.assertRaisesRegex(nup.NupError, "Invalid NUP metadata extent"):
+                    self.extract(with_metadata_extent(blob, 0, offset, size))
+                with self.assertRaisesRegex(nup.NupError, "Invalid NUP metadata extent"):
+                    nup.describe(self.archive)
+                self.assertFalse(self.output.exists())
+
+    def test_extraction_rejects_metadata_overlapping_a_file_or_other_metadata(self):
+        blob = package_archive([(0, self.files, {}), (1, self.files, {})], metadata_gap=True)
+        toc_end = nup.HEADER.size + struct.unpack_from("<Q", blob, 16)[0]
+        blob_start, = struct.unpack_from("<Q", blob, 56)
+        for offset in (toc_end, blob_start):
+            with self.subTest(offset=offset):
+                with self.assertRaisesRegex(nup.NupError, "extents overlap"):
+                    self.extract(with_metadata_extent(blob, 1, offset, 8))
+                self.assertFalse(self.output.exists())
+
+    def test_rejects_malformed_metadata_records_in_preview_and_extraction(self):
+        blob = with_metadata(archive_bytes(self.files), 0, [(5, b"Orbitals")])
+        meta_at = len(blob) - 16
+        for reserved, payload_size in ((1, 8), (0, 9)):
+            with self.subTest(reserved=reserved, payload_size=payload_size):
+                struct.pack_into("<HHI", blob, meta_at, 5, reserved, payload_size)
+                with self.assertRaisesRegex(nup.NupError, "Invalid NUP metadata record"):
+                    self.extract(blob)
+                with self.assertRaisesRegex(nup.NupError, "Invalid NUP metadata record"):
+                    nup.describe(self.archive)
+                self.assertFalse(self.output.exists())
+
     def test_rejects_bad_toc_payload_and_truncation(self):
         for where, message in ((129, "table of contents"), (-1, "SHA-256")):
             with self.subTest(where=where):
@@ -225,20 +271,26 @@ class NupTest(unittest.TestCase):
                     self.extract(archive_bytes(files, compressed={member: bad}))
 
 
+def with_metadata_extent(blob, package_index, offset, size):
+    blob = bytearray(blob)
+    record = nup.HEADER.size + nup.TOC.size + package_index * nup.PACKAGE.size
+    struct.pack_into("<QI", blob, record + 0x20, offset, size)
+    toc_size, = struct.unpack_from("<Q", blob, 16)
+    blob[24:56] = hashlib.sha256(blob[nup.HEADER.size:nup.HEADER.size + toc_size]).digest()
+    return blob
+
+
 def with_metadata(blob, package_index, records, title_id=None):
     """Append a TLV meta block for one package (and optionally set its title ID), keeping the header and TOC hash valid."""
     blob = bytearray(blob)
     meta = b"".join(struct.pack("<HHI", kind, 0, len(payload)) + payload for kind, payload in records)
-    meta_at = len(blob)
+    meta_at = len(blob) if meta else 0
     blob += meta
     record = 128 + 48 + package_index * 64
     if title_id is not None:
         struct.pack_into("<Q", blob, record, title_id)
-    struct.pack_into("<QI", blob, record + 0x20, meta_at, len(meta))
-    toc_size, = struct.unpack_from("<Q", blob, 16)
-    blob[24:56] = hashlib.sha256(blob[128:128 + toc_size]).digest()
     struct.pack_into("<Q", blob, 64, len(blob))
-    return blob
+    return with_metadata_extent(blob, package_index, meta_at, len(meta))
 
 
 class DescribeTest(unittest.TestCase):
@@ -287,15 +339,10 @@ class DescribeTest(unittest.TestCase):
         self.assertEqual(info.problem(), "This NUP is for another game (Other), not Orbitals. Choose a NUP of Orbitals.")
 
     def test_reads_metadata_stored_between_the_toc_and_the_blob(self):
-        blob = archive_bytes(self.files)
+        blob = package_archive([(0, self.files, {})], metadata_gap=True)
         toc_size, = struct.unpack_from("<Q", blob, 16)
-        meta = struct.pack("<HHI", 5, 0, 8) + b"Orbitals"
-        at = 128 + toc_size
-        blob[at:at] = meta + bytes(16)           # describe() reads no file extents, so shifting the blob is harmless here
-        struct.pack_into("<QI", blob, 128 + 48 + 0x20, at, len(meta))
-        blob[24:56] = hashlib.sha256(blob[128:128 + toc_size]).digest()
-        blob_start, = struct.unpack_from("<Q", blob, 56)
-        struct.pack_into("<QQ", blob, 56, blob_start + len(meta) + 16, len(blob))
+        at = nup.HEADER.size + toc_size
+        blob[at:at + 16] = struct.pack("<HHI", 5, 0, 8) + b"Orbitals"
         self.assertEqual(self.describe(blob).title, "Orbitals")
 
     def test_known_families_unknown_ids_and_names(self):
@@ -315,6 +362,8 @@ class DescribeTest(unittest.TestCase):
         blob = archive_bytes(self.files)
         with self.assertRaisesRegex(nup.NupError, "not a NUP archive"):
             self.describe(bytes(len(blob)))
+        with self.assertRaisesRegex(nup.NupError, "archive size"):
+            self.describe(blob[:-1])
         blob[129] ^= 1
         with self.assertRaisesRegex(nup.NupError, "SHA-256"):
             self.describe(blob)

@@ -145,28 +145,18 @@ def describe(archive):
     It does not check the file trees or contents; extraction (read_plan) still validates everything."""
     archive = Path(archive)
     with archive.open("rb") as stream:
-        length = os.fstat(stream.fileno()).st_size
-        (magic, header_size, version, toc_start, toc_size, toc_hash, blob_start,
-         _, package_count, flags, _, _) = HEADER.unpack(read_exact(stream, HEADER.size))
-        if magic[:3] != b"NUP" or not any(magic):
-            raise NupError("This file is not a NUP archive (the header is missing or still being written).")
-        if (magic, version, flags) != (b"NUP\x01", 1, 0):
-            raise NupError("Unsupported NUP header. Choose a NUP v1 archive.")
-        if not (TOC.size <= toc_size <= MAX_TOC and header_size <= toc_start and toc_start + toc_size <= length
-                and 1 <= package_count <= (toc_size - TOC.size) // PACKAGE.size):
-            raise NupError("Invalid NUP header or archive size.")
-        stream.seek(toc_start)
-        toc = read_exact(stream, toc_size)
-        if hashlib.sha256(toc).digest() != toc_hash:
-            raise NupError("The NUP table of contents failed its SHA-256 check.")
+        toc, length, _, package_count, _ = read_toc(stream)
+        magic, count, ndirs, _, _, _, reserved = TOC.unpack_from(toc)
+        if (magic != b"TOC\x01" or count != package_count or reserved
+                or not 1 <= package_count <= min(ndirs, (len(toc) - TOC.size) // PACKAGE.size, MAX_NODES)):
+            raise NupError("Invalid NUP table of contents.")
+        toc_end = HEADER.size + len(toc)
         packages = []
         for index in range(package_count):
             title, _, exefs, romfs, package_version, kind, package_flags, *_, meta_at, meta_size, _ = (
                 PACKAGE.unpack_from(toc, TOC.size + index * PACKAGE.size))
-            meta = {}
-            # The spec only bounds meta_offset by the file: some dumps keep metadata between the TOC and blob_start.
-            if meta_size and toc_start + toc_size <= meta_at <= length - meta_size and meta_size <= MAX_METADATA:
-                meta = read_meta_fields(stream, meta_at, meta_size)
+            check_metadata_extent(meta_at, meta_size, toc_end, length)
+            meta = read_meta_fields(stream, meta_at, meta_size) if meta_size else {}
             packages.append(PackageInfo(title, package_version, kind, bool(package_flags & 1),
                                         exefs != NO_DIR, romfs != NO_DIR, **meta))
     return ArchiveInfo(tuple(packages))
@@ -191,13 +181,15 @@ def component(raw):
     return name
 
 
-def read_plan(stream):
-    """Validate the TOC and return directories and files in traversal order."""
+def read_toc(stream):
+    """Read the superblock and verify the TOC before using its records."""
     info = os.fstat(stream.fileno())
     if not stat.S_ISREG(info.st_mode):
         raise NupError("Choose a regular .nup file.")
     (magic, header_size, version, toc_start, toc_size, toc_hash, blob_start,
      length, package_count, flags, uuid, reserved) = HEADER.unpack(read_exact(stream, HEADER.size))
+    if magic[:3] != b"NUP":
+        raise NupError("This file is not a NUP archive (the header is missing or still being written).")
     if (magic, version, flags) != (b"NUP\x01", 1, 0) or any(reserved):
         raise NupError("Unsupported NUP header. Choose a NUP v1 archive.")
     if not (header_size == toc_start == HEADER.size and TOC.size <= toc_size <= MAX_TOC
@@ -207,6 +199,21 @@ def read_plan(stream):
     if hashlib.sha256(toc).digest() != toc_hash:
         raise NupError("The NUP table of contents failed its SHA-256 check.")
 
+    return toc, length, blob_start, package_count, uuid
+
+
+def check_metadata_extent(offset, size, toc_end, length):
+    # Metadata may start in the TOC–blob gap or the blob region.
+    if (size > MAX_METADATA or (size and not toc_end <= offset <= length - size)
+            or (not size and offset)):
+        raise NupError("Invalid NUP metadata extent.")
+
+
+def read_plan(stream):
+    """Validate the TOC and return directories and files in traversal order."""
+    toc, length, blob_start, package_count, uuid = read_toc(stream)
+    toc_size = len(toc)
+    toc_end = HEADER.size + toc_size
     magic, count, ndirs, nfiles, pool, pool_size, reserved = TOC.unpack_from(toc)
     dirs_start = TOC.size + package_count * PACKAGE.size
     files_start = dirs_start + ndirs * DIRECTORY.size
@@ -236,9 +243,7 @@ def read_plan(stream):
             raise NupError("Invalid NUP package record.")
         if any(directory != NO_DIR and directory >= ndirs for directory in (exefs, romfs)):
             raise NupError("Invalid NUP ExeFS or RomFS directory reference.")
-        if (meta_size > MAX_METADATA or (meta_size and not (128 <= meta_at <= length - meta_size))
-                or (not meta_size and meta_at)):
-            raise NupError("Invalid NUP metadata extent.")
+        check_metadata_extent(meta_at, meta_size, toc_end, length)
         roots.add(root)
         identity.update(struct.pack("<QIB", title, version, kind))
         if meta_size:
@@ -281,10 +286,7 @@ def read_plan(stream):
 
     ranges = [(offset, offset + entry.stored) for offset, entry in extents.items()]
     ranges.extend(metadata_ranges)
-    # Metadata may sit anywhere valid: inside the blob region, or in the gap between the TOC and blob_start.
-    # The TOC itself is what metadata and file extents must never overlap.
-    ranges.append((128, toc_start + toc_size))
-    end = 128
+    end = toc_end
     for start, stop in sorted(ranges):
         if start < end:
             raise NupError("NUP blob extents overlap.")

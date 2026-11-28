@@ -303,6 +303,21 @@ class LauncherWindowTest(LauncherWindow):
         self.assertIn("temporary data was removed", app.page_state.get())
         self.assertEqual(app.card().title, "Shaders are not prepared")
 
+    def test_installation_folder_picker_handles_custom_default_and_cancel(self):
+        app = self.window(game=False)
+        app.show("Files")
+        default = app.install_destination()
+        self.assertTrue(self.buttons(app.page)["Use default"].instate(["disabled"]))
+        custom = self.root / "Custom \u00e9dition"
+        with patch.object(page_files.filedialog, "askdirectory", side_effect=[str(custom), ""]):
+            self.buttons(app.page)["Choose installation folder"].invoke()
+            self.assertEqual(app.install_destination(), custom)
+            self.buttons(app.page)["Choose installation folder"].invoke()
+            self.assertEqual(app.install_destination(), custom)
+        self.buttons(app.page)["Use default"].invoke()
+        self.assertEqual(app.install_destination(), default)
+        self.assertFalse(self.callback_errors)
+
     def test_selected_destination_reuses_existing_installation(self):
         app = self.window(game=False)
         existing = self.root / "Already installed"
