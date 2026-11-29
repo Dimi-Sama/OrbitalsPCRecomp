@@ -1,6 +1,7 @@
 # Orbitals PC Recomp, a work based on SwitchRecomp by MZ Labs. GNU AGPL v3.0 with the additional terms of NOTICE.txt (LICENSE.txt).
 """Stopping long jobs (launcher/tasks.py and its use in core.py), and the time left."""
 import json
+import os
 import sys
 import tempfile
 import time
@@ -19,6 +20,18 @@ subprocess.Popen([sys.executable, "-c", child, sys.argv[1]])
 print("[3/5] started", flush=True)
 time.sleep(60)
 """
+
+
+class InstallJobsTest(unittest.TestCase):
+    def test_env_override_sets_the_job_count(self):
+        for value, expected in (("1", 1), ("8", 8), ("64", 64), ("200", 64), ("0", None), ("abc", None), ("", None)):
+            with patch.dict(os.environ, {"ORBITALS_JOBS": value}):
+                jobs = core.install_jobs()
+            if expected is None:
+                self.assertGreaterEqual(jobs, 1)
+                self.assertLessEqual(jobs, 6)
+            else:
+                self.assertEqual(jobs, expected)
 
 
 class StopTest(unittest.TestCase):
