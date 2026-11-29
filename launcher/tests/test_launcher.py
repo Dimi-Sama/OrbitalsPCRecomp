@@ -269,7 +269,7 @@ class LocalStateTest(unittest.TestCase):
     def test_only_valid_graphics_test_overrides_are_forwarded(self):
         game = core.installation(self.native)
         flags = ("NXRT_VK_SHARED_VOLATILE", "NXRT_VK_SUBGROUP32", "NXRT_VK_SHADOW_LAZY",
-                 "NXRT_VK_WARP_SYNC", "NXRT_VK_NO_CONTRACT")
+                 "NXRT_VK_WARP_SYNC", "NXRT_VK_NO_CONTRACT", "NXRT_VK_CB_RELEASE")
         for value in ("0", "1", "", "bad"):
             overrides = {name: value for name in flags}
             with self.subTest(value=value), patch.dict(core.os.environ, overrides | {"NXRT_EXIT_AT_PRESENT": "1"}):
