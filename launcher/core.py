@@ -760,7 +760,7 @@ def launch_options(game, run, cache, settings):
                 env[key] = "1"
     # Keep explicit A/B overrides while filtering other runtime variables from launcher sessions.
     for key in ("NXRT_VK_SHARED_VOLATILE", "NXRT_VK_SUBGROUP32", "NXRT_VK_SHADOW_LAZY",
-                "NXRT_VK_WARP_SYNC", "NXRT_VK_NO_CONTRACT", "NXRT_VK_WB_BASE_DEVICE"):
+                "NXRT_VK_WARP_SYNC", "NXRT_VK_NO_CONTRACT", "NXRT_VK_WB_BASE_DEVICE", "NXRT_VK_CB_RELEASE"):
         value = os.environ.get(key)
         if value in ("0", "1"):
             env[key] = value
