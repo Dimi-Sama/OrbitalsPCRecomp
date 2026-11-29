@@ -917,7 +917,9 @@ def shader_decoder(profiles, tools, env, on_progress=lambda event: None, cxx=Non
     code, events, error = run_shader_tool(task or Task(), args, 600, env, on_progress)
     event = events[-1] if events else {}
     if code or event.get("phase") != "built" or not library.is_file() or not library.stat().st_size:
-        raise LauncherError("The shader archive decoder could not be built: " + str(event.get("error") or error or f"exit {code}"))
+        raise LauncherError("The shader archive decoder could not be built:\n" + str(event.get("error") or error or f"exit {code}")
+                            + "\nOptional: choose Dismiss to continue; the game runs normally, with a short pause the first time a new effect appears."
+                            + "\nThe decoder source is fetched from GitHub, so a restricted network can fail; retry later.")
     LOG.info("event=shader_decoder_built")
     return library
 
@@ -1229,7 +1231,16 @@ def install_fraction(step, total, text):
 
 
 def install_jobs():
-    """Compiler jobs for the game's recompilation: ~0.5 GB of RAM each, half the logical CPUs, at most 6."""
+    """Compiler jobs for the game's recompilation: ~0.5 GB of RAM each, half the logical CPUs, at most 6.
+
+    ORBITALS_JOBS overrides the automatic choice (1-64) when the player wants more parallelism than
+    the free-memory estimate allows."""
+    try:
+        override = int(os.environ.get("ORBITALS_JOBS", ""))
+    except ValueError:
+        override = 0
+    if override > 0:
+        return max(1, min(64, override))
     cpu_count = getattr(os, "process_cpu_count", os.cpu_count)
     jobs = max(1, min(6, (cpu_count() or 4) // 2))
     if WINDOWS:
