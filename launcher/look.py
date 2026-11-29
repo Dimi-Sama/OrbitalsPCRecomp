@@ -4,6 +4,7 @@
 import tkinter as tk
 from tkinter import font, ttk
 
+from . import language
 from .core import WINDOWS
 
 # the title screen's palette (neo.py): night, blue, pink, gold
@@ -26,6 +27,25 @@ SCALE = 1.0            # pixels of this screen per pixel of the design (96 DPI)
 
 def px(n):
     return round(n * SCALE)
+
+
+# A Chinese character is wider than the Latin the launcher was laid out for: the family below
+# holds both, and a heading loses one point so that it still fits the space the design gives it.
+WIDE = None            # the family of the running language: None while that language is English
+
+
+def wide_face(root=None):
+    """Remember the family this language needs, once there is a window to ask."""
+    global WIDE
+    if WIDE is None:
+        WIDE = language.wide_family(root)
+    return WIDE
+
+
+def heading_size(size):
+    if WIDE and isinstance(size, int) and size >= 16:
+        return size - 1
+    return size
 
 
 def sharp_windows():
@@ -60,6 +80,9 @@ def theme(root):
     HEADING = next((name for name in ("Barlow Condensed", "Bahnschrift SemiCondensed", "Bahnschrift", "DejaVu Sans Condensed")
                     if name in installed), body)
     STRONG = next((name for name in ("Segoe UI Semibold", "Noto Sans Medium") if name in installed), body)
+    if wide_face(root):
+        # Barlow holds no Chinese: the page, its headings and its rows use the wide family instead
+        body = HEADING = STRONG = WIDE
     for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont"):
         font.nametofont(name).configure(family=body, size=10)
     style = ttk.Style(root)
@@ -108,13 +131,14 @@ def card(parent, strip=BLUE):
 
 def headline(parent, text="", size=17, **options):
     """A title, in the menu's type."""
-    return label(parent, text, **{"size": size, "font_family": HEADING, "style": "bold italic", **options})
+    return label(parent, text, **{"size": heading_size(size), "font_family": HEADING, "style": "bold italic", **options})
 
 
 def label(parent, text="", *, color=INK, size=10, bold=False, bg=None, font_family=None, style=None, **options):
     family = font_family or font.nametofont("TkDefaultFont").actual("family")
     # left-aligned unless the caller says otherwise (passing anchor or justify here twice raised a TypeError: the home page did not open)
-    return tk.Label(parent, text=text, fg=color, bg=bg or parent.cget("bg"), font=(family, size, style or ("bold" if bold else "normal")),
+    return tk.Label(parent, text=language.tr(text), fg=color, bg=bg or parent.cget("bg"),
+                    font=(family, heading_size(size), style or ("bold" if bold else "normal")),
                     **{"anchor": "w", "justify": "left", **options})
 
 

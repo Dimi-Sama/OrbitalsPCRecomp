@@ -3,7 +3,7 @@
 
 import re
 
-from . import dialogs, graphics, navigation
+from . import dialogs, graphics, language, navigation
 from .core import (BUTTON_LAYOUTS, DEFAULT_SETTINGS, FPS_COUNTER_CORNERS, GYRO_BUTTONS, GYRO_BUTTON_MODES, GYRO_MODES, GYRO_SENSITIVITIES,
                    LOG, WINDOWS, LauncherError, gamepad_inventory, gpu_writeback_mode, graphics_settings)
 from .look import native_size
@@ -241,6 +241,9 @@ class GeneralPage(SettingsPage):
                     "Compare dispatch write-backs on the GPU (wb_gpu). Turn this off to compare on the CPU. "
                     "Applies the next time you start the game.", enabled=self.free)
         rows.group("Launcher")
+        rows.choice("Language", tuple(language.available()), lambda: app.profiles.data.get(language.NAME, language.ENGLISH),
+                    self.set_language, "The launcher's own language. The game keeps its own language, set in the game. "
+                    "Applies the next time the launcher starts.", show=language.available().get, default=(language.ENGLISH,))
         rows.switch("Title screen animation", lambda: bool(app.profiles.data.get("animate", True)), lambda v: app.profiles.update(animate=v),
                     lambda: "The stars of the title screen. They never move while the game runs."
                     + ("" if motion_allowed() else "\n\nYour system's animations are off, so they stay still."), default=(True,))
@@ -263,3 +266,10 @@ class GeneralPage(SettingsPage):
             raise LauncherError("Enter a GitHub address ending in /issues.")
         self.app.profiles.update(issues=url)
         LOG.info("event=issues_url_set")
+
+    def set_language(self, code):
+        """Written now, read when the launcher starts again: the pages already drawn keep their language."""
+        if code not in language.available():
+            raise LauncherError("That language is not in this build.")
+        self.app.profiles.update(**{language.NAME: code})
+        LOG.info("event=language_set code=%s", code)
