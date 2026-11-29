@@ -1,5 +1,5 @@
 # Orbitals PC Recomp, based on SwitchRecomp by MZ Labs (AGPL v3, see NOTICE.txt).
-"""Read the base game from a NUP v1 archive. Format: https://github.com/a55uka/nup/blob/meow/SPEC.md."""
+"""Read the game and its matching update from a NUP v1 archive. Format: https://github.com/a55uka/nup/blob/meow/SPEC.md."""
 
 import hashlib
 import os
@@ -21,6 +21,7 @@ CHILD = struct.Struct("<I")
 META = struct.Struct("<HHI")
 KIND_BASE = 0
 KIND_UPDATE = 1
+UPDATE_TITLE_OFFSET = 0x800
 NO_DIR = 0xFFFFFFFF
 CHUNK = 1 << 20
 MAX_TOC = 64 << 20
@@ -104,6 +105,21 @@ class ArchiveInfo:
             return False
         return bool(self.title) and "orbitals" not in self.title.casefold()
 
+    def update(self):
+        """Select a single unambiguous update for the base application."""
+        updates = [package for package in self.packages if package.kind == KIND_UPDATE]
+        if not updates:
+            return None
+        base = self.base
+        if (base is None or not base.title_id
+                or any(package.standalone or package.title_id != base.title_id + UPDATE_TITLE_OFFSET for package in updates)):
+            raise NupError("The NUP update does not match the base game title ID.")
+        if len(updates) != 1:
+            raise NupError("This NUP contains several game updates. Choose an archive with the base and the update you want to install.")
+        if not (updates[0].has_exefs or updates[0].has_romfs):
+            raise NupError("The NUP update has no ExeFS or RomFS content.")
+        return updates[0]
+
     def problem(self):
         """Why setup cannot use this archive, in words for the player, or "" when it has exactly one usable base."""
         if self.other_game():
@@ -118,6 +134,10 @@ class ArchiveInfo:
                     "contains the base game (with or without the update).")
         if not (bases[0].has_exefs and bases[0].has_romfs):
             return "The base game package in this NUP lacks its ExeFS or RomFS."
+        try:
+            self.update()
+        except NupError as error:
+            return str(error)
         return ""
 
 
@@ -209,8 +229,21 @@ def check_metadata_extent(offset, size, toc_end, length):
         raise NupError("Invalid NUP metadata extent.")
 
 
+@dataclass(frozen=True, slots=True)
+class InstallPlan:
+    directories: list
+    entries: list
+    version: str | None = None
+
+
 def read_plan(stream):
-    """Validate the TOC and return directories and files in traversal order."""
+    """Return the validated base-only plan."""
+    plan = install_plan(stream, with_update=False)
+    return plan.directories, plan.entries
+
+
+def install_plan(stream, *, with_update=True):
+    """Validate the archive and resolve the selected game trees before extraction."""
     toc, length, blob_start, package_count, uuid = read_toc(stream)
     toc_size = len(toc)
     toc_end = HEADER.size + toc_size
@@ -231,6 +264,7 @@ def read_plan(stream):
         return toc[pool + offset:pool + offset + length]
 
     base = None
+    packages = {}
     roots = set()
     metadata_ranges = []
     identity = hashlib.sha256()
@@ -245,20 +279,23 @@ def read_plan(stream):
             raise NupError("Invalid NUP ExeFS or RomFS directory reference.")
         check_metadata_extent(meta_at, meta_size, toc_end, length)
         roots.add(root)
+        package = PackageInfo(title, version, kind, bool(flags & 1), exefs != NO_DIR, romfs != NO_DIR)
+        packages[root] = package, exefs, romfs, meta_at, meta_size
         identity.update(struct.pack("<QIB", title, version, kind))
         if meta_size:
             metadata_ranges.append((meta_at, meta_at + meta_size))
         if kind == KIND_BASE:
             if base is not None:
                 raise NupError("The NUP archive contains more than one base game package.")
-            base = root, exefs, romfs, meta_at, meta_size
+            base = root
     if uuid != identity.digest()[:16]:
         raise NupError("Invalid NUP package identity.")
     if base is None:
         raise NupError("The NUP archive has no base game package. Choose an archive containing the base game.")
-    root, exefs, romfs, meta_at, meta_size = base
-    if exefs == romfs or max(exefs, romfs) >= ndirs or exefs in roots or romfs in roots:
+    if not (packages[base][0].has_exefs and packages[base][0].has_romfs):
         raise NupError("The NUP base package must contain both ExeFS and RomFS.")
+    update = ArchiveInfo(tuple(record[0] for record in packages.values())).update() if with_update else None
+    update_root = next((root for root, record in packages.items() if record[0] is update), None)
 
     dirs = []
     for index in range(ndirs):
@@ -291,75 +328,101 @@ def read_plan(stream):
         if start < end:
             raise NupError("NUP blob extents overlap.")
         end = stop
-    if meta_size:
-        read_metadata(stream, meta_at, meta_size)
-
-    root_name, _, _ = dirs[root]
-    if root_name:
-        component(root_name)
-    selected = {exefs: b"exefs", romfs: b"romfs"}
-    directories = []
-    entries = []
     seen = roots.copy()
     used_slots = bytearray(slot_count)
 
-    def walk(index, path, keep, depth):
-        _, start, count = dirs[index]
-        if depth >= MAX_DEPTH and count:
-            raise NupError("The NUP directory tree is too deep.")
-        names = set()
-        for slot in range(start, start + count):
-            child, = CHILD.unpack_from(toc, children_start + slot * CHILD.size)
-            if used_slots[slot] or child in seen or child >= node_count:
-                raise NupError("Invalid NUP tree: repeated or out-of-range child.")
-            used_slots[slot] = 1
-            seen.add(child)
-            is_dir = child < ndirs
-            child_path = None
-            copy = False
-            if path is not None:
-                raw = dirs[child][0] if is_dir else files[child - ndirs][0]
-                name = component(raw)
-                folded = unicodedata.normalize("NFC", name.casefold())
-                if folded in names:
-                    raise NupError("The NUP tree contains conflicting paths.")
-                names.add(folded)
-                child_path = path / name
-                if child in selected and (index != root or raw != selected[child]):
-                    raise NupError("Invalid NUP ExeFS or RomFS directory reference.")
-                copy = keep or child in selected
-            if is_dir:
-                if copy:
-                    directories.append(child_path)
-                walk(child, child_path, copy, depth + 1)
-            elif child_path is not None:
-                entries.append((child_path, files[child - ndirs][1], copy))
+    def package_tree(root, *, install):
+        _, exefs, romfs, meta_at, meta_size = packages[root]
+        selected = {}
+        if install:
+            for index, name in ((exefs, b"exefs"), (romfs, b"romfs")):
+                if index != NO_DIR:
+                    if index in seen or index in selected:
+                        raise NupError("Invalid NUP ExeFS or RomFS directory reference.")
+                    selected[index] = name
+        directories, entries = [], []
 
-    walk(root, Path(), False, 0)
-    if not selected.keys() <= seen:
-        raise NupError("Invalid NUP ExeFS or RomFS directory reference.")
-    for other_root in roots - {root}:
-        walk(other_root, None, False, 0)
+        def walk(index, path, keep, depth):
+            _, start, count = dirs[index]
+            if depth >= MAX_DEPTH and count:
+                raise NupError("The NUP directory tree is too deep.")
+            names = set()
+            for slot in range(start, start + count):
+                child, = CHILD.unpack_from(toc, children_start + slot * CHILD.size)
+                if used_slots[slot] or child in seen or child >= node_count:
+                    raise NupError("Invalid NUP tree: repeated or out-of-range child.")
+                used_slots[slot] = 1
+                seen.add(child)
+                is_dir = child < ndirs
+                child_path = None
+                copy = False
+                if path is not None:
+                    raw = dirs[child][0] if is_dir else files[child - ndirs][0]
+                    name = component(raw)
+                    folded = unicodedata.normalize("NFC", name.casefold())
+                    if folded in names:
+                        raise NupError("The NUP tree contains conflicting paths.")
+                    names.add(folded)
+                    child_path = path / name
+                    if child in selected and (index != root or raw != selected[child]):
+                        raise NupError("Invalid NUP ExeFS or RomFS directory reference.")
+                    copy = keep or child in selected
+                if is_dir:
+                    if copy:
+                        directories.append(child_path)
+                    walk(child, child_path, copy, depth + 1)
+                elif child_path is not None:
+                    entries.append((child_path, files[child - ndirs][1], copy))
+
+        if install and dirs[root][0]:
+            component(dirs[root][0])
+        walk(root, Path() if install else None, False, 0)
+        if not selected.keys() <= seen:
+            raise NupError("Invalid NUP ExeFS or RomFS directory reference.")
+        metadata = read_meta_fields(stream, meta_at, meta_size) if install and meta_size else {}
+        return directories, entries, metadata
+
+    directories, entries, metadata = package_tree(base, install=True)
+    if update_root is not None:
+        update_dirs, update_entries, metadata = package_tree(update_root, install=True)
+        directories, entries = overlay_game_trees(directories, entries, update_dirs, update_entries)
+    for other_root in roots - {base, update_root}:
+        package_tree(other_root, install=False)
     if len(seen) != node_count:
         raise NupError("The NUP tree has unreachable nodes.")
-    return directories, entries
+    display = metadata.get("display_version")
+    effective = update or packages[base][0]
+    if display and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+ _-]{0,31}", display):
+        version = display
+    else:
+        version = effective.version_text if update or effective.version else None
+    return InstallPlan(directories, entries, version)
 
 
-def read_metadata(stream, offset, size):
-    end = offset + size
-    stream.seek(offset)
-    while end - stream.tell() >= META.size:
-        _, reserved, length = META.unpack(read_exact(stream, META.size))
-        if reserved or length > end - stream.tell():
-            raise NupError("Invalid NUP metadata record.")
-        stream.seek(length, os.SEEK_CUR)
+def overlay_game_trees(base_dirs, base_entries, update_dirs, update_entries):
+    """Apply exact update paths. Reject ambiguous case aliases and node type changes."""
+    directories, files, paths = {}, {}, {}
+    for dirs, entries in ((base_dirs, base_entries), (update_dirs, update_entries)):
+        for path, is_dir in [(path, True) for path in dirs] + [(path, False) for path, _, copy in entries if copy]:
+            exact = path.as_posix()
+            folded = unicodedata.normalize("NFC", exact.casefold())
+            if paths.setdefault(folded, (exact, is_dir)) != (exact, is_dir):
+                raise NupError("The NUP update contains a path that conflicts with the base game.")
+            if is_dir:
+                directories.setdefault(exact, path)
+        files.update((path.as_posix(), (path, extent, True)) for path, extent, copy in entries if copy)
+    ignored = [entry for entry in (*base_entries, *update_entries) if not entry[2]]
+    return list(directories.values()), [*files.values(), *ignored]
 
 
-def base_fingerprint(archive):
-    """Identity of the trees the installer extracts, independent of bundled updates."""
+def game_fingerprint(archive):
+    """Identity of the effective ExeFS and RomFS selected for installation."""
     with archive.open("rb") as stream:
-        directories, entries = read_plan(stream)
+        plan = install_plan(stream)
+    directories, entries = plan.directories, plan.entries
     digest = hashlib.sha256()
+    if plan.version:
+        digest.update(b"V" + plan.version.encode("ascii") + b"\0")
     for path in sorted(directory.as_posix() for directory in directories):
         digest.update(b"D" + path.encode("utf-8") + b"\0")
     files = sorted((relative.as_posix(), extent.digest) for relative, extent, copy in entries if copy)
@@ -398,9 +461,15 @@ def file_blocks(stream, extent, zstd):
 
 
 def extract_base(archive, destination, get_zstd, progress):
-    """Write verified ExeFS/RomFS into a new staging folder owned by the caller."""
+    """Extract only the base game for direct comparison."""
+    extract_game(archive, destination, get_zstd, progress, with_update=False)
+
+
+def extract_game(archive, destination, get_zstd, progress, *, with_update=True):
+    """Write the verified game trees and return the installed game version."""
     with archive.open("rb") as stream:
-        directories, entries = read_plan(stream)
+        plan = install_plan(stream, with_update=with_update)
+        directories, entries = plan.directories, plan.entries
         total = sum(entry.size for _, entry, _ in entries)
         bytes_to_write = sum(entry.size for _, entry, copy in entries if copy)
         if bytes_to_write > shutil.disk_usage(destination.parent).free:
@@ -431,3 +500,4 @@ def extract_base(archive, destination, get_zstd, progress):
                     raise NupError(f"Invalid Zstandard data in NUP file {relative.as_posix()}.") from error
             if size != extent.size or digest.digest() != extent.digest:
                 raise NupError(f"NUP file failed its size or SHA-256 check ({relative.as_posix()}).")
+    return plan.version

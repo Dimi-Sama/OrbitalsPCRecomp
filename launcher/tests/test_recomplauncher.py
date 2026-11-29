@@ -50,25 +50,31 @@ class RecompLauncherTest(unittest.TestCase):
             code, out = self.run_managed("--prepare", f"--game={self.source}")
         self.assertEqual(code, 0, out)
 
-    def test_mixed_nup_setup_reuses_the_extracted_base_for_both_frontends(self):
+    def test_mixed_nup_setup_tracks_the_effective_update_for_both_frontends(self):
         base = {path.relative_to(self.source).parts: path.read_bytes()
                 for path in self.source.rglob("*") if path.is_file()}
         archive = self.root / "my copy.NUP"
 
+        title = core.nup.ORBITALS_TITLE_IDS[0]
+
         def pack_update(payload):
-            patch_files = {("exefs", "main"): payload, ("romfs", "update.txt"): payload}
-            archive.write_bytes(package_archive([(1, patch_files, {}), (0, base, {})]))
+            updated_main = base["exefs", "main"][:0x40] + payload.ljust(32, b"\x00")
+            patch_files = {("exefs", "main"): updated_main, ("romfs", "update.txt"): payload}
+            archive.write_bytes(package_archive([(1, patch_files, {}), (0, base, {})],
+                                                title_ids=(title + 0x800, title)))
+            return updated_main
 
         def compile_fixture(data, install_dir, on_progress, *, game_dir):
             self.assertEqual(data, game_dir / core.DATA)
-            self.assertEqual((data / "exefs/main").read_bytes(), base["exefs", "main"])
-            self.assertFalse((data / "romfs/update.txt").exists())
+            self.assertEqual((data / "exefs/main").read_bytes(), updated_main)
+            self.assertEqual((data / "romfs/update.txt").read_bytes(), expected)
             for name in (core.EXE, core.MODULE):
                 (game_dir / name).write_bytes((self.source.parent / name).read_bytes())
             (game_dir / core.EXE).chmod(0o755)
             return core.installation(game_dir)
 
-        pack_update(b"first update")
+        expected = b"first update"
+        updated_main = pack_update(expected)
         with patch.object(core, "install_from_files", side_effect=compile_fixture) as compile:
             code, out = self.run_managed("--prepare", f"--game={archive}")
         self.assertEqual(code, 0, out)
@@ -76,7 +82,15 @@ class RecompLauncherTest(unittest.TestCase):
         self.assertEqual(core.game_source(core.installation(self.game)), self.game / core.DATA)
         self.assertTrue(managed.build_info(self.game)["nup_base"])
 
-        pack_update(b"different update")
+        self.assertEqual(core.installation(self.game).version, "v0")
+        first = managed.build_info(self.game)["nup_base"]
+        expected = b"different update"
+        updated_main = pack_update(expected)
+        with patch.object(core, "install_from_files", side_effect=compile_fixture) as compile:
+            code, out = self.run_managed("--prepare", f"--game={archive}")
+        self.assertEqual(code, 0, out)
+        compile.assert_called_once()
+        self.assertNotEqual(managed.build_info(self.game)["nup_base"], first)
         with (patch.object(managed, "stage_install") as install,
               patch.object(managed.code_update, "plan", return_value=managed.code_update.READY) as plan):
             result = self.run_managed("--prepare", f"--game={archive}")

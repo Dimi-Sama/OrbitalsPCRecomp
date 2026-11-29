@@ -3,7 +3,7 @@
 ## Installer and archive support
 
 - Choosing a custom installation folder works on Windows and Linux. Liftoff previews NUP game, publisher and package information and explains when a base game is required.
-- Liftoff accepts NUP v1 package metadata in the gap between the table of contents and the blob region. Setup extracts the base package and explains that it leaves bundled updates and DLC out.
+- Liftoff accepts NUP v1 package metadata in the gap between the table of contents and the blob region. Liftoff applies a matching bundled game update before recompilation and shows the installed game version. The installation preview reports when it skips extra packages such as DLC.
 - Installation logs record the source method and the main executable build ID. Diagnostic reports include the selected controller icon layout.
 - Shader preparation retries interrupted dependency downloads and verifies each download against its pinned digest. The decoder source is cached for offline rebuilds.
 

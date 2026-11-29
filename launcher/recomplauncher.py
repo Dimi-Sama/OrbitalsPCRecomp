@@ -143,7 +143,7 @@ def prepare(args, game_dir, profiles):
         else:
             if not source.is_file():
                 raise LauncherError("Choose a readable .nup file containing the base game.")
-            revision = nup.base_fingerprint(source)
+            revision = nup.game_fingerprint(source)
         source_info["nup_base"] = revision
         matching = (current and info.get("nup_base") == revision
                     and current.exefs == game_dir / DATA / "exefs" and current.romfs == game_dir / DATA / "romfs")
@@ -194,8 +194,8 @@ def prepare(args, game_dir, profiles):
         destination = Path(work) / "Orbitals"
         try:
             staged = stage_install(source, destination, install_dir=games, local=profiles.root, on_progress=step,
-                                   from_nup=from_nup, on_extract=extracting)
-            if from_nup and nup.base_fingerprint(source) != source_info["nup_base"]:
+                                   from_nup=from_nup, on_extract=extracting, reuse_game=current if from_nup else None)
+            if from_nup and nup.game_fingerprint(source) != source_info["nup_base"]:
                 raise LauncherError("The NUP changed during installation. Choose it again and retry.")
         except LauncherError:
             setup_tail(games)

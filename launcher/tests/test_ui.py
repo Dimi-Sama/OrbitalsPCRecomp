@@ -237,7 +237,7 @@ class LauncherWindowTest(LauncherWindow):
 
         go_on = threading.Event()
 
-        def setup(source, destination, *, from_nup, local, task, on_extract, on_progress):
+        def setup(source, destination, *, from_nup, local, task, on_extract, on_progress, reuse_game=None):
             self.assertEqual(source, holder / "game")
             self.assertEqual(destination, app.install_target.resolve())
             self.assertFalse(from_nup)
@@ -283,7 +283,7 @@ class LauncherWindowTest(LauncherWindow):
         self.assertEqual(app.source(), archive)
         self.assertTrue(app.source_is_nup())
 
-        def setup(source, destination, *, from_nup, local, task, on_extract, on_progress):
+        def setup(source, destination, *, from_nup, local, task, on_extract, on_progress, reuse_game=None):
             self.assertTrue(from_nup)
             on_extract(core.NupProgress("Extracting and verifying game data", 1, 2))
             while not task.stopped:

@@ -333,7 +333,20 @@ def installation(root, *, template=False):
     ids = build_ids(exefs)
     if not template:
         validate_romfs(romfs)
-    return Installation(root, exefs, romfs, ids, display_version(root / DATA))
+    return Installation(root, exefs, romfs, ids, installed_game_version(root / DATA, ids["main"]))
+
+
+def installed_game_version(data, build_id):
+    try:
+        with read_local(data, Path(".orbitals-nup.json")) as file:
+            receipt = json.loads(file.read(4096))
+        if isinstance(receipt, dict) and receipt.get("main_build_id") == build_id:
+            version = receipt.get("version")
+            if isinstance(version, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+ _-]{0,31}", version):
+                return version
+    except (OSError, LauncherError, ValueError):
+        pass
+    return display_version(data)
 
 
 def repair_installation(root, source):
@@ -1425,13 +1438,31 @@ def extract_install_data(archive, game_data, local, notify, task=None):
         return nup_codec.load_zstd(cache, lambda: notify(NupProgress("Preparing Zstandard")))
 
     notify(NupProgress("Checking the NUP archive"))
-    nup.extract_base(archive, game_data, get_zstd, extraction_progress)
-    build_ids(game_data / "exefs")
+    version = nup.extract_game(archive, game_data, get_zstd, extraction_progress)
+    ids = build_ids(game_data / "exefs")
     validate_romfs(game_data / "romfs")
+    if version:
+        write_text(game_data / ".orbitals-nup.json", json.dumps({"version": version, "main_build_id": ids["main"]}) + "\n")
+
+
+def copy_compatible_module(game, game_data, stage):
+    """Seed setup with the existing AOT module for the same verified build inputs."""
+    from module_build import game_inputs, manifest_path, read_manifest, runtime_contract
+
+    module = game.root / MODULE
+    saved = read_manifest(module)
+    if not saved or saved["inputs"].get("contract") != runtime_contract():
+        return
+    exefs, romfs = game_data / "exefs", game_data / "romfs"
+    if game.ids != build_ids(exefs) or saved["inputs"].get("game") != game_inputs(exefs, romfs):
+        return
+    for file in (module, manifest_path(module), game.root / "Orbitals.hints"):
+        if file.is_file():
+            shutil.copy2(file, stage / file.name)
 
 
 def stage_install(source, destination=None, *, from_nup=False, install_dir=None, local=None, task=None,
-                  on_extract=lambda event: None, on_progress=lambda step, total, text: None):
+                  on_extract=lambda event: None, on_progress=lambda step, total, text: None, reuse_game=None):
     """Run the existing installer in a temporary directory on the final installation volume."""
     source = Path(source).resolve()
     install_dir = Path(install_dir or REPO / "games").resolve()
@@ -1465,6 +1496,8 @@ def stage_install(source, destination=None, *, from_nup=False, install_dir=None,
                 extract_install_data(source, game_data, local, on_extract, task)
                 if task:
                     task.finish_without_stop("NUP extraction stopped. The temporary data was removed. Choose Install to start again.")
+            if reuse_game:
+                copy_compatible_module(reuse_game, game_data, stage)
             staged_game = install_from_files(game_data, install_dir, on_progress, game_dir=stage)
             if custom and WINDOWS:
                 for name, target in (("toolchain", install_dir / "toolchain"), ("python", REPO / "python")):

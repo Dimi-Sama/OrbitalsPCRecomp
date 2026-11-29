@@ -658,6 +658,7 @@ class Launcher:
         self.background("Checking the NUP archive…" if from_nup else "Installing…",
                         lambda: stage_install(source, destination, from_nup=from_nup, local=self.local,
                                               task=self.task if from_nup else None,
+                                              reuse_game=self.game if from_nup else None,
                                               on_extract=lambda event: self.events.put(("progress", event)),
                                               on_progress=lambda s, n, t: self.events.put(("progress", (s, n, t)))),
                         self.installed, demo=NUP_DEMO if from_nup else "RECOMPILING ORBITALS",
