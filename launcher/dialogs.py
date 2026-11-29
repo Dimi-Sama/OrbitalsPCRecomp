@@ -5,6 +5,7 @@ Mode, where a window of their own may not. Each returns when it is answered."""
 import tkinter as tk
 from tkinter import ttk
 
+from . import language
 from .look import BG, BLUE_D, CYAN, ENTRY, INK, LINE, MUTED, RED, SHADOW, headline, label, px
 
 open_dialogs = []   # the innermost last
@@ -101,6 +102,7 @@ class Dialog:
             self.entry.bind("<Return>", lambda e: self.take(0))
             self.entry.bind("<Down>", lambda e: self.go(self.entry, 0, 1))
         self.seal(self.cover)
+        language.sweep(self.cover)   # a dialog outlives the page sweep: translate what it was built with
         before = focused(window)
         grabbed = window.grab_current()
         open_dialogs.append(self)
