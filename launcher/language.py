@@ -209,6 +209,7 @@ def apply(root=None):
     if not _hooked:
         _hook(tk.Misc, ("configure", "config"), _options)
         _hook(tk.Canvas, ("itemconfigure", "itemconfig"), _options, takes_item=True)
+        _hook_create_text()
         _hooked = True
     sweep(root)
 
@@ -256,6 +257,21 @@ def _options(widget, args, kwargs):
     if len(args) >= 2 and args[0] == "text" and isinstance(args[1], str):
         return (args[0], _current(args[1])) + tuple(args[2:]), kwargs
     return args, kwargs
+
+
+def _hook_create_text():
+    """A canvas item drawn after the hook was in place: the title screen is drawn again on every resize."""
+    original = tk.Canvas.create_text
+    if getattr(original, "_language", False):
+        return
+
+    def patched(self, *args, **kwargs):
+        if isinstance(kwargs.get("text"), str):
+            kwargs = dict(kwargs, text=_current(kwargs["text"]))
+        return original(self, *args, **kwargs)
+
+    patched._language = True
+    tk.Canvas.create_text = patched
 
 
 def _hook(cls, names, translate, takes_item=False):
