@@ -76,6 +76,10 @@ class Language:
         for key, value in self.pairs.items():
             self.lowered.setdefault(key.lower(), value)
         self.pieces = sorted((key for key in self.pairs if len(key) >= 4), key=len, reverse=True)
+        # A key that holds a protected name ("(SHA-256)", "Steam Deck") cannot match once the name is a token:
+        # those keys are replaced first, before the names are taken out of the way.
+        self.special = [key for key in self.pieces if any(name in key for name in KEEP)]
+        self.plain = [key for key in self.pieces if key not in set(self.special)]
 
     def enabled(self):
         return bool(self.pairs)
@@ -89,12 +93,13 @@ class Language:
         return hit
 
     def _translate(self, text):
+        if "\n" in text:                      # a description written over several lines: translate each line on its own,
+            return "\n".join(self(line) for line in text.split("\n"))   # so an error quoted from the OS cannot stall the rest
+        exact = self.pairs.get(text)          # a whole description in the catalogue is translated however long it is
+        if exact is not None:
+            return exact
         if has_wide_text(text) or self._settled(text):
             return text
-        if "\n" in text:                      # a description written over several lines
-            joined = "\n".join(self(line) for line in text.split("\n"))
-            if has_wide_text(joined):
-                return joined
         exact = self.pairs.get(text)
         if exact is not None:
             return exact
@@ -119,12 +124,19 @@ class Language:
 
     def _pieces(self, text):
         kept, work = {}, text
+        work = self._substitute(self.special, work)
         for index, name in enumerate(KEEP):
             if name in work:
                 token = "\x00%d\x00" % index
                 kept[token] = name
                 work = work.replace(name, token)
-        for piece in self.pieces:
+        work = self._substitute(self.plain, work)
+        for token, name in kept.items():
+            work = work.replace(token, name)
+        return work
+
+    def _substitute(self, pieces, work):
+        for piece in pieces:
             if piece not in work:
                 continue
             pattern = self.patterns.get(piece)
@@ -132,8 +144,6 @@ class Language:
                 pattern = self.patterns[piece] = re.compile(r"(?<![A-Za-z])" + re.escape(piece) + r"(?![A-Za-z])")
             if pattern.search(work):
                 work = pattern.sub(lambda _match, key=piece: self.pairs[key], work)
-        for token, name in kept.items():
-            work = work.replace(token, name)
         return work
 
     @staticmethod
@@ -210,6 +220,7 @@ def apply(root=None):
         _hook(tk.Misc, ("configure", "config"), _options)
         _hook(tk.Canvas, ("itemconfigure", "itemconfig"), _options, takes_item=True)
         _hook_create_text()
+        _hook_toplevels()
         _hooked = True
     sweep(root)
 
@@ -272,6 +283,23 @@ def _hook_create_text():
 
     patched._language = True
     tk.Canvas.create_text = patched
+
+
+def _hook_toplevels():
+    """A window of its own (the report form) is built after the page sweep: sweep it once it is idle."""
+    original = tk.Toplevel.__init__
+    if getattr(original, "_language", False):
+        return
+
+    def patched(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        try:
+            self.after_idle(lambda: sweep(self))
+        except tk.TclError:
+            pass
+
+    patched._language = True
+    tk.Toplevel.__init__ = patched
 
 
 def _hook(cls, names, translate, takes_item=False):
