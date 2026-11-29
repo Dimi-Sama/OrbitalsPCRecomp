@@ -34,6 +34,18 @@ static HANDLE g_thread; static _Atomic int g_stop;
 static int g_batch = 4;                     // NXRT_VK_BATCH: committed submissions held back before one queue submit
 static int g_completion_wake;              // NXRT_VK_COMPLETION_WAKE=1: A/B the idle completion-thread wakeup
 static _Atomic uint64_t g_subs, g_qsubs, g_empty, g_posted;
+
+void vks_log_stall(void) {
+    // The replay or driver may be stuck. Read published state without touching either.
+    uint64_t done = atomic_load(&g_vk.tl_done);
+    uint64_t submitted = atomic_load(&g_vk.tl_submitted);
+    uint64_t assigned = atomic_load(&g_vk.tl_assigned);
+    VKLOG("stall: replay queue submits=%llu, timeline assigned=%llu submitted=%llu completed=%llu, presents submitted=%llu, device lost=%d",
+          (unsigned long long)atomic_load(&g_qsubs), (unsigned long long)assigned,
+          (unsigned long long)submitted, (unsigned long long)done,
+          (unsigned long long)atomic_load(&g_vk.presents), atomic_load(&g_vk.lost));
+}
+
 #include "game_profile.h"
 #include "nvn_timestamp.h"   // gfx/: NVN counter records count 614.4 MHz ticks of the guest clock
 uint64_t guest_ns(void);

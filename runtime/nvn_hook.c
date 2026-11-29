@@ -84,6 +84,23 @@ void nvn_hook_install(u64 (*find)(const char*)){
   g_real_boot=g_disp[(a-g_code_lo)>>2]; g_disp[(a-g_code_lo)>>2]=nvn_boot;
   LOG("nvn: census on, nvnBootstrapLoader %llx, slots at %llx\n",(unsigned long long)a,(unsigned long long)g_nvn_lo); }
 
+void gpu_report_no_image(int seconds){
+#ifdef SWR_HAVE_NVN
+  extern int g_gpu_nvn;
+  if(g_gpu_nvn){
+    LOG("warning: %d s without a new image (frames=%d, NVN)\n",seconds,g_frames);
+    const char* backend=getenv("NXRT_GFX");
+    if(backend && !strcmp(backend,"vulkan")){
+      extern void vks_log_stall(void);
+      vks_log_stall();
+    }
+    return;
+  }
+#endif
+  LOG("warning: %d s without a new image (frames=%d, GPU submits=%llu)\n",
+      seconds,g_frames,(unsigned long long)g_gpu_submits);
+}
+
 /* main loop, once a second */
 void nvn_census_tick(void){
 #ifdef SWR_HAVE_NVN
