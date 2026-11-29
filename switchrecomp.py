@@ -331,8 +331,7 @@ def compile_all(files, cc, opt, outdir, target_win, jobs, say, extra_flags=(), *
                 raise SystemExit('Compilation failed:\n' + err[-4000:])
             objs.append(obj)
             hits += reused
-            if n % 10 == 0 or n == len(files):
-                say('  compiled %d/%d (%.0fs, %d reused)' % (n, len(files), time.time() - t0, hits))
+            say('  compiled %d/%d (%.0fs, %d reused)' % (n, len(files), time.time() - t0, hits))
     say('Object cache: %d reused, %d compiled (%.2fs)' % (hits, len(files) - hits, time.time() - t0))
     return objs
 
