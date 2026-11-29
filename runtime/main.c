@@ -585,7 +585,27 @@ int swr_main(int argc, char** argv){
   }
   char ini[1400];
   snprintf(ini,sizeof ini,"%s%s.ini",g_exedir,g_exename); ini_open(ini);
-  for(int i=1;i<argc;i++){ if(!strcmp(argv[i],"-v")) g_verbose=2; else if(!strncmp(argv[i],"--",2) && strchr(argv[i],'=')){ char k[256]; snprintf(k,sizeof k,"%s",argv[i]+2); char* e=strchr(k,'='); if(!e) continue; *e=0; backend_ini(k,e+1); if(!strcmp(k,"docked")) g_opt_docked=atoi(e+1); if(!strcmp(k,"fps_limit")){ g_opt_fps=atoi(e+1); if(g_opt_fps!=30 && g_opt_fps<60 && g_opt_fps!=0) g_opt_fps=60; } } }
+  for(int i=1;i<argc;i++){
+    if(!strcmp(argv[i],"-v")){
+      g_verbose=2;
+      continue;
+    }
+    if(strncmp(argv[i],"--",2)) continue;
+    const char* name=argv[i]+2;
+    const char* separator=strchr(name,'=');
+    char key[256];
+    if(!separator || (size_t)(separator-name)>=sizeof key) continue;
+    size_t length=(size_t)(separator-name);
+    memcpy(key,name,length);
+    key[length]=0;
+    const char* value=separator+1;
+    backend_ini(key,value);
+    if(!strcmp(key,"docked")) g_opt_docked=atoi(value);
+    if(!strcmp(key,"fps_limit")){
+      g_opt_fps=atoi(value);
+      if(g_opt_fps!=30 && g_opt_fps<60 && g_opt_fps!=0) g_opt_fps=60;
+    }
+  }
   { extern int plat_identity_early(void); plat_identity_early(); }   /* before anything can land in the game's address range */
   snprintf(g_datadir,sizeof g_datadir,"%s%s_data/",g_exedir,g_exename);
   snprintf(g_hints_path,sizeof g_hints_path,"%s%s.hints",g_exedir,g_exename);
