@@ -110,7 +110,10 @@ def read_plan(stream):
             raise NupError("Invalid NUP package record.")
         if any(directory != NO_DIR and directory >= ndirs for directory in (exefs, romfs)):
             raise NupError("Invalid NUP ExeFS or RomFS directory reference.")
-        if (meta_size > MAX_METADATA or (meta_size and not blob_start <= meta_at <= length - meta_size)
+        # A meta block is at an absolute offset (spec §5) and may sit in the gap
+        # between the TOC and the blob, so only the file and TOC bounds apply.
+        if (meta_size > MAX_METADATA
+                or (meta_size and not toc_start + toc_size <= meta_at <= length - meta_size)
                 or (not meta_size and meta_at)):
             raise NupError("Invalid NUP metadata extent.")
         roots.add(root)
@@ -153,13 +156,17 @@ def read_plan(stream):
             raise NupError("An empty NUP file has an extent.")
         files.append((name_bytes(offset, size), extent))
 
-    ranges = [(offset, offset + entry.stored) for offset, entry in extents.items()]
-    ranges.extend(metadata_ranges)
+    # Blob extents must not overlap each other or a meta block, which may lie
+    # either side of `blob_start` (spec §4, §5).
+    blob_ranges = [(offset, offset + entry.stored) for offset, entry in extents.items()]
     end = blob_start
-    for start, stop in sorted(ranges):
+    for start, stop in sorted(blob_ranges):
         if start < end:
             raise NupError("NUP blob extents overlap.")
         end = stop
+    for start, stop in sorted(metadata_ranges):
+        if any(start < e_stop and e_start < stop for e_start, e_stop in blob_ranges):
+            raise NupError("NUP blob extents overlap.")
     if meta_size:
         read_metadata(stream, meta_at, meta_size)
 
