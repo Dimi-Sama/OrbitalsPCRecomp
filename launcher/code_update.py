@@ -88,7 +88,9 @@ def plan(game, source=None):
         exefs, romfs = (source / "exefs", source / "romfs") if source else (game.exefs, game.romfs)
         if source and (exefs.resolve() != game.exefs or romfs.resolve() != game.romfs):
             return RECOMPILE
-        expected = sw.orbitals_inputs(exefs, romfs, sw.read_hints(game.root / "Orbitals.hints"),
+        # Playback records more optimization hints. An existing module was built with the
+        # hints in its verified manifest. A full rebuild can use newly collected hints.
+        expected = sw.orbitals_inputs(exefs, romfs, saved["inputs"]["hints"],
                                       core.WINDOWS, compiler, flags, compiler_environment=environment)
         if cross:
             expected["options"]["cross_recipe"] = build.source_hash(("tools/steamdeck/cross/build.py",))

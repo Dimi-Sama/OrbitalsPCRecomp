@@ -61,6 +61,9 @@ class CodeUpdateTest(unittest.TestCase):
                      self.game_dir / "Orbitals.ini", self.module, build.manifest_path(self.module)]
         for path in untouched[:4]:
             path.write_bytes(path.name.encode())
+        hints = self.game_dir / "Orbitals.hints"
+        hints.write_text("8012340\n", encoding="ascii")
+        untouched.append(hints)
         before = {path: (path.stat(), path.read_bytes()) for path in untouched}
         self.assertEqual(update.plan(self.game), update.FAST)
         updated = update.apply(self.game, update.FAST)
