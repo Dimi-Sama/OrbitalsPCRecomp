@@ -35,6 +35,21 @@ static void point_to(u64 value){ memcpy(GP(scene_slot),&value,sizeof value); }
 int main(void){
   _Alignas(8) u8 guest[64]={0};
   g_mem=guest;
+  const u32 load[]={0xf00375c8,0xf9452908,0xbd400100};
+  memcpy(GP(32),load,sizeof load);
+  OrbitalsSceneLayout layout=scene_layouts[1];
+  layout.load=32;
+  layout.slot=8;
+  SwrModInfo mod={0};
+  mod.text_off=32;
+  mod.text_size=12;
+  mod.size=sizeof guest;
+  assert(orbitals_scene_slot(&mod,&layout)==8);
+  mod.text_size=8;
+  assert(orbitals_scene_slot(&mod,&layout)==0);
+  mod.text_size=12;
+  layout.ldr=scene_layouts[0].ldr;
+  assert(orbitals_scene_slot(&mod,&layout)==0);
   scene_slot=8;
   point_to(16);
   set_percent(16,89.0f);

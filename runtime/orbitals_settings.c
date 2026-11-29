@@ -2,10 +2,17 @@
 #include "rt.h"
 #include "orbitals_buttons.h"
 
-/* The validated main build reads its secondary screen percentage from a float returned by AsVariableFloat.
-   The float is read on the game thread while preparing each viewport. Zero selects Unreal's original policy. */
-static const u8 orbitals_main_id[32] = {
-  0x0f,0x8e,0xf5,0x2c,0xf4,0xee,0xe3,0x76,0x28,0xf3,0x66,0xa5,0x39,0xd5,0xd6,0xad,
+/* Each executable reads its secondary screen percentage from a float returned by AsVariableFloat.
+   The instruction address and the slot that holds the float pointer move between builds. */
+typedef struct {
+  u8 build_id[32];
+  u32 load, slot, adrp, ldr;
+} OrbitalsSceneLayout;
+static const OrbitalsSceneLayout scene_layouts[] = {
+  {{0x0f,0x8e,0xf5,0x2c,0xf4,0xee,0xe3,0x76,0x28,0xf3,0x66,0xa5,0x39,0xd5,0xd6,0xad},
+    0x2ddc5bc,0x9c48a30,0x90037368,0xf9451908},
+  {{0xd6,0xef,0xcc,0x0a,0x51,0xc1,0xc7,0x92,0xe1,0xa8,0x3d,0x98,0x60,0x77,0xce,0x97},
+    0x2ddd2c0,0x9c98a50,0xf00375c8,0xf9452908},
 };
 static u64 scene_slot, scene_target;
 static int scene_request;
@@ -82,25 +89,41 @@ static void orbitals_parse_res_install(const SwrModInfo* mod){
 }
 /* SWR_MODULE_INTERFACE_END */
 
+static u64 orbitals_scene_slot(const SwrModInfo* mod, const OrbitalsSceneLayout* layout){
+  if(layout->load<mod->text_off || layout->load-mod->text_off+12>mod->text_size ||
+     layout->slot+8>mod->size) return 0;
+  u64 load=mod->base+layout->load, slot=mod->base+layout->slot;
+  if(!guest_span_readable(load,12,4) || !guest_span_readable(slot,8,8)) return 0;
+  if(gr32(load)!=layout->adrp || gr32(load+4)!=layout->ldr || gr32(load+8)!=0xbd400100) return 0;
+  return slot;
+}
+
 void orbitals_scene_init(void){
+  int base_build=0;
   for(u32 i=0;i<g_mod->nmods;i++){
     const SwrModInfo* mod=&g_mod->mods[i];
-    if(strcmp(mod->name,"main") || memcmp(mod->build_id,orbitals_main_id,sizeof orbitals_main_id)) continue;
+    if(strcmp(mod->name,"main")) continue;
+    const OrbitalsSceneLayout* base=&scene_layouts[0];
+    base_build=!memcmp(mod->build_id,base->build_id,sizeof base->build_id);
+    if(base_build){
 #ifdef _WIN32
-    orbitals_widget_install(mod);
+      orbitals_widget_install(mod);
 #endif
-    orbitals_parse_res_install(mod);
-    if(g_opt_docked && g_opt_display_h && !parse_res_orig)
-      WARN("Orbitals: the requested TV resolution could not be bound to this module. Rebuild code if it came from an older kit.\n");
-    { extern void orbitals_input_install(const SwrModInfo*); orbitals_input_install(mod); }
-    if(mod->size<0x9c48a38 || mod->text_size<0x2ddc5c8) return;
-    u64 load=mod->base+0x2ddc5bc;
-    if(gr32(load)!=0x90037368 || gr32(load+4)!=0xf9451908 || gr32(load+8)!=0xbd400100) return;
-    scene_slot=mod->base+0x9c48a30;
-    LOG("Orbitals: internal 3D resolution control available\n");
-    return;
+      orbitals_parse_res_install(mod);
+      if(g_opt_docked && g_opt_display_h && !parse_res_orig)
+        WARN("Orbitals: the requested TV resolution could not be bound to this module. Rebuild code if it came from an older kit.\n");
+      { extern void orbitals_input_install(const SwrModInfo*); orbitals_input_install(mod); }
+    }
+    for(unsigned j=0;j<sizeof scene_layouts/sizeof scene_layouts[0];j++){
+      const OrbitalsSceneLayout* layout=&scene_layouts[j];
+      if(memcmp(mod->build_id,layout->build_id,sizeof layout->build_id)) continue;
+      scene_slot=orbitals_scene_slot(mod,layout);
+      if(scene_slot) LOG("Orbitals: internal 3D resolution control available\n");
+      break;
+    }
+    break;
   }
-  if(g_opt_docked && g_opt_display_h)
+  if(g_opt_docked && g_opt_display_h && !base_build)
     WARN("Orbitals: native TV resolution changes are unavailable for this game build. The game uses its original TV resolution.\n");
 }
 
