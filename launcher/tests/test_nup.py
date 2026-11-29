@@ -27,8 +27,13 @@ def archive_bytes(files, *, package_kind=0, compressed=None):
     return package_archive([(package_kind, files, compressed or {})])
 
 
-def package_archive(packages):
-    """Encode a small archive using the layouts in the NUP v1 specification."""
+def package_archive(packages, metadata=None):
+    """Encode a small archive using the layouts in the NUP v1 specification.
+
+    `metadata` maps a package index to a meta block; the blocks are written in
+    the gap between the TOC and the blob, which the specification allows.
+    """
+    metadata = metadata or {}
     dirs, files, compressed = set(), {}, {}
     for package_index, (_, package_files, frames) in enumerate(packages):
         root = (package_index,)
@@ -52,6 +57,15 @@ def package_archive(packages):
         for index in children:
             slots.extend(struct.pack("<I", index))
     dir_ids = {parts: index for index, parts in enumerate(dirs)}
+    file_names = {parts: name(parts) for parts in files}
+    pool_offset = 48 + 64 * len(packages) + len(dir_records) + 80 * len(files) + len(slots)
+    toc_size = pool_offset + len(pool)
+    meta_at = 128 + toc_size
+    meta = bytearray()
+    meta_offsets = {}
+    for index, payload in sorted(metadata.items()):
+        meta_offsets[index] = (meta_at + len(meta), len(payload))
+        meta.extend(payload)
     package_records = bytearray()
     identity = bytearray()
     has_base = any(kind == 0 for kind, _, _ in packages)
@@ -59,15 +73,13 @@ def package_archive(packages):
         root = (index,)
         version = index << 16
         flags = int(kind == 1 and not has_base)
+        at, size = meta_offsets.get(index, (0, 0))
         package_records.extend(struct.pack("<QIIIIBBHIQI20x", 0, dir_ids[root],
                                            dir_ids.get(root + ("exefs",), 0xFFFFFFFF),
                                            dir_ids.get(root + ("romfs",), 0xFFFFFFFF),
-                                           version, kind, flags, 0, 0, 0, 0))
+                                           version, kind, flags, 0, 0, at, size))
         identity.extend(struct.pack("<QIB", 0, version, kind))
-    file_names = {parts: name(parts) for parts in files}
-    pool_offset = 48 + len(package_records) + len(dir_records) + 80 * len(files) + len(slots)
-    toc_size = pool_offset + len(pool)
-    blobs_at = (128 + toc_size + 15) & ~15
+    blobs_at = (128 + toc_size + len(meta) + 15) & ~15
     blobs = bytearray()
     dedup = {}
     for parts, payload in files.items():
@@ -83,7 +95,7 @@ def package_archive(packages):
     uuid = hashlib.sha256(identity).digest()[:16]
     header = struct.pack("<4sHHQQ32sQQII16s32x", b"NUP\x01", 128, 1, 128, len(toc), hashlib.sha256(toc).digest(),
                          blobs_at, blobs_at + len(blobs), len(packages), 0, uuid)
-    return bytearray(header + toc + bytes(blobs_at - 128 - len(toc)) + blobs)
+    return bytearray(header + toc + bytes(meta) + bytes(blobs_at - 128 - len(toc) - len(meta)) + blobs)
 
 
 class NupTest(unittest.TestCase):
@@ -111,6 +123,12 @@ class NupTest(unittest.TestCase):
         total = sum(map(len, files.values()))
         self.assertEqual(progress[0], (0, total))
         self.assertEqual(progress[-1], (total, total))
+
+    def test_extracts_when_meta_block_sits_between_toc_and_blob(self):
+        meta = struct.pack("<HHI", 4, 0, 5) + b"1.0.0"
+        self.extract(package_archive([(0, self.files, {})], metadata={0: meta}))
+        self.assertEqual((self.output / "exefs/main").read_bytes(), b"program")
+        self.assertEqual((self.output / "romfs/hello.txt").read_bytes(), b"hello")
 
     def test_rejects_bad_toc_payload_and_truncation(self):
         for where, message in ((129, "table of contents"), (-1, "SHA-256")):
