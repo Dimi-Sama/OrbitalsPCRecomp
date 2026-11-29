@@ -3,6 +3,13 @@
 #define SWR_AUDIO_H
 #include "rt.h"
 #define SWR_AUDIO_FRAMES 240
+/* Switch 2 sysmix mode 2 asks for a data event once this many frames can be written. */
+static inline int swr_audio_smx_data_event(u32 mode,u32 frames,u32 r,u32 w,u32 cap){
+  if(!cap || r>=cap || w>=cap) return 0;
+  if(mode!=2 || !frames) return 1;
+  u32 filled=w>=r? w-r : w+cap-r;
+  return frames<=cap-1-filled;
+}
 extern int g_opt_audio_slowdown;
 void swr_audio_init(void);
 int swr_audio_volume(void);
