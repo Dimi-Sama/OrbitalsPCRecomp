@@ -2,10 +2,13 @@
 
 The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
-## v0.1.6.1 (unreleased)
+## v0.1.7 (unreleased)
 
-[Draft release notes](docs/RELEASE_NOTES_v0.1.6.1.md) · [Validation and settings compatibility](docs/VALIDATION_v0.1.6.1.md)
+First community test build is `v0.1.7-preview.1`.
 
+[Draft release notes](docs/RELEASE_NOTES_v0.1.7.md) · [Validation and settings compatibility](docs/VALIDATION_v0.1.7.md)
+
+- AMD proprietary Windows drivers with at least 6 GiB of device-local memory retain Vulkan command pool memory at reset. Explicit A/B overrides are available in Liftoff. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/37).
 - Fixed the installation folder picker. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/25).
 - Liftoff previews a NUP's game, publisher, packages and display versions, and explains when the base game is required. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/26).
 - Liftoff accepts NUP package metadata stored between the table of contents and the file data. Thanks to [mario841859784](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/30).

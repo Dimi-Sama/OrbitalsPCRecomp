@@ -1,4 +1,4 @@
-# Liftoff v0.1.6.1 release candidate
+# Liftoff v0.1.7-preview.1
 
 ## Installer and archive support
 
@@ -15,6 +15,10 @@
 - Live 3D scale works with the base game and game update 1.0.5 and is reapplied when the game replaces its viewport setting. TV aspect ratio, graphics presets, upscale and pacing choices apply on the next launch.
 - An opt-in Vulkan capture records why draws were skipped and marks whether indirect arguments came from the GPU. This helps investigate the invisible tether.
 - Audio output attempts to reopen the default device if the backend stops consuming samples or rejects a write. Logs include device format, queue depth and underruns. The reported Bluetooth, cinematic timing and gameplay echo problems remain open.
+
+## Command pool memory on AMD Windows
+
+The preview keeps Vulkan command pool memory at reset on AMD's proprietary Windows driver when the largest device-local heap is at least 6 GiB. Other drivers release that memory by default. Set `NXRT_VK_CB_RELEASE=0` to keep it or `NXRT_VK_CB_RELEASE=1` to release it for an A/B comparison. [PR #37](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/37)
 
 ## Updating an existing installation
 

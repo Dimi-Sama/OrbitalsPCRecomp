@@ -1,4 +1,4 @@
-# Gameplay checklist for v0.1.6.1
+# Gameplay checklist for v0.1.7-preview.1
 
 Use a test profile with copies of saves. Keep the existing installation and shader cache.
 For a runtime-only comparison, start Liftoff with `--runtime-override` pointing to the

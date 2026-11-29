@@ -97,6 +97,7 @@ class OutdatedGameTest(unittest.TestCase):
     def test_release_read_from_the_executable(self):
         self.assertEqual(core.game_release(self.game("0.1.0 b8755a8c1234")), "0.1.0")
         self.assertEqual(core.game_release(self.game("0.1.6.1 b8755a8c1234")), "0.1.6.1")
+        self.assertEqual(core.game_release(self.game("0.1.7-preview.1 b8755a8c1234")), "0.1.7-preview.1")
         self.assertIsNone(core.game_release(self.game(None)))
 
     def test_older_release_is_outdated(self):
@@ -105,6 +106,8 @@ class OutdatedGameTest(unittest.TestCase):
         self.assertIsNone(core.outdated_release(self.game("0.1.5 6986926f8308"), current="0.1.5"))
         self.assertEqual(core.outdated_release(self.game("0.1.6 6986926f8308"), current="0.1.6.1"), "0.1.6")
         self.assertIsNone(core.outdated_release(self.game("0.1.6.1 6986926f8308"), current="0.1.6.1"))
+        self.assertEqual(core.outdated_release(self.game("0.1.6 6986926f8308"), current="0.1.7-preview.1"), "0.1.6")
+        self.assertEqual(core.outdated_release(self.game("0.1.7-preview.1 6986926f8308"), current="0.1.7"), "0.1.7-preview.1")
         self.assertIsNone(core.outdated_release(self.game("dev unknown"), current="0.1.5"))
         self.assertEqual(core.outdated_release(self.game(None), current="0.1.5"), core.UNSTAMPED)   # v0.1.0 and older: no release string
 

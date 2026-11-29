@@ -1,6 +1,6 @@
-# v0.1.6.1 validation and settings compatibility
+# v0.1.7 validation and settings compatibility
 
-The integration starts at GitHub `dev` commit `8cc1c08`, which retains four original PR merges and five original contributor commits. The local release branch is `dev/v0.1.6.1`. The preserved candidate is `review/v0.1.6.1-59d1749`. Use the [gameplay checklist](GAMEPLAY_VALIDATION_v0.1.6.1.md) to record results on the updated candidate. The GitHub integration run passed Ruff and the four Windows and Ubuntu Python jobs. [Launcher checks](https://github.com/Dimi-Sama/OrbitalsPCRecomp/actions/runs/46182550069)
+The integration starts at GitHub `dev` commit `8cc1c08`, which retains four original PR merges and five original contributor commits. The local release branch is `dev/v0.1.7`. The rollout starts with `v0.1.7-preview.1`. Historical candidate refs retain their original names. The table below records findings from the earlier integration. See the community test guide for current test scope. Use the [gameplay checklist](GAMEPLAY_VALIDATION_v0.1.7.md) to record results on the updated candidate. The GitHub integration run passed Ruff and the four Windows and Ubuntu Python jobs. [Launcher checks](https://github.com/Dimi-Sama/OrbitalsPCRecomp/actions/runs/46182550069)
 
 ## Issue status
 
