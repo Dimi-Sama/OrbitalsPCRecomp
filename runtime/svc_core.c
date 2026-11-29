@@ -491,10 +491,12 @@ static void time_shm_update(void){
     for(int k=0;k<2;k++){ u8* e=q+8+k*0x20; i64 tp=0; memcpy(e,&off,8); memcpy(e+8,&tp,8); memcpy(e+16,g_clock_id,16); } }
   /* auto correction {u32 counter; bool[2]} at 0xC8 */
   memcpy(p+0xC8,&cnt,4); p[0xCC]=1; p[0xCD]=1;
-  /* ContinuousAdjustmentTimePoint (17.0+) {u32 counter; pad; 2 x {rtc_offset, diff_scale, shift+pad, lower{t,id},
-     upper{t,id}}} at 0xD0 */
+  /* ContinuousAdjustmentTimePoint (17.0+) {u32 counter; pad; 2 x {i64 rtc_offset, diff_scale, shift_amount, lower, upper;
+     u8 clock_source_id[16]}} (0x38 each) at 0xD0. The game reads the steady clock as tick ns + lower (+ the scaled drift,
+     none here) and checks clock_source_id against the system clock contexts: with the id elsewhere, the user clock failed
+     and saves were stamped with posix time 0 (01/01/1970). The guest tick starts at 0 with g_t0, so the boot time is 0 */
   memcpy(p+0xD0,&cnt,4);
-  for(int k=0;k<2;k++){ u8* e=p+0xD8+k*0x48; memset(e,0,0x48); memcpy(e+0x18+8,g_clock_id,16); memcpy(e+0x30+8,g_clock_id,16); }
+  for(int k=0;k<2;k++){ u8* e=p+0xD8+k*0x38; memset(e,0,0x38); memcpy(e+0x28,g_clock_id,16); }
 }
 
 static int time_disp(SvcObj* o, IpcCtx* c){
