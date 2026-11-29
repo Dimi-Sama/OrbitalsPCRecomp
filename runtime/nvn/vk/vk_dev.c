@@ -382,9 +382,13 @@ int vk_dev_open(const vk_dev_opts *o, const char *const *inst_exts, uint32_t n_i
       // map and lock them again (D3DKMT CreateAllocation / Lock2 / Unlock2 / MapGpuVirtualAddress), 12 times a frame in co-op. On an RX 9060 XT that was
       // 23 % of the translation thread's samples and 40 % of a core in the System process; kept, a 4,370-draw scene went from 24.6 to 29.6 FPS with the
       // same device memory in use (1.9 GB). Kept by default there when the card has 6 GB or more; NXRT_VK_CB_RELEASE=0 / 1 decides elsewhere
-      { const char *cr = getenv("NXRT_VK_CB_RELEASE"); int cr_set = cr && (!strcmp(cr, "0") || !strcmp(cr, "1")); VkDeviceSize local = 0;
+      { const char *cr = getenv("NXRT_VK_CB_RELEASE"); int cr_set = cr && (!strcmp(cr, "0") || !strcmp(cr, "1"));
+        g_vk.cb_keep = cr_set && *cr == '0';
+#ifdef _WIN32
+        VkDeviceSize local = 0;
         for (uint32_t i = 0; i < g_vk.memp.memoryHeapCount; i++) if ((g_vk.memp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && g_vk.memp.memoryHeaps[i].size > local) local = g_vk.memp.memoryHeaps[i].size;
-        g_vk.cb_keep = cr_set ? *cr == '0' : dp.driverID == VK_DRIVER_ID_AMD_PROPRIETARY && local >= (6ull << 30);
+        if (!cr_set) g_vk.cb_keep = dp.driverID == VK_DRIVER_ID_AMD_PROPRIETARY && local >= (6ull << 30);
+#endif
         VKLOG("command pools: memory %s at reset%s", g_vk.cb_keep ? "kept" : "released", cr_set ? " (NXRT_VK_CB_RELEASE)" : ""); }
       const char *warp = getenv("NXRT_VK_WARP_SYNC"), *contract = getenv("NXRT_VK_NO_CONTRACT");
       int warp_override = warp && (!strcmp(warp, "0") || !strcmp(warp, "1"));
