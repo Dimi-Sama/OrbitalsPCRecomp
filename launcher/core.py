@@ -1229,7 +1229,16 @@ def install_fraction(step, total, text):
 
 
 def install_jobs():
-    """Compiler jobs for the game's recompilation: ~0.5 GB of RAM each, half the logical CPUs, at most 6."""
+    """Compiler jobs for the game's recompilation: ~0.5 GB of RAM each, half the logical CPUs, at most 6.
+
+    ORBITALS_JOBS overrides the automatic choice (1-64) when the player wants more parallelism than
+    the free-memory estimate allows."""
+    try:
+        override = int(os.environ.get("ORBITALS_JOBS", ""))
+    except ValueError:
+        override = 0
+    if override > 0:
+        return max(1, min(64, override))
     cpu_count = getattr(os, "process_cpu_count", os.cpu_count)
     jobs = max(1, min(6, (cpu_count() or 4) // 2))
     if WINDOWS:
