@@ -177,7 +177,7 @@ def translate(pair_dirs, cache, work, chain, workers, xlate, dotnet):
     for t in threads: t.join()
     if errors: raise RuntimeError('; '.join(errors)[:600])
     counts['translated'] = sum(v[0] for v in done.values()); counts['failed'] = sum(v[1] for v in done.values())
-    return counts, [sc for _, _, sc, _ in shards]
+    return counts, [sc for _, _, sc, _ in shards], pairs.keys()
 
 
 def publish(cache, chain, shard_caches):
@@ -210,15 +210,22 @@ def publish(cache, chain, shard_caches):
     shutil.rmtree(os.path.join(cache, 'final'), ignore_errors=True)
 
 
-def summary(cache, chain):
+def summary(cache, chain, game_keys):
     ok = bad = 0; vk = os.path.join(cache, 'vk')
-    for f in os.listdir(vk):
-        if f.endswith('.json') and len(f) == 21:
-            try: meta = json.load(open(os.path.join(vk, f), encoding='utf-8'))
-            except (OSError, ValueError): continue
-            if (meta.get('cache') or {}).get('chain') != chain: continue
-            if meta.get('spirv_val') == 'ok': ok += 1
-            else: bad += 1
+    for key in game_keys:
+        if not os.path.isfile(os.path.join(vk, key + '.spv')):
+            continue
+        try:
+            with open(os.path.join(vk, key + '.json'), encoding='utf-8') as stream:
+                meta = json.load(stream)
+        except (OSError, ValueError):
+            continue
+        if (meta.get('cache') or {}).get('chain') != chain:
+            continue
+        if meta.get('spirv_val') == 'ok':
+            ok += 1
+        else:
+            bad += 1
     return ok, bad
 
 
@@ -238,7 +245,7 @@ def main(argv=None):
         os.makedirs(a.work, exist_ok=True)
         pair_dirs = extract_and_decode(a.romfs, a.work, a.decoder)
         if not pair_dirs: raise RuntimeError('no Unreal IoStore container with shader code under ' + a.romfs)
-        counts, shard_caches = translate(pair_dirs, a.cache, a.work, chain, a.workers, a.xlate, a.dotnet)
+        counts, shard_caches, game_keys = translate(pair_dirs, a.cache, a.work, chain, a.workers, a.xlate, a.dotnet)
         gate = os.environ.get('NXSHADER_PREP_PUBLISH_GATE')
         if gate:
             emit('publish_wait')
@@ -251,7 +258,7 @@ def main(argv=None):
         shutil.rmtree(os.path.join(a.work, chain), ignore_errors=True)
         for other in os.listdir(a.work):   # shards of an older chain: nothing will finish them
             if len(other) == 16 and other != chain: shutil.rmtree(os.path.join(a.work, other), ignore_errors=True)
-        ok, bad = summary(a.cache, chain)
+        ok, bad = summary(a.cache, chain, game_keys)
         C.atomic_write(os.path.join(a.cache, 'PREPARED'), json.dumps({'chain': chain, 'translator': xl.id, **counts, 'validated': ok,
                                                                       'invalid': bad, 'seconds': round(time.monotonic() - t0, 1), 'at': time.strftime('%Y-%m-%dT%H:%M:%S')}) + '\n')
         emit('done', **counts, validated=ok, invalid=bad, seconds=round(time.monotonic() - t0, 1))
