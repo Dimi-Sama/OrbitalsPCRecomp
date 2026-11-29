@@ -10,7 +10,7 @@ import webbrowser
 from pathlib import Path
 from tkinter import filedialog, ttk
 
-from . import VERSION, code_update, desktop, dialogs
+from . import VERSION, code_update, desktop, dialogs, language
 from .core import (DEFAULT_SETTINGS, LOG, REPO, WINDOWS, InstallationLinksMissing, LauncherError, NupProgress,
                    Profiles, check_update, detect_installation, download_update, finish_session, game_source,
                    inspect_install_destination, install_fraction, installation, json_bytes, latest_run, launch,
@@ -489,6 +489,7 @@ class Launcher:
 
     def show(self, name):
         self.build(name)
+        language.sweep(self.root)   # a page built now: its plain buttons did not exist at the last sweep
         self.keep_dialog()
 
     @staticmethod
