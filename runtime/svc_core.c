@@ -836,8 +836,10 @@ static void smx_tick(void){
     for(SmxStream* s=g_smx;s;s=s->next){
       if(!s->opened) continue;
       smx_pull(s,mix,SWR_AUDIO_FRAMES);
-      /* the SDK writes when its data event says there is room */
-      if(s->data_ev) kevent_signal(s->data_ev);
+      /* Mode 2 requests one wake-up after enough room has accumulated. Waking the SDK for every 240-frame
+         quantum makes it run its full mixer in small, expensive batches and eventually starve this ring. */
+      if(s->data_ev && swr_audio_smx_data_event(s->notify_mode,s->notify_frames,
+             gr32(s->buf+64+4),gr32(s->buf+4096+4),s->cap)) kevent_signal(s->data_ev);
       if(!s->stat_time || now-s->stat_time>=5000000000ull){
         u32 r=gr32(s->buf+64+4), w=gr32(s->buf+4096+4);
         LOG("ns2 audio: stream %u fmt=%u ch=%u rate=%u r=%u w=%u cap=%u consumed=%llu underruns=%llu dropped=%u peak=%.5f gain=%.3f\n",
