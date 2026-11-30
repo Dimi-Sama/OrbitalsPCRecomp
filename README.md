@@ -29,8 +29,8 @@ Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
   [Updating an installation](launcher/README.md#updating-an-installation)
 - **Liftoff launcher.** Navigate with a controller, change settings that save automatically, stop supported background tasks, and
   add Liftoff to Steam. The refreshed interface scales on high-DPI displays.
-- **Install from your `.nup`.** Liftoff and RecompLauncher Easy Setup accept NUP v1 archives that contain the base game, including
-  archives with a bundled update or DLC. Setup extracts the base game's ExeFS and RomFS. You can also install from an extracted folder.
+- **Install from your `.nup`.** Liftoff and RecompLauncher Easy Setup accept NUP v1 archives that contain the base game with the 1.0.5
+  update (from v0.1.7 the only supported version), including archives with DLC. Setup extracts the base game's ExeFS and RomFS. You can also install from an extracted folder.
   [External launcher setup](#recomplauncher-and-quiver)
 - **Portable and moved installations.** Create `portable.txt` next to Liftoff or its AppImage to store profiles, saves and the shader
   cache in `portable-data/`. When a move breaks the links to your extracted game, Liftoff can reconnect the original files and keep a
@@ -148,7 +148,9 @@ The demos are drawn by the launcher itself, in the spirit of the 90s demoscene â
 
 ## Getting started
 
-You need your own copy as a NUP v1 archive containing the base game or a folder with `exefs/` and `romfs/`, 16 GB of RAM, a Vulkan 1.3 GPU,
+From v0.1.7 the supported game version is **update 1.0.5**: a NUP v1 archive with the base game and the 1.0.5 update, or a folder with
+`exefs/` and `romfs/` with the update applied. The base game 1.0.0 alone is refused at setup; to keep playing 1.0.0, stay on v0.1.6. Saves
+belong to the Liftoff profile, so installing 1.0.5 keeps them. You also need 16 GB of RAM, a Vulkan 1.3 GPU,
 and an internet connection for the initial tool downloads. Allow about 5 GB for the build, plus room for the extracted game when
 installing from a `.nup`. Liftoff lets you choose the installation folder. [Launcher guide](launcher/README.md#install-and-play)
 

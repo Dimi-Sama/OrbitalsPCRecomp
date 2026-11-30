@@ -21,8 +21,9 @@ def build_fixture(path, build_byte=b"n"):
     paks = data / "romfs" / core.PAK_DIR
     exefs.mkdir(parents=True)
     paks.mkdir(parents=True)
-    for name in ("main", "rtld", "sdk"):
-        (exefs / name).write_bytes(b"NSO0" + bytes(60) + build_byte * 32)
+    for name in ("main", "rtld", "sdk"):   # main: game update 1.0.5's build (the only one v0.1.7 installs), then the fixture's bytes
+        ident = bytes.fromhex(core.SUPPORTED_MAIN_BUILD) + build_byte * 16 if name == "main" else build_byte * 32
+        (exefs / name).write_bytes(b"NSO0" + bytes(60) + ident)
     (exefs / "main.npdm").write_bytes(b"META")
     for pak in core.PAKS:
         (paks / pak).write_bytes(b"Empty test container")
@@ -30,6 +31,24 @@ def build_fixture(path, build_byte=b"n"):
     (path / core.EXE).chmod(0o755)
     (path / core.MODULE).write_bytes(b"Fixture, no game code")
     return data
+
+
+class SupportedGameTest(unittest.TestCase):
+    def test_only_game_update_1_0_5_is_installed(self):
+        core.require_supported_game({"main": core.SUPPORTED_MAIN_BUILD + "0" * 32})
+        with self.assertRaisesRegex(core.LauncherError, "version 1.0.0.*1.0.5.*saves.*v0.1.6"):
+            core.require_supported_game({"main": core.BASE_GAME_MAIN_BUILD + "0" * 32})
+        with self.assertRaisesRegex(core.LauncherError, "not supported"):
+            core.require_supported_game({"main": "ab" * 32})
+        self.assertFalse(core.game_supported({"main": core.BASE_GAME_MAIN_BUILD + "0" * 32}))
+
+    def test_a_1_0_0_folder_is_refused_before_setup_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = build_fixture(Path(tmp) / "dump")
+            main = data / "exefs" / "main"
+            main.write_bytes(b"NSO0" + bytes(60) + bytes.fromhex(core.BASE_GAME_MAIN_BUILD) + bytes(16))
+            with self.assertRaisesRegex(core.LauncherError, "1.0.5"):
+                core.install_from_files(data, Path(tmp) / "games", command=["unused"])
 
 
 class LocalStateTest(unittest.TestCase):
@@ -51,7 +70,7 @@ class LocalStateTest(unittest.TestCase):
         moved = self.native.with_name("moved installation")
         self.native.rename(moved)
         module = moved / core.MODULE
-        native_code = b"compiled metadata" + b"n" * 32
+        native_code = b"compiled metadata" + bytes.fromhex(core.SUPPORTED_MAIN_BUILD) + b"n" * 16 + b"n" * 32
         module.write_bytes(native_code)
         with self.assertRaisesRegex(core.LauncherError, "folder could not be found"):
             core.installation(self.native)

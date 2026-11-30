@@ -58,7 +58,8 @@ class RecompLauncherTest(unittest.TestCase):
         title = core.nup.ORBITALS_TITLE_IDS[0]
 
         def pack_update(payload):
-            updated_main = base["exefs", "main"][:0x40] + payload.ljust(32, b"\x00")
+            # game update 1.0.5's build (the only one v0.1.7 installs), then the payload as the fixture's own bytes
+            updated_main = base["exefs", "main"][:0x40] + bytes.fromhex(core.SUPPORTED_MAIN_BUILD) + payload.ljust(16, b"\x00")[:16]
             patch_files = {("exefs", "main"): updated_main, ("romfs", "update.txt"): payload}
             archive.write_bytes(package_archive([(1, patch_files, {}), (0, base, {})],
                                                 title_ids=(title + 0x800, title)))

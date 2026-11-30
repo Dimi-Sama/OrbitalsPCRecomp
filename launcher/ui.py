@@ -12,7 +12,7 @@ from tkinter import filedialog, ttk
 
 from . import VERSION, code_update, desktop, dialogs
 from .core import (DEFAULT_SETTINGS, LOG, REPO, WINDOWS, InstallationLinksMissing, LauncherError, NupProgress,
-                   Profiles, check_update, detect_installation, download_update, finish_session, game_source,
+                   Profiles, check_update, detect_installation, download_update, finish_session, game_source, game_supported, UNSUPPORTED_GAME_TEXT,
                    inspect_install_destination, install_fraction, installation, json_bytes, latest_run, launch,
                    outdated_release, prepare_shaders, repair_installation, runtime_info, setup_log,
                    shader_preparation, shader_stop_available, source_lacks, stage_install, stored_path, validate_settings)
@@ -582,9 +582,10 @@ class Launcher:
             menu = [("SET UP ORBITALS", "From your own copy: about 20 to 60 minutes, once", files, True), settings, tools]
         menu.append(("QUIT", "", self.close, True))
         outdated = bool(self.game and outdated_release(self.game))
+        unsupported = bool(self.game and not game_supported(self.game.ids))
         if self.game:
-            game_tag = ("GAME", "RUNNING" if self.process else ("OUTDATED" if outdated else "READY"),
-                        PEACH if outdated and not self.process else CYAN, files)
+            game_tag = ("GAME", "RUNNING" if self.process else ("1.0.0: INSTALL 1.0.5" if unsupported else "OUTDATED" if outdated else "READY"),
+                        PEACH if (outdated or unsupported) and not self.process else CYAN, files)
         else:
             game_tag = ("GAME", "PROBLEM" if self.notice else "NOT INSTALLED", PEACH, files)
         shader_tag = ("SHADERS", f"{shaders.get('validated', 0):,} READY".replace(",", " ") if shaders else "NOT PREPARED",
@@ -824,6 +825,11 @@ class Launcher:
         if self.old_game():
             self.recompile_game(then=self.play)
             return
+        if not game_supported(self.game.ids):
+            answer = dialogs.choose(self.root, "Game 1.0.0 is no longer supported", UNSUPPORTED_GAME_TEXT +
+                                    " It can still start, but this version is not tested any more.", ("Play anyway", "Cancel"))
+            if answer != 0:
+                return
         if (not shader_preparation(self.game, self.profiles) and not self.profiles.data.get("shader_prep_declined")):
             answer = dialogs.choose(self.root, "Prepare the shaders first?", SHADER_PREP_TEXT, ("Prepare, then play", "Play now", "Cancel"))
             if answer in (None, 2):

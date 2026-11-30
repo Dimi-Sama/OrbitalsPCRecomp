@@ -262,6 +262,39 @@ def build_ids(exefs):
     return ids
 
 
+# From v0.1.7 Liftoff supports game update 1.0.5 only (one executable build: its hooks, tests and shader caches). The base game
+# 1.0.0 keeps working with OrbitalsPCRecomp v0.1.6; its support stays in the Git history.
+SUPPORTED_MAIN_BUILD = "d6efcc0a51c1c792e1a83d986077ce97"
+BASE_GAME_MAIN_BUILD = "0f8ef52cf4eee37628f366a539d5d6ad"
+UNSUPPORTED_GAME_TEXT = ("This is version 1.0.0 of the game. From v0.1.7 Orbitals PC Recomp supports game update 1.0.5 only. Install it "
+                         "from your own copy: a NUP with the base game and the 1.0.5 update, or the folder with both applied. Your saves "
+                         "are kept: they belong to the profile. To keep playing 1.0.0, stay on Orbitals PC Recomp v0.1.6.")
+
+
+def game_supported(ids):
+    return ids.get("main", "")[:32] == SUPPORTED_MAIN_BUILD
+
+
+def check_game_version(exefs):
+    """Before setup: refuse a game build v0.1.7 does not support. An ExeFS whose main is not a readable NSO is left to setup's own checks."""
+    try:
+        with (Path(exefs) / "main").open("rb") as file:
+            header = file.read(0x60)
+    except OSError:
+        return
+    if len(header) == 0x60 and header[:4] == b"NSO0" and any(header[0x40:0x60]):
+        require_supported_game({"main": header[0x40:0x60].hex()})
+
+
+def require_supported_game(ids):
+    if game_supported(ids):
+        return
+    if ids.get("main", "")[:32] == BASE_GAME_MAIN_BUILD:
+        raise LauncherError(UNSUPPORTED_GAME_TEXT)
+    raise LauncherError("This game build is not supported. Orbitals PC Recomp v0.1.7 needs game update 1.0.5 "
+                        f"(main build {SUPPORTED_MAIN_BUILD.upper()}).")
+
+
 def validate_romfs(romfs):
     paks = romfs / PAK_DIR
     if not all((paks / name).is_file() and (paks / name).stat().st_size for name in PAKS):
@@ -1333,6 +1366,7 @@ def install_from_files(game_data, install_dir=None, on_progress=lambda step, tot
     game_data = Path(game_data).resolve()
     for need in source_lacks(game_data):
         raise LauncherError(f"{need} is missing in {game_data.name}: choose the folder extracted from your copy, with exefs and romfs.")
+    check_game_version(game_data / "exefs")
     install_dir = Path(install_dir or REPO / "games").resolve()
     game_dir = Path(game_dir).resolve() if game_dir is not None else install_dir / "Orbitals"
     if command is None:
@@ -1450,6 +1484,7 @@ def extract_install_data(archive, game_data, local, notify, task=None):
     notify(NupProgress("Checking the NUP archive"))
     version = nup.extract_game(archive, game_data, get_zstd, extraction_progress)
     ids = build_ids(game_data / "exefs")
+    require_supported_game(ids)
     validate_romfs(game_data / "romfs")
     if version:
         write_text(game_data / ".orbitals-nup.json", json.dumps({"version": version, "main_build_id": ids["main"]}) + "\n")

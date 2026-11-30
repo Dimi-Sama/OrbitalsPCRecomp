@@ -462,7 +462,7 @@ class StagedInstallTest(unittest.TestCase):
     def test_nup_custom_folder_is_published_without_data_links_and_remembered(self):
         self.destination.mkdir()
         title = nup.ORBITALS_TITLE_IDS[0]
-        main = self.files["exefs", "main"][:0x40] + bytes(range(32))
+        main = self.files["exefs", "main"][:0x40] + bytes.fromhex(core.SUPPORTED_MAIN_BUILD) + bytes(range(16))
         update = {("exefs", "main"): main, ("romfs", "patch.txt"): b"patched data"}
         package = package_archive([(0, self.files, {}), (1, update, {})], title_ids=(title, title + 0x800))
         self.archive.write_bytes(with_metadata(package, 1, [(4, b"1.0.5")]))

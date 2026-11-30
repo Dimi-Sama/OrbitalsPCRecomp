@@ -1,5 +1,12 @@
 # Liftoff v0.1.7-preview.1
 
+## Game version: 1.0.5 only
+
+v0.1.7 supports game update 1.0.5 only (one executable build to test, hook and cache). Setup refuses the base game 1.0.0 with an
+explanation; an existing 1.0.0 installation shows "1.0.0: INSTALL 1.0.5" and asks before it starts. Install the 1.0.5 update from your
+own copy (a NUP with the base game and the update, or a folder with the update applied), or stay on v0.1.6 to keep playing 1.0.0.
+Saves belong to the Liftoff profile and are kept: the same save loads on 1.0.0 and 1.0.5. The 1.0.0 code paths stay in the Git history.
+
 ## Installer and archive support
 
 - Choosing a custom installation folder works on Windows and Linux. Liftoff previews NUP game, publisher and package information and explains when a base game is required.
@@ -13,7 +20,7 @@
 - The FPS counter is off by default. Enable it in Liftoff or F10 and choose one of four corners. It counts successful Vulkan presents and works through the shared Windows and X11 present path.
 - F10 opens PC Settings on Windows and X11. On a controller, press L + R + Plus. Window mode and size changes revert after 15 seconds unless kept. VSync changes recreate the presentation swapchain.
 - The renderer retains occlusion query results when one Vulkan query pool fills. The Deep Matter Caves progression blocker remains open until a checkpoint run opens the door and advances the objective.
-- Live 3D scale works with the base game and game update 1.0.5 and is reapplied when the game replaces its viewport setting. Graphics presets, upscale and pacing choices apply on the next launch.
+- Live 3D scale works with game update 1.0.5 and is reapplied when the game replaces its viewport setting. Graphics presets, upscale and pacing choices apply on the next launch.
 - An opt-in Vulkan capture records why draws were skipped and marks whether indirect arguments came from the GPU. This helps investigate the invisible tether.
 - Saves are stamped with the real date and time. The continue screen showed 01/01/1970 before. [PR #46](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/46)
 - Settings > General > Diagnostics adds two opt-in tests for slow GPU synchronization: "Wait on the GPU target fence" (60 FPS experimental) and "Wake the completion thread". Both are off by default and recorded in diagnostic reports. [Issue #11](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11)

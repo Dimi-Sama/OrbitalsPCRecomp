@@ -47,8 +47,9 @@ their own data folders.
 
 ## Install and play
 
-1. **GAME FILES** (Windows and Linux x86-64). Choose a `.nup` v1 archive containing the base game, or choose the folder extracted
-   from your copy with `exefs/` and `romfs/`. Use `games/Orbitals` or choose an empty or new installation folder. An existing complete
+1. **GAME FILES** (Windows and Linux x86-64). Choose a `.nup` v1 archive containing the base game with the 1.0.5 update, or choose the
+   folder extracted from your copy with `exefs/` and `romfs/` with 1.0.5 applied. From v0.1.7 only game update 1.0.5 is supported; the base
+   game 1.0.0 is refused (stay on v0.1.6 for it), and saves are kept because they belong to the profile. Use `games/Orbitals` or choose an empty or new installation folder. An existing complete
    installation can be selected in place. Keep the ExeFS/RomFS source folder if you use the folder method. From a NUP with bundled
    updates or DLC, Liftoff verifies the base package and extracts its ExeFS and RomFS. Setup leaves the bundled updates and DLC out.
    To compare this with a folder install, use the base package's ExeFS and RomFS without applying an update.
