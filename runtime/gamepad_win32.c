@@ -46,9 +46,13 @@ static struct { u32 id; SDL_Gamepad* handle; } sdl_slots[WIN_GAMEPAD_SLOTS];
 enum { SDL_SPARES=8 };
 static struct { u32 id; SDL_Gamepad* handle; } sdl_spare[SDL_SPARES];
 static int slot_used[WIN_GAMEPAD_SLOTS];
-static ULONGLONG slot_since[WIN_GAMEPAD_SLOTS];   /* when the slot got its device: a silent one is passed over after 5 s */
-/* the device in slot j is used and slot i before it holds one that has sent nothing for 5 s: they change places */
-static int slot_silent(int i, ULONGLONG now){ return !slot_used[i] && now-slot_since[i]>=5000; }
+static ULONGLONG slot_since[WIN_GAMEPAD_SLOTS];   /* when the slot got its device */
+/* A device that has sent nothing for 30 s since it got its slot gives the slot to a controller that is used, once a session.
+   A receiver's empty interface never sends anything; two real players have both pressed something by then, so a second
+   player who presses first does not take player 1 (5 s did). An empty slot is still taken at once */
+enum { SLOT_SILENT_MS=30000 };
+static int slot_taken_over;
+static int slot_silent(int i, ULONGLONG now){ return !slot_used[i] && !slot_taken_over && now-slot_since[i]>=SLOT_SILENT_MS; }
 static ULONGLONG next_scan;
 static DWORD (WINAPI *xinput_get)(DWORD, XINPUT_STATE*);
 static DWORD (WINAPI *xinput_set)(DWORD, XINPUT_VIBRATION*);
@@ -182,7 +186,7 @@ static void sdl_promote(void){
         memset(&motion[r],0,sizeof motion[r]); }
       u32 id=sdl_slots[i].id; SDL_Gamepad* h=sdl_slots[i].handle;
       sdl_slots[i]=sdl_slots[j]; sdl_slots[j].id=id; sdl_slots[j].handle=h;
-      slot_used[i]=1; slot_used[j]=0; slot_since[j]=now;
+      slot_used[i]=1; slot_used[j]=0; slot_since[j]=now; slot_taken_over=1;
     }
   for(int k=0;k<SDL_SPARES;k++){
     if(!sdl_spare[k].handle || !sdl_in_use(sdl_spare[k].handle)) continue;
@@ -197,6 +201,7 @@ static void sdl_promote(void){
     u32 id=sdl_slots[i].id; SDL_Gamepad* h=sdl_slots[i].handle;
     sdl_slots[i].id=sdl_spare[k].id; sdl_slots[i].handle=sdl_spare[k].handle;
     sdl_spare[k].id=id; sdl_spare[k].handle=h;
+    if(id) slot_taken_over=1;
     slot_used[i]=1; slot_since[i]=now;
     memset(&motion[i],0,sizeof motion[i]);
   }
@@ -247,11 +252,12 @@ static void xinput_poll(WinGamepad pads[WIN_GAMEPAD_SLOTS]){
       slot_used[at]=1;
       for(int i=0;i<at;i++) if(slots[i] && slot_silent(i,now)){
         LOG("gamepad: XInput %u moves from P%d to P%d: the P%d controller has sent no input\n",id-1,at+1,i+1,i+1);
-        slots[at]=slots[i]; slot_used[at]=0; slot_since[at]=now; slots[i]=id; slot_used[i]=1; break; }
+        slots[at]=slots[i]; slot_used[at]=0; slot_since[at]=now; slots[i]=id; slot_used[i]=1; slot_taken_over=1; break; }
       continue;
     }
     for(int i=0;i<WIN_GAMEPAD_SLOTS;i++) if(!slots[i] || slot_silent(i,now)){
       LOG("gamepad: XInput %u is used, it takes P%d%s\n",id-1,i+1,slots[i]? " from a controller that has sent no input" : "");
+      if(slots[i]) slot_taken_over=1;
       slots[i]=id; slot_used[i]=1; slot_since[i]=now; break; }
   }
   for(int i=0;i<WIN_GAMEPAD_SLOTS;i++){
