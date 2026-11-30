@@ -790,7 +790,7 @@ def launch_options(game, run, cache, settings):
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("SWR_", "NXRT_", "SENTRY_"))}
     env.update(SWR_GPU="nvn", NXRT_GFX="vulkan", SWR_WINDOW_SIZE=settings["size"],
-               NXRT_VK_PRESENT="fifo" if settings["vsync"] else "immediate",
+               NXRT_VK_PRESENT="fifo" if settings["vsync"] and not settings["fps_unlocked"] else "immediate",   # the benchmark: no display cap
                NXRT_VK_UPSCALE=settings["upscale"].lower(),
                NXRT_VK_STRETCH_WIDE=str(int(settings["stretch_wide"])),
                SWR_AUDIO_VOLUME=str(settings["volume"]),

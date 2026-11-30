@@ -149,6 +149,14 @@ class GraphicsTest(unittest.TestCase):
         self.assertFalse(engine.is_file() and "t.MaxFPS" in engine.read_text(encoding="utf-8"))
         with self.assertRaises(core.LauncherError):
             core.validate_settings(self.profiles.settings | {"fps_unlocked": "1"})
+        native = self.root / "game"
+        build_fixture(native)
+        game = core.installation(native)
+        session = core.session_directory(game, self.profiles)
+        self.addCleanup(core.prune_run_payload, session)
+        for unlocked, present in ((False, "fifo"), (True, "immediate")):
+            _, env = core.launch_options(game, session, self.root / "cache", self.profiles.settings | {"vsync": True, "fps_unlocked": unlocked})
+            self.assertEqual(env["NXRT_VK_PRESENT"], present)
 
     def test_field_of_view_replaces_the_installation_value(self):
         native = self.root / "game"
