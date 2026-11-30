@@ -109,6 +109,16 @@ static void sdl_scan(void){
   }
   u32* ids=sdl.GetGamepads(NULL);
   if(!ids) return;
+  { /* every gamepad SDL offers, once per change of the list: a 2.4 GHz receiver can add an interface that reports
+       nothing, and the slots take the first ones in this order (#34) */
+    static u32 seen[16]; static int nseen=-1; u32 now[16]; int n=0;
+    for(const u32* id=ids;*id && n<16;id++) now[n++]=*id;
+    if(n!=nseen || memcmp(now,seen,sizeof(u32)*(size_t)n)){
+      nseen=n; memcpy(seen,now,sizeof(u32)*(size_t)n);
+      LOG("gamepads: SDL lists %d\n",n);
+      for(int k=0;k<n;k++){ const char* name=sdl.GetJoystickNameForID(now[k]);
+        LOG("gamepads:   %d. id=%u %s VID:PID=%04x:%04x\n",k+1,now[k],name? name : "(no name)",
+            (unsigned)sdl.GetJoystickVendorForID(now[k]),(unsigned)sdl.GetJoystickProductForID(now[k])); } } }
   for(int i=0;i<WIN_GAMEPAD_SLOTS;i++){
     if(sdl_slots[i].id) continue;
     for(const u32* id=ids;*id;id++){
