@@ -4,7 +4,7 @@
 import re
 
 from . import dialogs, graphics, navigation
-from .core import (BUTTON_LAYOUTS, DEFAULT_SETTINGS, FPS_COUNTER_CORNERS, GYRO_BUTTONS, GYRO_BUTTON_MODES, GYRO_MODES, GYRO_SENSITIVITIES,
+from .core import (BUTTON_LAYOUTS, DEFAULT_SETTINGS, FOV_CHOICES, FPS_COUNTER_CORNERS, GYRO_BUTTONS, GYRO_BUTTON_MODES, GYRO_MODES, GYRO_SENSITIVITIES,
                    LOG, WINDOWS, LauncherError, gamepad_inventory, gpu_writeback_mode, graphics_settings)
 from .look import native_size
 from .neo import motion_allowed
@@ -13,7 +13,7 @@ from .rows import Rows
 PRESET_OF_MODE_LABELS = {"TV": "1920×1080 (TV)", "Portable": "1600×900 (handheld)"}
 REMOVED = object()   # a setting taken out of the profile: its default again
 DISPLAY_KEYS = ("fps", "mode", "display", "size", "upscale", "vsync", "tv_resolution", "stretch_wide", "fps_counter",
-                "fps_counter_corner")
+                "fps_counter_corner", "fov")
 
 
 def mode_label(mode):
@@ -92,6 +92,10 @@ class GraphicsPage(SettingsPage):
                     describe="Resolution of the final picture in TV mode. Ultrawide is experimental. "
                              "Some menus and videos retain their original framing. Internal 3D resolution is set separately.",
                     enabled=tv_enabled, **setting("tv_resolution"))
+        rows.choice("Field of view", FOV_CHOICES, show=lambda n: "100% (game)" if n == 100 else f"{n}%",
+                    describe="Widens or narrows the camera in percent of the game's own. F10 in the game changes it while you play. "
+                             "With an ultrawide TV resolution the sides widen and the top and bottom stay.",
+                    enabled=free, **setting("fov"))
         rows.choice("Display", ("Windowed", "Borderless"), describe="Borderless fills the monitor at the desktop's resolution.",
                     enabled=free, **setting("display"))
         rows.choice("Window size", lambda: graphics.output_sizes(native_size(self.app.root)), describe=self.size_text,

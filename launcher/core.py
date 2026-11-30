@@ -39,11 +39,12 @@ PAK_DIR = Path("Orbitals/Content/Paks")
 SAVE_KINDS = {"user", "system", "device", "bcat", "cache", "temp"}
 SAVE_NAMES = {"AutoSave", "OrbInputUserSettings", "ProfileSave", "SharedGameSettings"}
 ISSUES_URL = "https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues"
+FOV_CHOICES = tuple(range(70, 151, 5))   # camera field of view in percent of the game's own (runtime key fov)
 DEFAULT_SETTINGS = {
     "mode": "Portable", "display": "Windowed", "size": "1280x720",
     "upscale": "Standard", "stretch_wide": False, "vsync": True, "volume": 100, "keyboard": 1, "wb_gpu": None,
     "mouse_camera": None, "mouse_sensitivity": None, "vibration": True, "fps_counter": False, "fps_counter_corner": "Top left",
-    "fps": "30 (reference)", "gfx_preset": "High", "tv_resolution": "1080p (console)",
+    "fps": "30 (reference)", "gfx_preset": "High", "tv_resolution": "1080p (console)", "fov": 100,
     "button_layout": "Nintendo", "gyro": "Off", "gyro_sensitivity_x": 1.5, "gyro_sensitivity_y": 1.5,
     "gyro_button": "Touchpad click", "gyro_button_mode": "Hold to pause", "gyro_calibrate": False,
     "sync_target_fence": False, "completion_wake": False,
@@ -1034,6 +1035,7 @@ def validate_settings(settings):
             or settings["mouse_sensitivity"] is not None and (
                 type(settings["mouse_sensitivity"]) is not int or not 10 <= settings["mouse_sensitivity"] <= 500)
             or settings["tv_resolution"] not in graphics.TV_RESOLUTIONS
+            or type(settings["fov"]) is not int or settings["fov"] not in FOV_CHOICES
             or settings["fps"] not in graphics.FPS_MODES
             or settings["button_layout"] not in BUTTON_LAYOUTS or settings["gyro"] not in GYRO_MODES
             or settings["gyro_button"] not in GYRO_BUTTONS or settings["gyro_button_mode"] not in GYRO_BUTTON_MODES
@@ -1581,10 +1583,10 @@ def launch(game, profiles, *, overrides=None, run=None, runtime_override=None):
         ini = game.root / "Orbitals.ini"
         text = ini.read_text(encoding="utf-8-sig", errors="replace") if ini.is_file() else ""
         fps = graphics.FPS_MODES[settings["fps"]]
-        keys = ("ue_fps", "display_resolution", "button_layout", "button_accept_bottom", "gyro", "gyro_sensitivity_x", "gyro_sensitivity_y", "gyro_button",
+        keys = ("ue_fps", "display_resolution", "fov", "button_layout", "button_accept_bottom", "gyro", "gyro_sensitivity_x", "gyro_sensitivity_y", "gyro_button",
                 "gyro_button_mode", "gyro_calibrate")
         text = re.sub(rf"(?m)^\s*({'|'.join(keys)})\s*=.*$", "", text)
-        text = text.rstrip() + f"\nue_fps={fps}\n"
+        text = text.rstrip() + f"\nue_fps={fps}\nfov={settings['fov']}\n"
         if layout := BUTTON_LAYOUTS[settings["button_layout"]]:
             # Layout selects both glyphs and menu convention. Ignore the retired experimental profile checkbox.
             text += f"button_layout={layout}\nbutton_accept_bottom=1\n"

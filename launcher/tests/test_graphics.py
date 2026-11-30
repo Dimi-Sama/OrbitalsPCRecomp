@@ -132,6 +132,24 @@ class GraphicsTest(unittest.TestCase):
             core.launch(game, self.profiles)
         self.assertIn("\nue_fps=30\n", (run / "Orbitals.ini").read_text(encoding="utf-8"))
 
+    def test_field_of_view_replaces_the_installation_value(self):
+        native = self.root / "game"
+        build_fixture(native)
+        (native / "Orbitals.ini").write_text("fov=90\nlog=1\n", encoding="utf-8")
+        game = core.installation(native)
+        for fov in (100, 125):
+            with self.subTest(fov=fov):
+                self.profiles.update_active(settings={"fov": fov})
+                run = core.session_directory(game, self.profiles)
+                self.addCleanup(core.prune_run_payload, run)
+                with patch.object(core, "session_directory", return_value=run), patch.object(core.subprocess, "Popen"):
+                    core.launch(game, self.profiles)
+                lines = (run / "Orbitals.ini").read_text(encoding="utf-8").splitlines()
+                self.assertEqual([line for line in lines if line.startswith("fov")], [f"fov={fov}"])
+        for bad in (65, 155, 102, 100.0, "100"):
+            with self.subTest(bad=bad), self.assertRaises(core.LauncherError):
+                core.validate_settings(self.profiles.settings | {"fov": bad})
+
     def test_tv_resolution_replaces_the_installation_value_only_in_tv_mode(self):
         native = self.root / "game"
         build_fixture(native)
