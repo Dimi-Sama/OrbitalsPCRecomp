@@ -1273,9 +1273,16 @@ def install_fraction(step, total, text):
 
 
 def install_jobs():
-    """Compiler jobs for the game's recompilation: ~0.5 GB of RAM each, half the logical CPUs, at most 6."""
-    cpu_count = getattr(os, "process_cpu_count", os.cpu_count)
-    jobs = max(1, min(6, (cpu_count() or 4) // 2))
+    """Compiler jobs for the game's recompilation: one per logical processor the process may use, as many as the free RAM holds
+    (about 0.5 GB a job, 3 GB left to the system), at most 16.
+
+    Measured 2026-12-01 on 48 of the 1.0.5 module's files (i7-14650HX held to some of its P-cores by affinity): 4 cores / 4 threads
+    258 s with 2 jobs (the old half-the-threads rule) -> 162 s with 4; 4c/8t 161 -> 107 s; 6c/6t 195 -> 125 s; 6c/12t 125 -> 94 s;
+    all 24 threads 125 s at 6 jobs (the old cap) -> 87 s at 16, 85 s at 22. A job peaked at 0.35-0.4 GB."""
+    cpu_count = getattr(os, "process_cpu_count", None)
+    logical = (cpu_count() if cpu_count else None) or (len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()) or 4
+    jobs = max(1, min(16, logical))
+    available = None
     if WINDOWS:
         try:
             import ctypes
@@ -1285,9 +1292,21 @@ def install_jobs():
                             ("pt", ctypes.c_uint64), ("pa", ctypes.c_uint64), ("vt", ctypes.c_uint64), ("va", ctypes.c_uint64), ("ex", ctypes.c_uint64)]
             m = MemoryStatus(); m.length = ctypes.sizeof(m)
             if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
-                jobs = max(1, min(jobs, int(m.available / 2**30) - 4))   # leave 4 GB for the system
+                available = m.available
         except (OSError, AttributeError):
             pass
+    else:
+        try:
+            with open("/proc/meminfo", encoding="ascii") as meminfo:
+                fields = dict(line.split(":", 1) for line in meminfo if ":" in line)
+            available = int(fields["MemAvailable"].split()[0]) * 1024
+        except (OSError, KeyError, ValueError):
+            pass
+    if available is not None:
+        jobs = max(1, min(jobs, int((available / 2**30 - 3) / 0.5)))
+    override = os.environ.get("ORBITALS_COMPILE_JOBS", "")   # advanced: a fixed job count (1-64) for the recompilation
+    if override.isdigit() and 1 <= int(override) <= 64:
+        jobs = int(override)
     return jobs
 
 

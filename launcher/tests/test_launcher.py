@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -49,6 +50,19 @@ class SupportedGameTest(unittest.TestCase):
             main.write_bytes(b"NSO0" + bytes(60) + bytes.fromhex(core.BASE_GAME_MAIN_BUILD) + bytes(16))
             with self.assertRaisesRegex(core.LauncherError, "1.0.5"):
                 core.install_from_files(data, Path(tmp) / "games", command=["unused"])
+
+
+class InstallJobsTest(unittest.TestCase):
+    def test_jobs_follow_the_usable_processors_and_the_override(self):
+        with patch.dict(os.environ, {"ORBITALS_COMPILE_JOBS": ""}):
+            jobs = core.install_jobs()
+            self.assertTrue(1 <= jobs <= 16)
+            with patch.object(core.os, "process_cpu_count", return_value=4, create=True):
+                self.assertLessEqual(core.install_jobs(), 4)
+        with patch.dict(os.environ, {"ORBITALS_COMPILE_JOBS": "3"}):
+            self.assertEqual(core.install_jobs(), 3)
+        with patch.dict(os.environ, {"ORBITALS_COMPILE_JOBS": "0"}):
+            self.assertTrue(1 <= core.install_jobs() <= 16)
 
 
 class LocalStateTest(unittest.TestCase):
