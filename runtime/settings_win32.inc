@@ -4,7 +4,7 @@
 
 enum { SETTINGS_MESSAGE=WM_APP+9, SETTINGS_MENU=0x1C10, SETTINGS_REVERT_TIMER=0x1C11, SETTINGS_WIDTH=640, SETTINGS_HEIGHT=540,
        SETTINGS_ROWS_Y=150, SETTINGS_ROW_STEP=82, SETTINGS_ROW_HEIGHT=72, SETTINGS_FROM_GAME=0x10000 };
-enum SettingsRow { SET_DISPLAY, SET_SIZE, SET_VSYNC, SET_FPS, SET_SCENE, SET_FPS_COUNTER, SET_FPS_CORNER, SET_VOLUME, SET_KEYBOARD, SET_MOUSE, SET_MOUSE_SENSITIVITY, SET_VIBRATION };
+enum SettingsRow { SET_DISPLAY, SET_SIZE, SET_VSYNC, SET_FPS, SET_SCENE, SET_FOV, SET_FPS_COUNTER, SET_FPS_CORNER, SET_VOLUME, SET_KEYBOARD, SET_MOUSE, SET_MOUSE_SENSITIVITY, SET_VIBRATION };
 
 static HWND settings_window;
 static int settings_tab, settings_row, settings_saved_size, settings_vsync, settings_fps, settings_audio_muted;
@@ -19,9 +19,9 @@ static struct {
 } settings_display;
 static const char* const settings_tabs[]={"Display","Graphics","Audio","Controls"};
 static const int settings_first[]={SET_DISPLAY,SET_SCENE,SET_VOLUME,SET_KEYBOARD,SET_VIBRATION+1};
-static const char* const settings_keys[]={"borderless","window_height","vsync","fps","scene_height","fps_counter","fps_counter_corner","volume","keyboard","mouse","mouse_sensitivity","vibration"};
+static const char* const settings_keys[]={"borderless","window_height","vsync","fps","scene_height","fov","fps_counter","fps_counter_corner","volume","keyboard","mouse","mouse_sensitivity","vibration"};
 static const char* const settings_names[]={
-  "Window mode","Window resolution","VSync","Frame rate","3D resolution","FPS counter","Counter position","Master volume","Keyboard player","Right stick","Mouse sensitivity","Vibration"
+  "Window mode","Window resolution","VSync","Frame rate","3D resolution","Field of view","FPS counter","Counter position","Master volume","Keyboard player","Right stick","Mouse sensitivity","Vibration"
 };
 static const char* const settings_details[]={
   "Switch between a resizable window and the full display.",
@@ -29,6 +29,7 @@ static const char* const settings_details[]={
   "Change Vulkan presentation mode while the game runs.",
   "60 FPS is experimental. Restart required.",
   "Set the resolution of the 3D scene.",
+  "Widen or narrow the camera, in percent of the game's own.",
   "Show the frames the game presents each second.",
   "Choose the corner of the window the counter sits in.",
   "Adjust the sound sent to your audio device.",
@@ -42,6 +43,10 @@ static const int settings_frame_rates[]={0,30,60};
 enum FpsCorner { FPS_TOP_LEFT, FPS_TOP_RIGHT, FPS_BOTTOM_LEFT, FPS_BOTTOM_RIGHT };
 static const char* const settings_corner_names[]={"Top left","Top right","Bottom left","Bottom right"};
 static void fps_counter_apply(void);
+void orbitals_camera_fov(int pct);
+int orbitals_camera_fov_get(void);
+int orbitals_camera_available(void);
+int orbitals_camera_fov_from_ini(void);
 
 static void adjust_client_rect(RECT* r, DWORD style);
 
@@ -76,6 +81,8 @@ static void settings_load(void){
   }
   value=(int)GetPrivateProfileIntA("Settings","scene_height",-1,settings_path);
   if(value==0 || value==540 || value==720 || value==900 || value==1080) orbitals_scene_request(value);
+  value=(int)GetPrivateProfileIntA("Settings","fov",-1,settings_path);
+  if(value>=70 && value<=150 && !orbitals_camera_fov_from_ini()) orbitals_camera_fov(value);
   value=(int)GetPrivateProfileIntA("Settings","fps_counter",-1,settings_path);
   if(value==0 || value==1) settings_fps_counter=value;
   value=(int)GetPrivateProfileIntA("Settings","fps_counter_corner",-1,settings_path);
@@ -108,6 +115,7 @@ static int settings_cycle(const int* choices, int count, int current, int direct
 static int settings_enabled(enum SettingsRow row){
   if(row==SET_SIZE) return !g_fullscreen && !IsZoomed(g_hwnd);
   if(row==SET_SCENE) return orbitals_scene_available();
+  if(row==SET_FOV) return orbitals_camera_available();
   if(row==SET_VOLUME) return !settings_audio_muted;
   if(row==SET_MOUSE_SENSITIVITY) return g_mouse_mode;
   if(row==SET_FPS_CORNER) return settings_fps_counter;
@@ -131,6 +139,10 @@ static void settings_value(enum SettingsRow row, char* text, size_t size){
     else snprintf(text,size,"%d x %d",height*16/9,height);
     break;
   }
+  case SET_FOV:
+    if(!orbitals_camera_available()) snprintf(text,size,"Unavailable");
+    else snprintf(text,size,"%d%%",orbitals_camera_fov_get());
+    break;
   case SET_FPS_COUNTER: snprintf(text,size,"%s",settings_fps_counter?"On":"Off"); break;
   case SET_FPS_CORNER: snprintf(text,size,"%s",settings_corner_names[settings_fps_corner&3]); break;
   case SET_VOLUME:
@@ -196,6 +208,11 @@ static void settings_change(enum SettingsRow row, int direction){
   case SET_SCENE:
     value=settings_cycle(cw_scene_heights,sizeof cw_scene_heights/sizeof *cw_scene_heights,orbitals_scene_requested(),direction);
     orbitals_scene_request(value);
+    break;
+  case SET_FOV:
+    value=orbitals_camera_fov_get()+direction*5;
+    orbitals_camera_fov(value);
+    value=orbitals_camera_fov_get();
     break;
   case SET_FPS_COUNTER: value=settings_fps_counter=!settings_fps_counter; fps_counter_apply(); break;
   case SET_FPS_CORNER: value=settings_fps_corner=(settings_fps_corner+direction+4)%4; fps_counter_apply(); break;

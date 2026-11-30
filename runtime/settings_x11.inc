@@ -1,11 +1,11 @@
 /* Orbitals PC Recomp. GNU AGPL v3.0 with the additional terms of NOTICE.txt. */
 /* Included by backend_x11.c. The window, saved settings and input drain belong to video_poll. */
-enum PcRow { PC_DISPLAY, PC_SIZE, PC_VSYNC, PC_SCENE, PC_COUNTER, PC_CORNER, PC_VOLUME, PC_ROWS };
-static const char *const pc_keys[] = {"borderless","window_height","vsync","scene_height","fps_counter","fps_counter_corner","volume"};
-static const char *const pc_labels[] = {"Window mode","Window resolution","VSync","3D resolution","FPS counter","Counter position","Master volume"};
+enum PcRow { PC_DISPLAY, PC_SIZE, PC_VSYNC, PC_SCENE, PC_FOV, PC_COUNTER, PC_CORNER, PC_VOLUME, PC_ROWS };
+static const char *const pc_keys[] = {"borderless","window_height","vsync","scene_height","fov","fps_counter","fps_counter_corner","volume"};
+static const char *const pc_labels[] = {"Window mode","Window resolution","VSync","3D resolution","Field of view","FPS counter","Counter position","Master volume"};
 static const char *const pc_corners[] = {"Top left","Top right","Bottom left","Bottom right"};
 static const int pc_sizes[] = {540,720,900,1080};
-static int pc_saved[PC_ROWS] = {-1,-1,-1,-1,-1,-1,-1};
+static int pc_saved[PC_ROWS] = {-1,-1,-1,-1,-1,-1,-1,-1};
 static char pc_path[sizeof g_exedir+32];
 static Window pc_window;
 static Cursor pc_cursor;
@@ -14,6 +14,10 @@ static int pc_width, pc_height, pc_row, pc_vsync, pc_fps_counter, pc_corner;
 static struct { u64 deadline; int fullscreen,width,height,row,value; } pc_display;
 
 extern int g_gpu_nvn;
+void orbitals_camera_fov(int pct);
+int orbitals_camera_fov_get(void);
+int orbitals_camera_available(void);
+int orbitals_camera_fov_from_ini(void);
 
 static int pc_valid(enum PcRow row, int value){
   switch(row){
@@ -23,6 +27,7 @@ static int pc_valid(enum PcRow row, int value){
     for(unsigned i=0;i<sizeof pc_sizes/sizeof *pc_sizes;i++) if(pc_sizes[i]==value) return 1;
     return 0;
   case PC_CORNER: return value>=0 && value<4;
+  case PC_FOV: return value>=70 && value<=150;
   case PC_VOLUME: return value>=0 && value<=100;
   default: return 0;
   }
@@ -48,6 +53,7 @@ static void pc_load(int *width,int *height){
   if(pc_saved[PC_SIZE]>=0){ *height=pc_saved[PC_SIZE]; *width=*height*16/9; }
   if(pc_saved[PC_VSYNC]>=0){ pc_vsync=pc_saved[PC_VSYNC]; nvn_vsync_set(pc_vsync); }
   if(pc_saved[PC_SCENE]>=0) orbitals_scene_request(pc_saved[PC_SCENE]);
+  if(pc_saved[PC_FOV]>=0 && !orbitals_camera_fov_from_ini()) orbitals_camera_fov(pc_saved[PC_FOV]);
   if(pc_saved[PC_COUNTER]>=0) pc_fps_counter=pc_saved[PC_COUNTER];
   if(pc_saved[PC_CORNER]>=0) pc_corner=pc_saved[PC_CORNER];
   if(pc_saved[PC_VOLUME]>=0){
@@ -93,6 +99,7 @@ static int pc_enabled(int row){
   if(row==PC_SIZE) return !g_fullscreen;
   if(row==PC_VSYNC || row==PC_COUNTER) return g_gpu_nvn;
   if(row==PC_SCENE) return orbitals_scene_available();
+  if(row==PC_FOV) return orbitals_camera_available();
   if(row==PC_CORNER) return g_gpu_nvn && pc_fps_counter;
   if(row==PC_VOLUME){ const char* mute=getenv("SWR_AUDIO_MUTE"); return !mute || *mute!='1'; }
   return 1;
@@ -109,6 +116,10 @@ static void pc_value(int row,char* value,size_t size){
     else snprintf(value,size,"%d x %d",h*16/9,h);
     break;
   }
+  case PC_FOV:
+    if(!orbitals_camera_available()) snprintf(value,size,"Unavailable for this build");
+    else snprintf(value,size,"%d%%",orbitals_camera_fov_get());
+    break;
   case PC_COUNTER: snprintf(value,size,"%s",pc_fps_counter?"On":"Off"); break;
   case PC_CORNER: snprintf(value,size,"%s",pc_corners[pc_corner]); break;
   case PC_VOLUME: snprintf(value,size,"%d%%",swr_audio_volume()); break;
@@ -186,6 +197,7 @@ static void pc_change(int direction){
     switch(pc_row){
     case PC_VSYNC: value=pc_vsync=!pc_vsync; nvn_vsync_set(value); break;
     case PC_SCENE: value=pc_cycle(orbitals_scene_requested(),direction,1); orbitals_scene_request(value); break;
+    case PC_FOV: orbitals_camera_fov(orbitals_camera_fov_get()+5*direction); value=orbitals_camera_fov_get(); break;
     case PC_COUNTER: value=pc_fps_counter=!pc_fps_counter; nvn_fps_counter_set(value,pc_corner); break;
     case PC_CORNER: value=pc_corner=(pc_corner+direction+4)%4; nvn_fps_counter_set(pc_fps_counter,value); break;
     case PC_VOLUME:
