@@ -1439,6 +1439,7 @@ static void aq_translate_sync(const sync_t *sync, uint64_t timeout) {
     if (enabled < 0) {
         const char *option = getenv("SWR_SYNC_TARGET_FENCE");
         enabled = option && !strcmp(option, "1");
+        if (enabled) LOG("[nvn] sync waits on the target fence (SWR_SYNC_TARGET_FENCE)");
         __atomic_store_n(&target_fence, enabled, __ATOMIC_RELAXED);
     }
     if (!enabled || timeout != UINT64_MAX) { aq_drain(); return; }

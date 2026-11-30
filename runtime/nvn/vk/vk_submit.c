@@ -189,6 +189,7 @@ int vks_init(void) {
     const char *e = getenv("NXRT_VK_BATCH"); if (e && atoi(e) > 0) g_batch = atoi(e) < NSLOT / 2 ? atoi(e) : NSLOT / 2;
     const char *wake = getenv("NXRT_VK_COMPLETION_WAKE");
     g_completion_wake = wake && !strcmp(wake, "1");
+    if (g_completion_wake) VKLOG("completion thread woken as soon as GPU work is submitted (NXRT_VK_COMPLETION_WAKE)");
     for (int i = 0; i < NSLOT; i++) slot_init(&g_slot[i]);
     atomic_store(&g_stop, 0);
     g_thread = (HANDLE)_beginthreadex(NULL, 0, completion_main, NULL, 0, NULL);
