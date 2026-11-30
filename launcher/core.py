@@ -47,7 +47,7 @@ DEFAULT_SETTINGS = {
     "fps": "30 (reference)", "gfx_preset": "High", "tv_resolution": "1080p (console)", "fov": 100,
     "button_layout": "Nintendo", "gyro": "Off", "gyro_sensitivity_x": 1.5, "gyro_sensitivity_y": 1.5,
     "gyro_button": "Touchpad click", "gyro_button_mode": "Hold to pause", "gyro_calibrate": False,
-    "sync_target_fence": False, "completion_wake": False,
+    "sync_target_fence": False, "completion_wake": False, "fps_unlocked": False,
 }
 # The in-game FPS counter's corners, in the order of the runtime's SWR_FPS_COUNTER_CORNER (0 to 3) and its fps_counter_corner
 FPS_COUNTER_CORNERS = ("Top left", "Top right", "Bottom left", "Bottom right")
@@ -1063,6 +1063,7 @@ def validate_settings(settings):
             or settings.get("wb_gpu") is not None and type(settings["wb_gpu"]) is not bool
             or not isinstance(settings["vibration"], bool)
             or not isinstance(settings["sync_target_fence"], bool) or not isinstance(settings["completion_wake"], bool)
+            or not isinstance(settings["fps_unlocked"], bool)
             or not isinstance(settings["fps_counter"], bool) or settings["fps_counter_corner"] not in FPS_COUNTER_CORNERS
             or settings["mouse_camera"] is not None and type(settings["mouse_camera"]) is not bool
             or settings["mouse_sensitivity"] is not None and (
@@ -1571,10 +1572,22 @@ def graphics_settings(settings):
             **{key[4:]: value for key, value in settings.items() if key.startswith("gfx_") and key != "gfx_preset"}}
 
 
+# Diagnostics > Unlocked frame rate (benchmark): with the runtime's fps_unlocked (no 60 Hz display grid, no present cadence, no vblank
+# pacing), Unreal's frame-rate limits are lifted in the session's config layer. Measured, RTX 5070 Laptop, 1.0.5 co-op at 540p: 58.4 FPS
+# held at 60 -> 68.7 FPS. -ExecCmds="t.MaxFPS 0" alone did not lift it; these sections do. A measurement mode, not a play setting
+UNLOCKED_ENGINE = "\n[/Script/Engine.Engine]\nbSmoothFrameRate=False\nbUseFixedFrameRate=False\n[SystemSettings]\nt.MaxFPS=0\n"
+UNLOCKED_GUS = "\n[/Script/Engine.GameUserSettings]\nFrameRateLimit=0.000000\n"
+
+
 def apply_graphics(run, text, settings):
     """Writes the session's Unreal user config layer (RomFS overlay) and returns Orbitals.ini with the graphics keys."""
     options = graphics_settings(settings)
     _, ini, files = graphics.launch_changes(options)
+    if settings.get("fps_unlocked"):   # the benchmark mode: Unreal's own frame limits off too (the runtime lifts its 60 Hz display)
+        files = dict(files)
+        files[graphics.ENGINE] = files.get(graphics.ENGINE, "") + UNLOCKED_ENGINE
+        files[graphics.GUS] = files.get(graphics.GUS, "") + UNLOCKED_GUS
+        ini = dict(ini, fps_unlocked="1")
     for relative, body in files.items():
         write_text(run / DATA / "romfs_overlay" / Path(relative), body)
     for key, value in ini.items():
@@ -1618,7 +1631,7 @@ def launch(game, profiles, *, overrides=None, run=None, runtime_override=None):
         ini = game.root / "Orbitals.ini"
         text = ini.read_text(encoding="utf-8-sig", errors="replace") if ini.is_file() else ""
         fps = graphics.FPS_MODES[settings["fps"]]
-        keys = ("ue_fps", "display_resolution", "fov", "button_layout", "button_accept_bottom", "gyro", "gyro_sensitivity_x", "gyro_sensitivity_y", "gyro_button",
+        keys = ("ue_fps", "display_resolution", "fov", "fps_unlocked", "button_layout", "button_accept_bottom", "gyro", "gyro_sensitivity_x", "gyro_sensitivity_y", "gyro_button",
                 "gyro_button_mode", "gyro_calibrate")
         text = re.sub(rf"(?m)^\s*({'|'.join(keys)})\s*=.*$", "", text)
         text = text.rstrip() + f"\nue_fps={fps}\nfov={settings['fov']}\n"

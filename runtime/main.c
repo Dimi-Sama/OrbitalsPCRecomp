@@ -151,6 +151,13 @@ void vt_set(int on){
   g_vt_on= on && g_opt_rec_smooth; }
 
 /* vsync ticks on guest time */
+/* fps_unlocked (SWR_DISPLAY_UNLOCKED): the display's vsync event every millisecond instead of at 60 Hz, from a thread of its own, so a game that
+   waits for the next vsync before a frame is not held to 60. The frontend loop's own tick stays as it is */
+static void vsync_fast_thread(void* arg){ (void)arg; for(;;){ vi_vsync_tick(); plat_sleep_ns(1000000); } }
+static void vsync_fast_start(void){
+  static int started; const char* e=getenv("SWR_DISPLAY_UNLOCKED");
+  if(started || !e || *e!='1') return;
+  started=1; if(!plat_thread(vsync_fast_thread,NULL,256*1024)) LOG("display: vsync event every millisecond (fps_unlocked)\n"); }
 static void vsync_tick_vt(void){
   static u64 next; if(!g_vt_on){ next=0; vi_vsync_tick(); return; }
   u64 v=guest_ns(); if(!next) next=v;
@@ -290,6 +297,17 @@ static void ini_apply(const char* k, const char* v){
         setenv("SWR_ASYNC_SUBMIT","1",0);
 #endif
         LOG("settings: ue_fps=30, the game's own frame rate with the NVN translation on its own thread\n"); } }
+    /* fps_unlocked=1 (experimental benchmark): no frame cap at all, to measure how much headroom a PC has. The emulated display has no 60 Hz
+       grid (hle_nvn.c), the present is not paced to vblanks, the translation runs on its own thread and the window presents immediately.
+       Unreal takes its time step from the clock, so the game's speed stays right. Frame generation is not involved */
+    else if(!strcmp(k,"fps_unlocked") && atoi(v)==1){
+#ifdef _WIN32
+      _putenv("SWR_DISPLAY_UNLOCKED=1"); _putenv("SWR_PACE=0"); if(!getenv("SWR_PRESENT_INTERVAL")) _putenv("SWR_PRESENT_INTERVAL=1");
+      if(!getenv("SWR_ASYNC_SUBMIT")) _putenv("SWR_ASYNC_SUBMIT=1"); if(!getenv("NXRT_VK_PRESENT")) _putenv("NXRT_VK_PRESENT=immediate");
+#else
+      setenv("SWR_DISPLAY_UNLOCKED","1",1); setenv("SWR_PACE","0",1); setenv("SWR_PRESENT_INTERVAL","1",0); setenv("SWR_ASYNC_SUBMIT","1",0); setenv("NXRT_VK_PRESENT","immediate",0);
+#endif
+      g_opt_fps=0; LOG("settings: fps_unlocked=1, no frame cap (experimental benchmark mode)\n"); }
     else if(!strcmp(k,"low_priority_shader_compiler")) g_opt_cmp_low=atoi(v);
     else if(!strcmp(k,"dynamic_resolution")) g_opt_resdyn=atoi(v);
     else if(!strcmp(k,"dynamic_resolution_min")){ g_opt_resmin=(float)atof(v); if(g_opt_resmin<0.25f) g_opt_resmin=0.25f; if(g_opt_resmin>1) g_opt_resmin=1; }
@@ -369,6 +387,7 @@ static const IniOpt INI_PERF[]={
   {"driver_exclusive","auto","auto = on for intel on windows (its driver crashes when compiling and drawing at the same time),\n;   1 = always, 0 = never"},
   {"shader_thread","1","1 = compile shaders on a separate thread (no freezes), 0 = on the GPU thread (short freezes;\n;   try it if the game crashes inside the video driver)"},
   {"low_priority_shader_compiler","1","1 = compile shaders at low priority (less stutter on weak CPUs)"},
+  {"fps_unlocked","0","1 = experimental benchmark mode: no frame cap (no 60 Hz display grid, no vblank pacing, immediate present), to measure headroom"},
   {"ue_fps","0","Unreal Engine games (applies on restart): 0 = the game's own frame rate (reference; Orbitals runs at 30),\n;   60 = experimental: present every vblank, NVN translation on its own thread;\n;   30 = the game's own 30 FPS with the NVN translation on its own thread (Steam Deck profile). Unreal times its frames with the\n;   clock, so the speed of play stays the same; Orbitals reaches 60 in menus and cutscenes, about 40-46 in co-op"},
   {"ue_args","","Unreal Engine games: extra command line arguments added to UECommandLine.txt (applies on restart)"},
   {NULL,NULL,NULL}};
@@ -645,6 +664,7 @@ int swr_main(int argc, char** argv){
   video_init(g_mod->title? g_mod->title : g_exename);
   { extern void plat_prof_start(int); if(g_opt_prof){ plat_prof_start(0); LOG("profile: active (profile.txt every 10 s)\n"); } }
   kernel_run_main(g_mod->mods[0].base+g_mod->mods[0].text_off,g_mod->main_stack?g_mod->main_stack:0x100000,(int)g_mod->main_prio,(int)g_mod->main_core);
+  vsync_fast_start();
   /* 60Hz frontend loop */
   u64 next=plat_ns(); int tick=0;
   while(!g_quit){

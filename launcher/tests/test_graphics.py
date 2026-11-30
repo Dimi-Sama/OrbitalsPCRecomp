@@ -1,5 +1,6 @@
 # Orbitals PC Recomp, a work based on SwitchRecomp by MZ Labs. GNU AGPL v3.0 with the additional terms of NOTICE.txt (LICENSE.txt).
 """Graphics settings: presets, validation, persistence per profile, and what a launch writes (overlay file, Orbitals.ini keys)."""
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -131,6 +132,23 @@ class GraphicsTest(unittest.TestCase):
         with patch.object(core, "session_directory", return_value=run), patch.object(core.subprocess, "Popen"):
             core.launch(game, self.profiles)
         self.assertIn("\nue_fps=30\n", (run / "Orbitals.ini").read_text(encoding="utf-8"))
+
+    def test_unlocked_frame_rate_lifts_the_game_and_runtime_limits_only_when_chosen(self):
+        run = self.root / "run"
+        self.addCleanup(shutil.rmtree, run, True)
+        engine = run / core.DATA / "romfs_overlay" / graphics.ENGINE
+        gus = run / core.DATA / "romfs_overlay" / graphics.GUS
+        text = core.apply_graphics(run, "ue_fps=60\n", self.profiles.settings | {"fps_unlocked": True})
+        self.assertIn("fps_unlocked=1", text.splitlines())
+        self.assertIn("bSmoothFrameRate=False", engine.read_text(encoding="utf-8"))
+        self.assertIn("t.MaxFPS=0", engine.read_text(encoding="utf-8"))
+        self.assertIn("FrameRateLimit=0.000000", gus.read_text(encoding="utf-8"))
+        shutil.rmtree(run)
+        text = core.apply_graphics(run, "ue_fps=60\n", self.profiles.settings)
+        self.assertNotIn("fps_unlocked=1", text.splitlines())
+        self.assertFalse(engine.is_file() and "t.MaxFPS" in engine.read_text(encoding="utf-8"))
+        with self.assertRaises(core.LauncherError):
+            core.validate_settings(self.profiles.settings | {"fps_unlocked": "1"})
 
     def test_field_of_view_replaces_the_installation_value(self):
         native = self.root / "game"

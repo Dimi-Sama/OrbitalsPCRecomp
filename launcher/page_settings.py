@@ -250,6 +250,10 @@ class GeneralPage(SettingsPage):
         rows.switch("Wake the completion thread", describe="A/B test for slow GPU synchronization (completion_wake): the thread that "
                     "notices finished GPU work is woken as soon as there is some. Off by default. "
                     "Applies the next time you start the game.", enabled=self.free, **self.setting("completion_wake"))
+        rows.switch("Unlocked frame rate (benchmark)", describe="Measures how many frames your PC can make: no 60 FPS cap from the "
+                    "runtime's display or the game's frame limit (fps_unlocked). The game's speed stays right, the picture can tear and the "
+                    "frame rate varies. Not frame generation. Off by default; applies the next time you start the game.",
+                    enabled=self.free, **self.setting("fps_unlocked"))
         rows.group("Launcher")
         rows.switch("Title screen animation", lambda: bool(app.profiles.data.get("animate", True)), lambda v: app.profiles.update(animate=v),
                     lambda: "The stars of the title screen. They never move while the game runs."

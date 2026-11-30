@@ -1567,7 +1567,20 @@ static SRWLOCK g_disp_lk = SRWLOCK_INIT;
 static uint64_t g_vs_t0, g_vs_k, g_free_at[4], g_vs_skipped; static _Atomic uint64_t g_acq_wait_ns; static int g_shown = -1;
 static uint64_t vsync_at(uint64_t k) { return g_vs_t0 + k * 1000000000ull / 60; }
 // Schedules the present of texture idx made at `now`: returns the time it is shown; *skipped = vsyncs before it that showed nothing new (tests drive it with their own clock)
+// SWR_DISPLAY_UNLOCKED=1 (the ini's fps_unlocked, an experimental benchmark mode): a display with no vsync grid. A present is shown at once and
+// frees the texture it replaces, so acquiring only waits for the GPU to be done with a texture: the game's frame rate is no longer held to 60
+// (Unreal takes its time step from the clock, so the game's speed does not change). Off: the 60 Hz grid below, as on the console
+static int display_unlocked(void) { static int v = -1; if (v < 0) { const char *e = getenv("SWR_DISPLAY_UNLOCKED"); v = e && *e == '1'; } return v; }
 uint64_t nxrt_nvn_display(uint64_t now, int interval, int idx, unsigned *skipped) {
+    if (display_unlocked()) {
+        AcquireSRWLockExclusive(&g_disp_lk);
+        *skipped = 0;
+        if (g_shown >= 0 && g_shown != idx && g_shown < 4) g_free_at[g_shown] = now;
+        if (idx >= 0 && idx < 4) g_free_at[idx] = UINT64_MAX;
+        g_shown = idx;
+        ReleaseSRWLockExclusive(&g_disp_lk);
+        return now;
+    }
     AcquireSRWLockExclusive(&g_disp_lk);
     uint64_t k = 0; *skipped = 0;
     if (!g_vs_t0) g_vs_t0 = now;
@@ -1592,7 +1605,9 @@ uint64_t nxrt_nvn_texture_busy_until(int idx) {
 }
 extern int vdec_playing(void);
 static int present_itv(const win_t *o) { return o->interval > 0 && !vdec_playing() ? o->interval : 1; }   // vsyncs per frame (the game's present interval)
-static uint64_t present_period(const win_t *o) { return (uint64_t)present_itv(o) * 1000000000ull / 60; }
+static int display_unlocked(void);
+// fps_unlocked: no period, so the present thread's cadence (vk_present.c) does not hold presents to 60 Hz either
+static uint64_t present_period(const win_t *o) { return display_unlocked() ? 0 : (uint64_t)present_itv(o) * 1000000000ull / 60; }
 NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsync *s, int *idx) {
     win_t *o = (win_t *)w; TRS0();
     *idx = o->ntex ? o->next++ % o->ntex : 0;
@@ -1601,7 +1616,7 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
     if (gfx_link_active()) gfx_link_wait_tick(present_itv(o), 2 * present_period(o));
     else {
         uint64_t until = nxrt_nvn_texture_busy_until(*idx);
-        if (until == UINT64_MAX) until = t0 + 1000000000ull / 60;   // the one texture on screen with no frame after it (a swap chain of one): a vsync
+        if (until == UINT64_MAX) until = display_unlocked() ? t0 : t0 + 1000000000ull / 60;   // the one texture on screen with no frame after it (a swap chain of one): a vsync
         if (until > t0) { uint64_t d = until - t0; plat_sleep_ns(d < 100000000ull ? d : 100000000ull); }
     }
     // The previous present of this texture has not been handed to the GPU yet (the backend's present queue is a whole swap chain behind): wait for it
