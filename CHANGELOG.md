@@ -12,6 +12,11 @@ First community test build is `v0.1.7-preview.1`.
 - Saves show their real date instead of 01/01/1970. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/46).
 - Liftoff's Diagnostics settings gain two opt-in GPU synchronization tests, "Wait on the GPU target fence" and "Wake the completion thread", for players with slow frame pacing ([#11](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11)).
 - The Windows log lists every gamepad SDL offers, with its VID:PID ([#34](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/34)).
+- Field of view setting (70–150 %) in Liftoff and F10, applied while playing.
+- Ultrawide TV resolutions keep the game's vertical view and widen the sides (Hor+) instead of side bars or a cropped picture.
+- The TV resolution works on game update 1.0.5 and can change while playing from F10, without recompiling.
+- A controller that is used takes player 1 from a device that sends nothing, such as a wireless receiver's extra interface ([#34](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/34)).
+- Fixed undefined colours where a shader writes a float colour into an integer render target ([#47](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/47)).
 - AMD proprietary Windows drivers with at least 6 GiB of device-local memory retain Vulkan command pool memory at reset. Explicit A/B overrides are available in Liftoff. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/37).
 - Fixed the installation folder picker. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/25).
 - Liftoff previews a NUP's game, publisher, packages and display versions, and explains when the base game is required. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/26).
