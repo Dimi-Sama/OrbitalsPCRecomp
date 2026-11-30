@@ -783,6 +783,9 @@ static u64 gsym_find(const char* name){
   gsym_load(); for(int i=0;i<g_ngsyms;i++) if(!strcmp((const char*)GP(g_gstr[g_gsyms[i].mod]+g_gsyms[i].name_off),name)) return g_gsyms[i].addr;
   return 0; }
 
+/* the address of an SDK export (the Orbitals camera hook wraps tan) */
+u64 hle_symbol(const char* name){ return gsym_find(name); }
+
 void hle_install(void){
   if(getenv("SWR_NO_HLE")) return;
   extern GuestFn* g_disp; extern u64 g_code_lo, g_code_hi;

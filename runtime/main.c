@@ -246,6 +246,8 @@ static void ini_apply(const char* k, const char* v){
       if(!strcmp(v,"3840x1080")){ g_opt_display_w=3840; g_opt_display_h=1080; }
       if(!strcmp(v,"5120x1440")){ g_opt_display_w=5120; g_opt_display_h=1440; }
     }
+    else if(!strcmp(k,"fov")){ extern void orbitals_camera_fov_ini(int); orbitals_camera_fov_ini(atoi(v)); }
+    else if(!strcmp(k,"ultrawide_fov")){ extern int g_opt_ultrawide_fov; g_opt_ultrawide_fov=atoi(v)!=0; }
     else if(!strncmp(k,"gyro",4)){ extern void orbitals_input_ini(const char*, const char*); orbitals_input_ini(k,v); }
     else if(!strcmp(k,"language")) g_opt_lang=atoi(v);
     else if(!strcmp(k,"keyboard_text")){ extern char g_opt_swkbd[64]; snprintf(g_opt_swkbd,sizeof g_opt_swkbd,"%s",v); }
@@ -324,6 +326,8 @@ typedef struct { const char* title; const IniOpt* o; } IniSec;
 static const IniOpt INI_DISPLAY[]={
   {"docked","0","1 = TV mode (1920x1080 / 1600x900 games), 0 = handheld mode (1280x720)"},
   {"display_resolution","0","TV resolution: 0 = default, 1440 / 1620 / 1800 / 2160 = 16:9, 2560x1080 / 3440x1440 / 3840x1080 / 5120x1440 = experimental ultrawide"},
+  {"fov","100","Gameplay field of view in percent of the game's own: 70 to 150 (also in the F10 menu)"},
+  {"ultrawide_fov","1","Wider than 16:9 (display_resolution): 1 = keep the vertical view and show more at the sides, 0 = the game's own (crops top and bottom)"},
   {"fullscreen","1","1 = start in fullscreen (F11 or Alt+Enter toggles it in game)"},
   {"language","1","Game language: 0 Japanese, 1 English (US), 2 French, 3 German, 4 Italian, 5 Spanish,\n;   6 Chinese, 7 Korean, 8 Dutch, 9 Portuguese, 10 Russian, 11 Taiwanese, 12 English (UK),\n;   13 French (Canada), 14 Spanish (Latin America)"},
   {"keyboard_text","Player","What the on-screen keyboard answers when a game asks you to type something (names...)"},
@@ -637,6 +641,7 @@ int swr_main(int argc, char** argv){
   for(u32 i=0;i<g_mod->nmods;i++) orbitals_buttons_install(&g_mod->mods[i]);
   gpu_init();
   { extern void hle_install(void); hle_install(); }
+  { extern void orbitals_camera_install(void); orbitals_camera_install(); }
   video_init(g_mod->title? g_mod->title : g_exename);
   { extern void plat_prof_start(int); if(g_opt_prof){ plat_prof_start(0); LOG("profile: active (profile.txt every 10 s)\n"); } }
   kernel_run_main(g_mod->mods[0].base+g_mod->mods[0].text_off,g_mod->main_stack?g_mod->main_stack:0x100000,(int)g_mod->main_prio,(int)g_mod->main_core);

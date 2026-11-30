@@ -159,3 +159,124 @@ void orbitals_scene_poll(void){
   if(height) LOG("Orbitals: internal 3D resolution set to %dp\n",height);
   else LOG("Orbitals: restored the starting 3D resolution\n");
 }
+
+/* Camera projection. Unreal builds the perspective matrix with two calls of tan(half FOV) in two functions
+   (1.0.5 addresses, main module at 0x8021000; 1.0.0 has the same instructions 0x940 bytes lower):
+   - FMinimalViewInfo::CalculateProjectionMatrix (0xab14860), used when the camera constrains its aspect ratio, as
+     Orbitals' gameplay camera does: M[0][0] = 1 / tan(h) (the call returning to fmov d1, #1.0; fdiv d10, d1, d0),
+     M[1][1] = AspectRatio / tan(h) (returning to fdiv d1, d9, d0). Its caller CalculateProjectionMatrixGivenViewRectangle
+     (0xab14a50, x19 = FSceneViewProjectionData) has already set the constrained view rectangle (+328) inside the view
+     rectangle (+288): wider than the camera's ratio, the picture gets black bars at the sides.
+   - CalculateProjectionMatrixGivenViewRectangle's own path without the constraint (MaintainXFOV: M[0][0] = 1 / tan(h),
+     M[1][1] = width / height / tan(h)), which crops the top and bottom of a wider view.
+   The functions are reached by direct branches, but tan is an SDK import, so its dispatch entry is wrapped and only
+   these returns are changed:
+   - fov: h scaled by the percentage (the matrix, culling and every screen projection follow it).
+   - ultrawide_fov, only when display_resolution is wider than 16:9: a view that would fill the camera's ratio at
+     1920x1080 gets the whole view rectangle, with tan(h) for M[0][0] multiplied by the view's ratio over the camera's
+     (the vertical view stays, the sides widen: Hor+). The unconstrained path keeps the vertical FOV of 16:9 the same way.
+     Views the game letterboxes or pillarboxes at 16:9 keep their bars. */
+int g_opt_ultrawide_fov=1;
+static int cam_fov_pct=100;
+static GuestFn cam_tan_orig;
+static u64 cam_c1, cam_c2, cam_u1, cam_u2;   /* the returns of the tan calls: constrained / unconstrained path */
+static u64 cam_constrained_fn;                /* CalculateProjectionMatrix's entry, the target of its caller's bl */
+
+void orbitals_camera_fov(int pct){
+  if(pct<70) pct=70;
+  if(pct>150) pct=150;
+  __atomic_store_n(&cam_fov_pct,pct,__ATOMIC_RELAXED);
+}
+int orbitals_camera_fov_get(void){ return __atomic_load_n(&cam_fov_pct,__ATOMIC_RELAXED); }
+/* Orbitals.ini's fov (Liftoff writes it on each launch) comes before the value the F10 panel saved */
+static int cam_fov_from_ini;
+void orbitals_camera_fov_ini(int pct){ orbitals_camera_fov(pct); cam_fov_from_ini=1; }
+int orbitals_camera_fov_from_ini(void){ return cam_fov_from_ini; }
+int orbitals_camera_available(void){ return cam_tan_orig!=NULL; }
+
+static double cam_display_wide(void){   /* the display's ratio over 16:9, 1 when not wider */
+  int dw=g_display_w, dh=g_display_h;
+  if(!g_opt_ultrawide_fov || dw<=0 || dh<=0 || dw*9<=dh*16) return 1.0;
+  return (double)dw*9.0/((double)dh*16.0);
+}
+
+/* the constrained path called from CalculateProjectionMatrixGivenViewRectangle: Hor+ scale for M[0][0], or 1 */
+static double cam_constrained_wide(CPU* c){
+  double wide=cam_display_wide();
+  if(wide==1.0) return 1.0;
+  u64 sp=c->x[31], view=c->x[20];
+  if(!guest_span_readable(sp+40,40,8) || !guest_span_readable(view+88,8,4)) return 1.0;
+  u64 ret=gr64(sp+48), pd=gr64(sp+72);   /* CalculateProjectionMatrix's frame: x30 at +48, its caller's x19 at +72 */
+  if(!guest_span_readable(ret-4,4,4)) return 1.0;
+  u32 bl=gr32(ret-4);
+  if((bl>>26)!=0x25 || ret-4+((i64)((u64)(bl&0x3ffffff)<<38)>>36)!=cam_constrained_fn) return 1.0;
+  if(!guest_span_writable(pd+288,56,4)) return 1.0;
+  i32 r[4], k[4]; memcpy(r,GP(pd+288),16); memcpy(k,GP(pd+328),16);
+  float ar; memcpy(&ar,GP(view+92),4);
+  double w=r[2]-r[0], h=r[3]-r[1];
+  if(w<=0 || h<=0 || !(ar>0.1f) || !(ar<10.0f)) return 1.0;
+  double a=w/h, native=a/wide;   /* the view's ratio now and at 1920x1080 */
+  if(a<=ar*1.001 || native>ar*1.01) return 1.0;   /* letterboxed, or pillarboxed by the game at 16:9: unchanged */
+  memcpy(GP(pd+328),r,16);       /* the whole view rectangle */
+  static unsigned reported;
+  if(!__atomic_exchange_n(&reported,1,__ATOMIC_RELAXED))
+    LOG("Orbitals: %dx%d view (camera ratio %.3f, rectangle %d,%d %d,%d) widened to %.3f (ultrawide_fov)\n",
+        g_display_w,g_display_h,(double)ar,k[0],k[1],k[2],k[3],a);
+  return a/ar;
+}
+
+static void orbitals_cam_tan(CPU* c,u64 pc){
+  u64 lr=c->x[30];
+  int constrained=lr==cam_c1 || lr==cam_c2, plain=lr==cam_u1 || lr==cam_u2;
+  if(!constrained && !plain){ cam_tan_orig(c,pc); return; }
+  int pct=__atomic_load_n(&cam_fov_pct,__ATOMIC_RELAXED);
+  double h=c->v[0].df[0], scale=1.0;
+  if(pct!=100 && h>0 && h<1.5){
+    double hn=h*pct/100.0;
+    if(hn>1.4) hn=1.4;   /* under 160 degrees */
+    c->v[0].df[0]=hn;
+  }
+  if(lr==cam_c1) scale=cam_constrained_wide(c);
+  else if(plain && c->v[10].df[0]!=1.0) scale=cam_display_wide();   /* Y multiplier 1: the game keeps the vertical FOV already */
+  cam_tan_orig(c,pc);
+  if(c->pc==lr && scale!=1.0) c->v[0].df[0]*=scale;
+}
+
+/* the instructions at the return of the first tan call of each path */
+static const u32 cam_sig_c[]={0x1e6e1001,0x1e60182a,0x1e604100,0,0x1e601921};   /* fmov d1,#1.0; fdiv d10,d1,d0; fmov d0,d8; bl tan; fdiv d1,d9,d0 */
+static const u32 cam_sig_u[]={0x1e601929,0x1e604100,0,0x1e601940};              /* fdiv d9,d9,d0; fmov d0,d8; bl tan; fdiv d0,d10,d0 */
+static const u32 cam_off_c[]={0x2af3984 /* 1.0.5 */, 0x2af3044 /* 1.0.0 */};
+static const u32 cam_off_u[]={0x2af3cc8, 0x2af3388};
+static u64 bl_target(u64 a){ u32 w=gr32(a); return (w>>26)==0x25? a+((i64)((u64)(w&0x3ffffff)<<38)>>36) : 0; }
+static u64 cam_site(const SwrModInfo* mod,const u32* offs,const u32* sig,int n){
+  for(int j=0;j<2;j++){
+    u64 off=offs[j];
+    if(off<mod->text_off+4 || off-mod->text_off+4u*n>mod->text_size) continue;
+    u64 a=mod->base+off;
+    if(!guest_span_readable(a-4,4u*n+4,4)) continue;
+    int ok=1;
+    for(int i=0;i<n && ok;i++) ok= sig[i]? gr32(a+4u*i)==sig[i] : 1;
+    u64 t1=bl_target(a-4), t2=0;
+    for(int i=0;i<n;i++) if(!sig[i]) t2=bl_target(a+4u*i);
+    if(ok && t1 && t1==t2) return a;
+  }
+  return 0;
+}
+
+void orbitals_camera_install(void){
+  extern u64 hle_symbol(const char*);
+  const SwrModInfo* main_mod=NULL;
+  for(u32 i=0;i<g_mod->nmods;i++) if(!strcmp(g_mod->mods[i].name,"main")) main_mod=&g_mod->mods[i];
+  if(!main_mod) return;
+  u64 c1=cam_site(main_mod,cam_off_c,cam_sig_c,5), u1=cam_site(main_mod,cam_off_u,cam_sig_u,4);
+  if(!c1 || !u1){ LOG("Orbitals: camera projection not found in this game build (fov and ultrawide_fov off)\n"); return; }
+  u64 tan_pc=hle_symbol("tan");
+  if(!tan_pc || tan_pc<g_code_lo || tan_pc>=g_code_hi || (tan_pc&3)){ LOG("Orbitals: tan not found (fov and ultrawide_fov off)\n"); return; }
+  GuestFn* entry=&g_disp[(tan_pc-g_code_lo)/4];
+  if(!*entry || *entry==orbitals_cam_tan) return;
+  cam_c1=c1; cam_c2=c1+16; cam_u1=u1; cam_u2=u1+12;
+  cam_constrained_fn=c1-0x124;   /* CalculateProjectionMatrix's entry in both builds */
+  cam_tan_orig=*entry; *entry=orbitals_cam_tan;
+  LOG("Orbitals: camera projection hooks at %llx and %llx (fov %d%%, ultrawide_fov %d)\n",(unsigned long long)c1,(unsigned long long)u1,
+      orbitals_camera_fov_get(),g_opt_ultrawide_fov);
+}
