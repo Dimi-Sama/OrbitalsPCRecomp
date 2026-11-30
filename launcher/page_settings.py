@@ -240,6 +240,12 @@ class GeneralPage(SettingsPage):
         rows.switch("GPU write-back comparison", lambda: gpu_writeback_mode(app.settings()) != "0", self.keep("wb_gpu"),
                     "Compare dispatch write-backs on the GPU (wb_gpu). Turn this off to compare on the CPU. "
                     "Applies the next time you start the game.", enabled=self.free)
+        rows.switch("Wait on the GPU target fence", describe="A/B test for slow GPU synchronization (sync_target_fence). With 60 FPS "
+                    "(experimental), the game waits on the exact GPU work it needs instead of the whole queue. Off by default. "
+                    "Applies the next time you start the game.", enabled=self.free, **self.setting("sync_target_fence"))
+        rows.switch("Wake the completion thread", describe="A/B test for slow GPU synchronization (completion_wake): the thread that "
+                    "notices finished GPU work is woken as soon as there is some. Off by default. "
+                    "Applies the next time you start the game.", enabled=self.free, **self.setting("completion_wake"))
         rows.group("Launcher")
         rows.switch("Title screen animation", lambda: bool(app.profiles.data.get("animate", True)), lambda v: app.profiles.update(animate=v),
                     lambda: "The stars of the title screen. They never move while the game runs."

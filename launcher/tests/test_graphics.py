@@ -108,6 +108,13 @@ class GraphicsTest(unittest.TestCase):
                 self.assertEqual(env["NXRT_VK_STRETCH_WIDE"], "0")
                 _, stretch_env = core.launch_options(game, run, self.root / "cache", session_settings | {"stretch_wide": True})
                 self.assertEqual(stretch_env["NXRT_VK_STRETCH_WIDE"], "1")
+                self.assertNotIn("SWR_SYNC_TARGET_FENCE", env)
+                self.assertNotIn("NXRT_VK_COMPLETION_WAKE", env)
+                _, sync_env = core.launch_options(game, run, self.root / "cache",
+                                                  session_settings | {"sync_target_fence": True, "completion_wake": True})
+                self.assertEqual((sync_env["SWR_SYNC_TARGET_FENCE"], sync_env["NXRT_VK_COMPLETION_WAKE"]), ("1", "1"))
+                with self.assertRaises(core.LauncherError):
+                    core.launch_options(game, run, self.root / "cache", session_settings | {"completion_wake": "1"})
                 overlay = run / core.DATA / "romfs_overlay" / graphics.ENGINE
                 self.assertEqual(overlay.read_text(encoding="utf-8"),
                                  f"[SystemSettings]\nr.SecondaryScreenPercentage.GameViewport={percent}\n")

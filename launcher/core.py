@@ -46,6 +46,7 @@ DEFAULT_SETTINGS = {
     "fps": "30 (reference)", "gfx_preset": "High", "tv_resolution": "1080p (console)",
     "button_layout": "Nintendo", "gyro": "Off", "gyro_sensitivity_x": 1.5, "gyro_sensitivity_y": 1.5,
     "gyro_button": "Touchpad click", "gyro_button_mode": "Hold to pause", "gyro_calibrate": False,
+    "sync_target_fence": False, "completion_wake": False,
 }
 # The in-game FPS counter's corners, in the order of the runtime's SWR_FPS_COUNTER_CORNER (0 to 3) and its fps_counter_corner
 FPS_COUNTER_CORNERS = ("Top left", "Top right", "Bottom left", "Bottom right")
@@ -779,6 +780,11 @@ def launch_options(game, run, cache, settings):
         for key in ("NXRT_VK_COMPLETION_WAKE", "SWR_SYNC_TARGET_FENCE"):
             if os.environ.get(key) == "1":
                 env[key] = "1"
+    # Opt-in GPU synchronization A/B (Diagnostics): players compare them without environment variables (#11, #33)
+    if settings["sync_target_fence"]:
+        env["SWR_SYNC_TARGET_FENCE"] = "1"
+    if settings["completion_wake"]:
+        env["NXRT_VK_COMPLETION_WAKE"] = "1"
     # Keep explicit A/B overrides while filtering other runtime variables from launcher sessions.
     for key in ("NXRT_VK_SHARED_VOLATILE", "NXRT_VK_SUBGROUP32", "NXRT_VK_SHADOW_LAZY",
                 "NXRT_VK_WARP_SYNC", "NXRT_VK_NO_CONTRACT", "NXRT_VK_WB_BASE_DEVICE", "NXRT_VK_CB_RELEASE"):
@@ -1022,6 +1028,7 @@ def validate_settings(settings):
             or not isinstance(settings["vsync"], bool)
             or settings.get("wb_gpu") is not None and type(settings["wb_gpu"]) is not bool
             or not isinstance(settings["vibration"], bool)
+            or not isinstance(settings["sync_target_fence"], bool) or not isinstance(settings["completion_wake"], bool)
             or not isinstance(settings["fps_counter"], bool) or settings["fps_counter_corner"] not in FPS_COUNTER_CORNERS
             or settings["mouse_camera"] is not None and type(settings["mouse_camera"]) is not bool
             or settings["mouse_sensitivity"] is not None and (
