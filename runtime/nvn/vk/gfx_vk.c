@@ -39,12 +39,8 @@ static void ctl_passdump(long n) { vkr_passdump_next(n); VKLOG("DM_CTL passdump:
 static BOOL CALLBACK start(PINIT_ONCE o, PVOID p, PVOID *c) {
     (void)o; (void)p; (void)c;
     const char *e;
-#ifdef NDEBUG
-    int validation = 0;
-#else
-    int validation = 1;   // debug builds validate (docs/m5-vulkan.md §2)
-#endif
-    if ((e = getenv("NXRT_VK_VALIDATION"))) validation = atoi(e) != 0;
+    const char *validation_option = getenv("NXRT_VK_VALIDATION");
+    int validation = validation_option && !strcmp(validation_option, "1");
     int headless = (e = getenv("NXRT_VK_HEADLESS")) && atoi(e);
     int mode = VKP_FIFO;
     if ((e = getenv("NXRT_VK_PRESENT"))) mode = !strcmp(e, "mailbox") ? VKP_MAILBOX : !strcmp(e, "immediate") ? VKP_IMMEDIATE : VKP_FIFO;

@@ -9,6 +9,7 @@
 
 ## Runtime and settings
 
+- Vulkan validation is off by default for direct launches, Liftoff and RecompLauncher on Windows and Linux. Set `NXRT_VK_VALIDATION=1` in the launch environment to opt in when the validation layer is installed. [Issue #45](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45)
 - The FPS counter is off by default. Enable it in Liftoff or F10 and choose one of four corners. It counts successful Vulkan presents and works through the shared Windows and X11 present path.
 - F10 opens PC Settings on Windows and X11. On a controller, press L + R + Plus. Window mode and size changes revert after 15 seconds unless kept. VSync changes recreate the presentation swapchain.
 - The renderer retains occlusion query results when one Vulkan query pool fills. The Deep Matter Caves progression blocker remains open until a checkpoint run opens the door and advances the objective.

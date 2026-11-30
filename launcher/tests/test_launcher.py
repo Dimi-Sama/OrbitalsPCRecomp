@@ -256,6 +256,17 @@ class LocalStateTest(unittest.TestCase):
                 _, env = core.launch_options(game, run, self.root / "cache", self.profiles.settings)
                 self.assertEqual({key: env[key] for key in config}, config)
 
+    def test_vulkan_validation_requires_explicit_opt_in(self):
+        game = core.installation(self.native)
+        for value, expected in ((None, "0"), ("0", "0"), ("1", "1"), ("bad", "0")):
+            with self.subTest(value=value), patch.dict(core.os.environ):
+                if value is None:
+                    core.os.environ.pop("NXRT_VK_VALIDATION", None)
+                else:
+                    core.os.environ["NXRT_VK_VALIDATION"] = value
+                _, env = core.launch_options(game, self.root / "run", self.root / "cache", self.profiles.settings)
+                self.assertEqual(env["NXRT_VK_VALIDATION"], expected)
+
     def test_flight_recorder_is_off_for_players_unless_asked(self):
         game = core.installation(self.native)
         run = self.root / "run"

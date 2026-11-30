@@ -763,6 +763,7 @@ def launch_options(game, run, cache, settings):
                SWR_FPS_COUNTER_CORNER=str(FPS_COUNTER_CORNERS.index(settings["fps_counter_corner"])),
                NXRT_SHADER_CACHE=str(cache / "cache"), NXRT_VK_CACHE_DIR=str(cache / "vk"),
                NXRT_VK_WB_GPU=gpu_writeback_mode(settings),
+               NXRT_VK_VALIDATION="1" if os.environ.get("NXRT_VK_VALIDATION") == "1" else "0",
                # The flight recorder (the last 120 frames and every draw, for F5 / gamectl captures) is a development tool: ~440 MB of host memory
                # and a frame copy each present. Off for players; NXRT_VK_FLIGHT=1 in the environment keeps it
                NXRT_VK_FLIGHT=os.environ.get("NXRT_VK_FLIGHT", "0"))
