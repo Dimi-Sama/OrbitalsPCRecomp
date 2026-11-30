@@ -1,11 +1,11 @@
 /* Orbitals PC Recomp. GNU AGPL v3.0 with the additional terms of NOTICE.txt. */
 /* Included by backend_x11.c. The window, saved settings and input drain belong to video_poll. */
-enum PcRow { PC_DISPLAY, PC_SIZE, PC_VSYNC, PC_SCENE, PC_FOV, PC_COUNTER, PC_CORNER, PC_VOLUME, PC_ROWS };
-static const char *const pc_keys[] = {"borderless","window_height","vsync","scene_height","fov","fps_counter","fps_counter_corner","volume"};
-static const char *const pc_labels[] = {"Window mode","Window resolution","VSync","3D resolution","Field of view","FPS counter","Counter position","Master volume"};
+enum PcRow { PC_DISPLAY, PC_SIZE, PC_TV, PC_VSYNC, PC_SCENE, PC_FOV, PC_COUNTER, PC_CORNER, PC_VOLUME, PC_ROWS };
+static const char *const pc_keys[] = {"borderless","window_height","tv_resolution","vsync","scene_height","fov","fps_counter","fps_counter_corner","volume"};
+static const char *const pc_labels[] = {"Window mode","Window resolution","TV resolution","VSync","3D resolution","Field of view","FPS counter","Counter position","Master volume"};
 static const char *const pc_corners[] = {"Top left","Top right","Bottom left","Bottom right"};
 static const int pc_sizes[] = {540,720,900,1080};
-static int pc_saved[PC_ROWS] = {-1,-1,-1,-1,-1,-1,-1,-1};
+static int pc_saved[PC_ROWS] = {-1,-1,-1,-1,-1,-1,-1,-1,-1};
 static char pc_path[sizeof g_exedir+32];
 static Window pc_window;
 static Cursor pc_cursor;
@@ -18,6 +18,9 @@ void orbitals_camera_fov(int pct);
 int orbitals_camera_fov_get(void);
 int orbitals_camera_available(void);
 int orbitals_camera_fov_from_ini(void);
+int orbitals_display_available(void);
+void orbitals_display_request(int w,int h);
+static const int pc_tv_sizes[][2]={{1920,1080},{2560,1440},{3840,2160},{2560,1080},{3440,1440},{3840,1080},{5120,1440}};
 
 static int pc_valid(enum PcRow row, int value){
   switch(row){
@@ -99,6 +102,7 @@ static int pc_enabled(int row){
   if(row==PC_SIZE) return !g_fullscreen;
   if(row==PC_VSYNC || row==PC_COUNTER) return g_gpu_nvn;
   if(row==PC_SCENE) return orbitals_scene_available();
+  if(row==PC_TV) return orbitals_display_available();
   if(row==PC_FOV) return orbitals_camera_available();
   if(row==PC_CORNER) return g_gpu_nvn && pc_fps_counter;
   if(row==PC_VOLUME){ const char* mute=getenv("SWR_AUDIO_MUTE"); return !mute || *mute!='1'; }
@@ -108,6 +112,10 @@ static void pc_value(int row,char* value,size_t size){
   switch(row){
   case PC_DISPLAY: snprintf(value,size,"%s",g_fullscreen?"Borderless":"Windowed"); break;
   case PC_SIZE: snprintf(value,size,"%d x %d",g_ww,g_wh); break;
+  case PC_TV:
+    if(!orbitals_display_available()) snprintf(value,size,"Unavailable for this build");
+    else snprintf(value,size,"%d x %d (this session)",g_display_w? g_display_w : 1920,g_display_h? g_display_h : 1080);
+    break;
   case PC_VSYNC: snprintf(value,size,"%s",!g_gpu_nvn?"Unavailable":pc_vsync?"On":"Off"); break;
   case PC_SCENE: {
     int h=orbitals_scene_requested();
@@ -195,6 +203,14 @@ static void pc_change(int direction){
     pc_display.deadline=plat_ns()+15000000000ull;
   }else{
     switch(pc_row){
+    case PC_TV: {
+      int n=(int)(sizeof pc_tv_sizes/sizeof *pc_tv_sizes), at=0, w=g_display_w? g_display_w : 1920, h=g_display_h? g_display_h : 1080;
+      for(int i=0;i<n;i++) if(pc_tv_sizes[i][0]==w && pc_tv_sizes[i][1]==h) at=i;
+      at=(at+direction+n)%n;
+      orbitals_display_request(pc_tv_sizes[at][0],pc_tv_sizes[at][1]);
+      pc_paint();
+      return;   /* this session only */
+    }
     case PC_VSYNC: value=pc_vsync=!pc_vsync; nvn_vsync_set(value); break;
     case PC_SCENE: value=pc_cycle(orbitals_scene_requested(),direction,1); orbitals_scene_request(value); break;
     case PC_FOV: orbitals_camera_fov(orbitals_camera_fov_get()+5*direction); value=orbitals_camera_fov_get(); break;

@@ -2,9 +2,9 @@
 /* Included by backend_win32.c. The panel and its preferences belong to the window thread. */
 #include <windowsx.h>
 
-enum { SETTINGS_MESSAGE=WM_APP+9, SETTINGS_MENU=0x1C10, SETTINGS_REVERT_TIMER=0x1C11, SETTINGS_WIDTH=640, SETTINGS_HEIGHT=540,
+enum { SETTINGS_MESSAGE=WM_APP+9, SETTINGS_MENU=0x1C10, SETTINGS_REVERT_TIMER=0x1C11, SETTINGS_WIDTH=640, SETTINGS_HEIGHT=620,
        SETTINGS_ROWS_Y=150, SETTINGS_ROW_STEP=82, SETTINGS_ROW_HEIGHT=72, SETTINGS_FROM_GAME=0x10000 };
-enum SettingsRow { SET_DISPLAY, SET_SIZE, SET_VSYNC, SET_FPS, SET_SCENE, SET_FOV, SET_FPS_COUNTER, SET_FPS_CORNER, SET_VOLUME, SET_KEYBOARD, SET_MOUSE, SET_MOUSE_SENSITIVITY, SET_VIBRATION };
+enum SettingsRow { SET_DISPLAY, SET_SIZE, SET_TV, SET_VSYNC, SET_FPS, SET_SCENE, SET_FOV, SET_FPS_COUNTER, SET_FPS_CORNER, SET_VOLUME, SET_KEYBOARD, SET_MOUSE, SET_MOUSE_SENSITIVITY, SET_VIBRATION };
 
 static HWND settings_window;
 static int settings_tab, settings_row, settings_saved_size, settings_vsync, settings_fps, settings_audio_muted;
@@ -19,13 +19,14 @@ static struct {
 } settings_display;
 static const char* const settings_tabs[]={"Display","Graphics","Audio","Controls"};
 static const int settings_first[]={SET_DISPLAY,SET_SCENE,SET_VOLUME,SET_KEYBOARD,SET_VIBRATION+1};
-static const char* const settings_keys[]={"borderless","window_height","vsync","fps","scene_height","fov","fps_counter","fps_counter_corner","volume","keyboard","mouse","mouse_sensitivity","vibration"};
+static const char* const settings_keys[]={"borderless","window_height","tv_resolution","vsync","fps","scene_height","fov","fps_counter","fps_counter_corner","volume","keyboard","mouse","mouse_sensitivity","vibration"};
 static const char* const settings_names[]={
-  "Window mode","Window resolution","VSync","Frame rate","3D resolution","Field of view","FPS counter","Counter position","Master volume","Keyboard player","Right stick","Mouse sensitivity","Vibration"
+  "Window mode","Window resolution","TV resolution","VSync","Frame rate","3D resolution","Field of view","FPS counter","Counter position","Master volume","Keyboard player","Right stick","Mouse sensitivity","Vibration"
 };
 static const char* const settings_details[]={
   "Switch between a resizable window and the full display.",
   "Set the window's client area in pixels.",
+  "Change the game's own resolution while playing (this session; the launcher sets the start).",
   "Change Vulkan presentation mode while the game runs.",
   "60 FPS is experimental. Restart required.",
   "Set the resolution of the 3D scene.",
@@ -39,6 +40,9 @@ static const char* const settings_details[]={
   "Send vibration to compatible controllers."
 };
 static const int settings_window_sizes[]={540,720,900,1080};
+static const int settings_tv_sizes[][2]={{1920,1080},{2560,1440},{3840,2160},{2560,1080},{3440,1440},{3840,1080},{5120,1440}};
+int orbitals_display_available(void);
+void orbitals_display_request(int w,int h);
 static const int settings_frame_rates[]={0,30,60};
 enum FpsCorner { FPS_TOP_LEFT, FPS_TOP_RIGHT, FPS_BOTTOM_LEFT, FPS_BOTTOM_RIGHT };
 static const char* const settings_corner_names[]={"Top left","Top right","Bottom left","Bottom right"};
@@ -115,6 +119,7 @@ static int settings_cycle(const int* choices, int count, int current, int direct
 static int settings_enabled(enum SettingsRow row){
   if(row==SET_SIZE) return !g_fullscreen && !IsZoomed(g_hwnd);
   if(row==SET_SCENE) return orbitals_scene_available();
+  if(row==SET_TV) return orbitals_display_available();
   if(row==SET_FOV) return orbitals_camera_available();
   if(row==SET_VOLUME) return !settings_audio_muted;
   if(row==SET_MOUSE_SENSITIVITY) return g_mouse_mode;
@@ -127,6 +132,11 @@ static void settings_value(enum SettingsRow row, char* text, size_t size){
   switch(row){
   case SET_DISPLAY: snprintf(text,size,"%s",g_fullscreen?"Borderless":"Windowed"); break;
   case SET_SIZE: snprintf(text,size,"%d x %d",g_ww,g_wh); break;
+  case SET_TV:
+    if(!orbitals_display_available()) snprintf(text,size,"Unavailable");
+    else snprintf(text,size,"%d x %d%s",g_display_w? g_display_w : 1920,g_display_h? g_display_h : 1080,
+                  (g_display_w? g_display_w : 1920)*9>(g_display_h? g_display_h : 1080)*16? " (wide)" : "");
+    break;
   case SET_VSYNC: snprintf(text,size,"%s",settings_enabled(row)?(settings_vsync?"On":"Off"):"Unavailable"); break;
   case SET_FPS:
     snprintf(text,size,"%s",!settings_enabled(row)?"Unavailable":settings_fps==60?"60 experimental":
@@ -200,6 +210,14 @@ static void settings_change(enum SettingsRow row, int direction){
     g_requested_outer_h=rect.bottom-rect.top;
     if(!SetWindowPos(g_hwnd,NULL,0,0,g_requested_outer_w,g_requested_outer_h,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE)) return;
     break;
+  }
+  case SET_TV: {
+    int n=(int)(sizeof settings_tv_sizes/sizeof *settings_tv_sizes), at=0, w=g_display_w? g_display_w : 1920, h=g_display_h? g_display_h : 1080;
+    for(int i=0;i<n;i++) if(settings_tv_sizes[i][0]==w && settings_tv_sizes[i][1]==h) at=i;
+    at=(at+direction+n)%n;
+    orbitals_display_request(settings_tv_sizes[at][0],settings_tv_sizes[at][1]);
+    InvalidateRect(settings_window,NULL,FALSE);
+    return;   /* this session only */
   }
   case SET_VSYNC: value=settings_vsync=!settings_vsync; nvn_vsync_set(value); break;
   case SET_FPS:
@@ -311,12 +329,12 @@ static void settings_paint(HWND window){
     char countdown[80];
     ULONGLONG now=GetTickCount64(), left=settings_display.deadline>now?settings_display.deadline-now:0;
     snprintf(countdown,sizeof countdown,"Keep display changes? Reverting in %llu s.",(unsigned long long)(left+999)/1000);
-    cw_text(buffer,small,countdown,28,503,350,28,DT_LEFT,text);
-    cw_rect(buffer,376,500,110,32,selected);
-    cw_text(buffer,small,"Keep (Enter)",376,500,110,32,DT_CENTER,accent);
-    cw_rect(buffer,496,500,116,32,surface);
-    cw_text(buffer,small,"Revert (Esc)",496,500,116,32,DT_CENTER,text);
-  }else cw_text(buffer,small,"Arrows / D-pad   Adjust     Tab / L / R   Category     Esc / East button   Close",28,503,584,28,DT_LEFT,muted);
+    cw_text(buffer,small,countdown,28,583,350,28,DT_LEFT,text);
+    cw_rect(buffer,376,580,110,32,selected);
+    cw_text(buffer,small,"Keep (Enter)",376,580,110,32,DT_CENTER,accent);
+    cw_rect(buffer,496,580,116,32,surface);
+    cw_text(buffer,small,"Revert (Esc)",496,580,116,32,DT_CENTER,text);
+  }else cw_text(buffer,small,"Arrows / D-pad   Adjust     Tab / L / R   Category     Esc / East button   Close",28,583,584,28,DT_LEFT,muted);
   StretchBlt(output,0,0,client.right,client.bottom,buffer,0,0,SETTINGS_WIDTH,SETTINGS_HEIGHT,SRCCOPY);
   SelectObject(buffer,old_font);
   DeleteObject(title); DeleteObject(body); DeleteObject(small);
@@ -378,8 +396,8 @@ static LRESULT CALLBACK settings_proc(HWND window,UINT message,WPARAM key,LPARAM
     if(!rect.right || !rect.bottom) return 0;
     int x=GET_X_LPARAM(data)*SETTINGS_WIDTH/rect.right, y=GET_Y_LPARAM(data)*SETTINGS_HEIGHT/rect.bottom;
     if(settings_display.deadline){
-      if(y>=500 && y<532 && x>=376 && x<486) settings_display_finish(1);
-      else if(y>=500 && y<532 && x>=496 && x<612) settings_display_finish(0);
+      if(y>=580 && y<612 && x>=376 && x<486) settings_display_finish(1);
+      else if(y>=580 && y<612 && x>=496 && x<612) settings_display_finish(0);
       return 0;
     }
     if(y>=28 && y<62 && x>=544 && x<612) settings_close();
