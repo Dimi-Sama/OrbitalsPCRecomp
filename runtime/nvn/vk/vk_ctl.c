@@ -119,6 +119,10 @@ static void command(char *line, char *o, size_t cap) {
     else if (!strcmp(c, "set") && ac > 2) { sw_set(av[1], atoi(av[2])); R("%s = %d\n", av[1], vkc_int(av[1], 0)); }
     else if (!strcmp(c, "get") && ac > 1) { sw_t *s = sw_find(av[1]); if (s) R("%s = %d\n", s->name, s->v); else R("%s has not been used yet\n", av[1]); }
     else if (!strcmp(c, "switches")) { for (LONG i = 0; i < g_nsw; i++) R("%s = %d\n", g_sw[i].name, g_sw[i].v); }
+    else if (!strcmp(c, "display") && ac > 1) {   // display WxH: the TV resolution while playing (orbitals_display_request)
+        extern void orbitals_display_request(int, int); int w = 0, h = 0;
+        if (sscanf(av[1], "%dx%d", &w, &h) == 2) { orbitals_display_request(w, h); R("requested %dx%d\n", w, h); } else R("display WxH\n");
+    }
     else if (!strcmp(c, "shot")) { vks_shot_request(ac > 1 ? av[1] : ""); R("the next present\n"); }
     else if (!strcmp(c, "gputime")) { vkr_gputime_next(); R("in the log\n"); }
     else if (!strcmp(c, "passdump")) { vkr_passdump_next(ac > 1 ? atol(av[1]) : 1); R("in the log\n"); }

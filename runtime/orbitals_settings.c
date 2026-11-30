@@ -63,14 +63,27 @@ static GuestFn parse_res_orig;
 static void orbitals_parse_res(CPU* c,u64 pc){
   u64 px=c->x[1], py=c->x[2];
   parse_res_orig(c,pc);
-  if(c->pc!=c->x[30] || !(c->x[0]&1) || !guest_span_writable(px,4,4) || !guest_span_writable(py,4,4)) return;
+  if(!g_opt_display_h || c->pc!=c->x[30] || !(c->x[0]&1) || !guest_span_writable(px,4,4) || !guest_span_writable(py,4,4)) return;
   if(gr32(px)!=1920 || gr32(py)!=1080) return;
   u32 w=(u32)g_opt_display_w, h=(u32)g_opt_display_h;
   memcpy(GP(px),&w,sizeof w);
   memcpy(GP(py),&h,sizeof h);
-  static unsigned reported;
-  if(!__atomic_exchange_n(&reported,1,__ATOMIC_RELAXED))
+  static u32 reported_w, reported_h;
+  if(w!=reported_w || h!=reported_h){
+    reported_w=w; reported_h=h;
     LOG("Orbitals: system resolution 1920x1080 -> %ux%u (display_resolution)\n",w,h);
+  }
+}
+
+/* display_resolution while playing: the next r.SetRes the game applies gets it (orbitals_parse_res) */
+static GuestFn setres_sink_orig;
+int orbitals_display_available(void){ return parse_res_orig!=NULL || setres_sink_orig!=NULL; }
+void orbitals_display_request(int w,int h){
+  extern void svc_display_changed(void);
+  if(!orbitals_display_available() || w<1280 || h<720 || w>7680 || h>4320) return;
+  g_opt_display_w=w; g_opt_display_h=h; g_display_w=w; g_display_h=h;
+  LOG("Orbitals: TV resolution %dx%d requested while playing\n",w,h);
+  svc_display_changed();
 }
 
 /* SWR_MODULE_INTERFACE_BEGIN */
@@ -88,6 +101,88 @@ static void orbitals_parse_res_install(const SwrModInfo* mod){
   LOG("Orbitals: TV resolution %dx%d bound to r.SetRes\n",g_opt_display_w,g_opt_display_h);
 }
 /* SWR_MODULE_INTERFACE_END */
+
+/* Without display_resolution at launch, the same binding (outside the module interface, which the AOT contract
+   covers), so the TV resolution can change while playing; orbitals_parse_res passes 1920x1080 through until then */
+static void orbitals_parse_res_live(const SwrModInfo* mod){
+  if(g_opt_display_h || !g_opt_docked || parse_res_orig || PARSE_RES<mod->text_off || PARSE_RES-mod->text_off+8>mod->text_size) return;
+  u64 pc=mod->base+PARSE_RES;
+  if(pc<g_code_lo || pc>=g_code_hi || !guest_span_readable(pc,8,4)) return;
+  if(gr32(pc)!=SWR_ORBITALS_PARSE_RES_INSN1 || gr32(pc+4)!=SWR_ORBITALS_PARSE_RES_INSN2) return;
+  GuestFn* entry=&g_disp[(pc-g_code_lo)/4];
+  if(!*entry || *entry==orbitals_parse_res || !code_dynamic_call(pc)) return;
+  parse_res_orig=*entry;
+  *entry=orbitals_parse_res;
+  LOG("Orbitals: TV resolution 1920x1080 bound to r.SetRes (it can change while playing)\n");
+}
+
+/* Game 1.0.5 has no r.SetRes binding in its code. Its r.SetRes console sink (0xb5f4820, registered by 0xb5f4850, so
+   reached through the dispatch table) copies the variable with IConsoleVariable::GetString (a virtual call) into a
+   temporary FString and parses it (0xb5f3360). The GetString implementation's dispatch entry is wrapped once the variable
+   exists; when it returns to the sink (0xb5f3f0c) with 1920x1080 and a TV resolution is requested, the copy says the
+   requested one. Only that temporary copy changes. */
+typedef struct { u8 build_id[16]; u32 sink, site, cvar; u32 sink_insn, site_insn0, site_insn1; } OrbitalsSetResLayout;
+static const OrbitalsSetResLayout setres_layouts[]={
+  {{0xd6,0xef,0xcc,0x0a,0x51,0xc1,0xc7,0x92,0xe1,0xa8,0x3d,0x98,0x60,0x77,0xce,0x97},
+    0x35d3820,0x35d2f0c,0x9cd4ee8,0xd503237f,0xd63f0120,0xd0033808},
+};
+static GuestFn setres_get_orig;
+static u64 setres_site, setres_cvar;
+
+static void orbitals_setres_get(CPU* c,u64 pc){
+  u64 lr=c->x[30], out=c->x[8];
+  setres_get_orig(c,pc);
+  if(lr!=setres_site || c->pc!=lr || !g_opt_display_h || !guest_span_readable(out,16,8)) return;
+  u64 data=gr64(out); i32 num=(i32)gr32(out+8);
+  if(num!=10 || !guest_span_writable(data,20,2)) return;   /* "1920x1080" and its terminator, UTF-16 */
+  static const char from[]="1920x1080";
+  for(int i=0;i<9;i++) if(*(u16*)GP(data+2u*i)!=(u16)from[i]) return;
+  char to[16]; int n=snprintf(to,sizeof to,"%dx%d",g_opt_display_w,g_opt_display_h);
+  if(n<3 || n>9) return;
+  for(int i=0;i<=n;i++){ u16 ch=(u16)(i<n? to[i] : 0); memcpy(GP(data+2u*i),&ch,2); }
+  static int reported_w, reported_h;
+  if(reported_w!=g_opt_display_w || reported_h!=g_opt_display_h){
+    reported_w=g_opt_display_w; reported_h=g_opt_display_h;
+    LOG("Orbitals: system resolution 1920x1080 -> %s (display_resolution, r.SetRes sink)\n",to);
+  }
+}
+
+static void orbitals_setres_sink(CPU* c,u64 pc){
+  if(!setres_get_orig && guest_span_readable(setres_cvar,8,8)){
+    u64 cvar=gr64(setres_cvar), vt=cvar && guest_span_readable(cvar,8,8)? gr64(cvar) : 0;
+    u64 fn=vt && guest_span_readable(vt+216,8,8)? gr64(vt+216) : 0;
+    if(fn>=g_code_lo && fn<g_code_hi && !(fn&3)){
+      GuestFn* entry=&g_disp[(fn-g_code_lo)/4];
+      extern GuestFn swr_interp_entry;
+      if(*entry!=orbitals_setres_get){ setres_get_orig=*entry? *entry : swr_interp_entry; *entry=orbitals_setres_get; LOG("Orbitals: TV resolution bound to the r.SetRes sink\n"); }
+    }
+  }
+  setres_sink_orig(c,pc);
+}
+
+static void orbitals_setres_install(const SwrModInfo* mod){
+  if(!g_opt_docked || parse_res_orig || setres_sink_orig) return;
+  for(unsigned j=0;j<sizeof setres_layouts/sizeof setres_layouts[0];j++){
+    const OrbitalsSetResLayout* l=&setres_layouts[j];
+    if(memcmp(mod->build_id,l->build_id,sizeof l->build_id)) continue;
+    if(l->sink<mod->text_off || l->sink-mod->text_off+4>mod->text_size || l->site-mod->text_off+4>mod->text_size){
+      LOG("Orbitals: r.SetRes sink outside the code (text %llx+%llx)\n",(unsigned long long)mod->text_off,(unsigned long long)mod->text_size); return; }
+    u64 sink=mod->base+l->sink, site=mod->base+l->site;   /* the variable's pointer is in .bss, checked when the sink runs */
+    if(!guest_span_readable(sink,4,4) || !guest_span_readable(site-4,8,4) ||
+       gr32(sink)!=l->sink_insn || gr32(site-4)!=l->site_insn0 || gr32(site)!=l->site_insn1){
+      LOG("Orbitals: the r.SetRes sink of this game build does not match (TV resolution unchanged)\n"); return; }
+    if(sink<g_code_lo || sink>=g_code_hi){ LOG("Orbitals: r.SetRes sink outside the recompiled code\n"); return; }
+    GuestFn* entry=&g_disp[(sink-g_code_lo)/4];
+    extern GuestFn swr_interp_entry;
+    setres_site=site; setres_cvar=mod->base+l->cvar;
+    setres_sink_orig=*entry? *entry : swr_interp_entry;   /* not a listed entry: the interpreter runs it */
+    *entry=orbitals_setres_sink;
+    LOG("Orbitals: TV resolution %dx%d through the r.SetRes sink (it can change while playing)\n",
+        g_opt_display_h? g_opt_display_w : 1920,g_opt_display_h? g_opt_display_h : 1080);
+    return;
+  }
+  LOG("Orbitals: no r.SetRes sink layout for this game build\n");
+}
 
 static u64 orbitals_scene_slot(const SwrModInfo* mod, const OrbitalsSceneLayout* layout){
   if(layout->load<mod->text_off || layout->load-mod->text_off+12>mod->text_size ||
@@ -110,6 +205,7 @@ void orbitals_scene_init(void){
       orbitals_widget_install(mod);
 #endif
       orbitals_parse_res_install(mod);
+      orbitals_parse_res_live(mod);
       if(g_opt_docked && g_opt_display_h && !parse_res_orig)
         WARN("Orbitals: the requested TV resolution could not be bound to this module. Rebuild code if it came from an older kit.\n");
       { extern void orbitals_input_install(const SwrModInfo*); orbitals_input_install(mod); }
@@ -123,8 +219,11 @@ void orbitals_scene_init(void){
     }
     break;
   }
-  if(g_opt_docked && g_opt_display_h && !base_build)
-    WARN("Orbitals: native TV resolution changes are unavailable for this game build. The game uses its original TV resolution.\n");
+  if(g_opt_docked && !base_build){
+    for(u32 i=0;i<g_mod->nmods;i++) if(!strcmp(g_mod->mods[i].name,"main")) orbitals_setres_install(&g_mod->mods[i]);
+    if(setres_sink_orig && g_opt_display_h){ g_display_w=g_opt_display_w; g_display_h=g_opt_display_h; }
+    else if(g_opt_display_h) WARN("Orbitals: native TV resolution changes are unavailable for this game build. The game uses its original TV resolution.\n");
+  }
 }
 
 int orbitals_scene_available(void){ return scene_slot!=0; }
