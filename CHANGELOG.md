@@ -9,6 +9,9 @@ First community test build is `v0.1.7-preview.1`.
 [Draft release notes](docs/RELEASE_NOTES_v0.1.7.md) · [Validation and settings compatibility](docs/VALIDATION_v0.1.7.md)
 
 - Vulkan validation is off by default on Windows and Linux. Set `NXRT_VK_VALIDATION=1` before launching to request the installed diagnostic layer. Thanks to [overling](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45) for profiling the overhead.
+- Saves show their real date instead of 01/01/1970. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/46).
+- Liftoff's Diagnostics settings gain two opt-in GPU synchronization tests, "Wait on the GPU target fence" and "Wake the completion thread", for players with slow frame pacing ([#11](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11)).
+- The Windows log lists every gamepad SDL offers, with its VID:PID ([#34](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/34)).
 - AMD proprietary Windows drivers with at least 6 GiB of device-local memory retain Vulkan command pool memory at reset. Explicit A/B overrides are available in Liftoff. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/37).
 - Fixed the installation folder picker. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/25).
 - Liftoff previews a NUP's game, publisher, packages and display versions, and explains when the base game is required. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/26).

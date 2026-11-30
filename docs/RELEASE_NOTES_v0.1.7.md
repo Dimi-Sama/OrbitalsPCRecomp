@@ -15,6 +15,10 @@
 - The renderer retains occlusion query results when one Vulkan query pool fills. The Deep Matter Caves progression blocker remains open until a checkpoint run opens the door and advances the objective.
 - Live 3D scale works with the base game and game update 1.0.5 and is reapplied when the game replaces its viewport setting. TV aspect ratio, graphics presets, upscale and pacing choices apply on the next launch.
 - An opt-in Vulkan capture records why draws were skipped and marks whether indirect arguments came from the GPU. This helps investigate the invisible tether.
+- Saves are stamped with the real date and time. The continue screen showed 01/01/1970 before. [PR #46](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/46)
+- Settings > General > Diagnostics adds two opt-in tests for slow GPU synchronization: "Wait on the GPU target fence" (60 FPS experimental) and "Wake the completion thread". Both are off by default and recorded in diagnostic reports. [Issue #11](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11)
+- The Windows log lists every gamepad SDL offers, with its VID:PID, to diagnose wireless receivers. [Issue #34](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/34)
+- Known limitation: the game produces at most one audio buffer ring (2,048 frames) per game frame. Below about 24 FPS, for example co-op on a Steam Deck, the sound has short gaps. [Issue #36](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/36)
 - Audio output attempts to reopen the default device if the backend stops consuming samples or rejects a write. Logs include device format, queue depth and underruns. The reported Bluetooth, cinematic timing and gameplay echo problems remain open.
 
 ## Command pool memory on AMD Windows
@@ -29,4 +33,5 @@ Compatible v0.1.6 game modules can use the quick update. Liftoff checks the exec
 
 - **pherrymason** contributed the installation folder fix, NUP preview and cross-platform launcher checks. [PR #25](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/25) · [PR #26](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/26) · [PR #27](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/27)
 - **mario841859784** diagnosed and fixed the NUP metadata offset handling. [PR #30](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/30)
+- **pherrymason** fixed the save dates. [PR #46](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/46)
 - **KingsmanZer0** contributed the in-game FPS settings and Vulkan present overlay. [Issue #23](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/23)
