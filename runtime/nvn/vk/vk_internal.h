@@ -52,6 +52,7 @@ typedef struct {
     uint32_t max_push_desc;                   // VK_KHR_push_descriptor: maxPushDescriptors (0 without the extension)
     int shared_volatile;                      // make translated shared-memory accesses volatile (vkspv_volatile_shared)
     int cb_keep;                              // command pools keep their memory at reset (vk_submit.c slot_take; NXRT_VK_CB_RELEASE)
+    int wbd_auto;                             // dispatch snapshots in device memory by default (vk_mem.c wbd_on; NXRT_VK_WB_BASE_DEVICE)
     int warp_sync;                            // scoped workaround for the particle sort (vk_shader.c)
     vk_no_contraction no_contraction;         // arithmetic precision workaround for materials and world-space transforms
     VkShaderStageFlags sg32_stages;           // stages eligible for 32 lanes (requiredSubgroupSize), as NVN's: 0 = none

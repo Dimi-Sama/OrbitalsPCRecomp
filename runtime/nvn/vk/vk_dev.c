@@ -390,6 +390,13 @@ int vk_dev_open(const vk_dev_opts *o, const char *const *inst_exts, uint32_t n_i
         if (!cr_set) g_vk.cb_keep = dp.driverID == VK_DRIVER_ID_AMD_PROPRIETARY && local >= (6ull << 30);
 #endif
         VKLOG("command pools: memory %s at reset%s", g_vk.cb_keep ? "kept" : "released", cr_set ? " (NXRT_VK_CB_RELEASE)" : ""); }
+      // Dispatch write-back snapshots in device memory (vk_mem.c): the ~47 MB a frame of guest memory no longer goes through the CPU and PCIe.
+      // RTX 5070 Laptop, 1.0.5 co-op uncapped: 1080p 54.2 -> 58.0 FPS (two baseline runs), 540p 57.5 -> 58.9 FPS with p99 29.6 -> 23.5 ms;
+      // wb_gpu 2 compared 3.9 M ranges with the CPU's comparison, 0 blocks differing. It takes a 256 MB ring: on by default on NVIDIA discrete
+      // GPUs with 6 GB or more. Other GPUs (AMD, Intel, the Steam Deck) keep host snapshots until measured there. NXRT_VK_WB_BASE_DEVICE=0 / 1 decides
+      { VkDeviceSize local = 0;
+        for (uint32_t i = 0; i < g_vk.memp.memoryHeapCount; i++) if ((g_vk.memp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && g_vk.memp.memoryHeaps[i].size > local) local = g_vk.memp.memoryHeaps[i].size;
+        g_vk.wbd_auto = nvidia && g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU && local >= (6ull << 30); }
       const char *warp = getenv("NXRT_VK_WARP_SYNC"), *contract = getenv("NXRT_VK_NO_CONTRACT");
       int warp_override = warp && (!strcmp(warp, "0") || !strcmp(warp, "1"));
       int warp_requested = warp_override ? *warp == '1' : nvidia;
