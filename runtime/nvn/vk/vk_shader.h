@@ -44,7 +44,7 @@ typedef struct vks_shader {
     uint32_t *words; size_t nwords;                         // the module as created (vertex shaders: the source of their input variants)
     struct vks_shader *base;                                // a variant's shader; NULL for one from the cache
     struct { uint64_t key; struct vks_shader *s; } var[8]; int nvar;
-    uint8_t dual, alpha, fs_flags;                          // a fragment variant: output 1 is Location 0 Index 1; the alpha test reads its push constants; what made it
+    uint8_t dual, alpha; uint32_t fs_flags;                          // a fragment variant: output 1 is Location 0 Index 1; the alpha test reads its push constants; what made it
     uint32_t vin_mask; uint8_t vin_ct[32];                  // a vertex input variant: what made it (the pipeline manifest names variants by these)
     uint8_t ds_reuse;                                       // vk_replay.c set_reusable: 0 not looked at yet, 1 its set may serve the next draw, 2 never
     uint8_t tbuf_rd_nofmt;                                  // how many texel buffer bindings it reads without a declared format (vksh_typed_variant)
@@ -71,7 +71,7 @@ const vks_shader *vksh_vin_variant(const vks_shader *vs, uint32_t mask, const ui
 // M6 phase B: a fragment shader for dual-source blending (VKSH_FS_DUAL: output 1 as target 0's second source) and / or the alpha test (VKSH_FS_ALPHA: colour 0's alpha
 // compared with the reference by NVN's function, both in fragment push constants {uint function; float reference;}, before each return; the fragment discarded when it
 // fails). The base shader when no variant can be made (logged once)
-enum { VKSH_FS_DUAL = 1, VKSH_FS_ALPHA = 2 };
+enum { VKSH_FS_DUAL = 1, VKSH_FS_ALPHA = 2, VKSH_FS_INT = 4 };   // VKSH_FS_INT: bits 8-15 / 16-23 = colour targets taking unsigned / signed integers
 const vks_shader *vksh_fs_variant(const vks_shader *fs, int flags);
 const vks_shader *vksh_id_variant(const vks_shader *fs);
 uint32_t *vkspv_dual_source(const uint32_t *words, size_t nwords, size_t *out_n);   // the edits themselves (tests): new words, or NULL

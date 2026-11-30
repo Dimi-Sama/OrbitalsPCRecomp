@@ -1536,6 +1536,11 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
         if (vkp_blend_is_src1(b0.src_rgb) || vkp_blend_is_src1(b0.dst_rgb) || vkp_blend_is_src1(b0.src_a) || vkp_blend_is_src1(b0.dst_a)) fsv |= VKSH_FS_DUAL;
     }
     if (sh[1] && S->color.alpha_func && S->color.alpha_func != NVN_ALPHA_FUNC_ALWAYS && (sh[1]->out_mask & 1) && !(P.ncolor && P.cv[0] && fmt_int_kind(P.cf[0]))) fsv |= VKSH_FS_ALPHA;
+    if (sh[1]) for (int i = 0; i < P.ncolor && i < 8; i++)   // a float colour into an integer target: the variant writes its bits as integers (vkspv_int_outputs)
+        if (P.cv[i] && (sh[1]->out_mask >> i & 1) && sh[1]->out_ct[i] == VKS_CT_FLOAT) {
+            int kind = fmt_int_kind(P.cf[i]);
+            if (kind) fsv |= VKSH_FS_INT | (kind == 1 ? 1 << (8 + i) : 1 << (16 + i));
+        }
     if (fsv) { sh[1] = vksh_fs_variant(sh[1], fsv); atest = sh[1]->alpha; }
     if (g_id_on && sh[1]) sh[1] = vksh_id_variant(sh[1]);
     // pipeline: what is not dynamic here
