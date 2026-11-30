@@ -135,6 +135,7 @@ void swr_fpcr_apply(CPU* c);
 static void thread_body(void* p){
   KThread* t=p; kthread_set(t); CPU* c=&t->cpu;
   __atomic_store_n(&t->host,plat_thread_self(),__ATOMIC_RELEASE);
+  { extern void plat_thread_name(const char*); char nm[32]; snprintf(nm,sizeof nm,"guest %llu",(unsigned long long)t->id); plat_thread_name(nm); }
   swr_fpcr_apply(c);
   LOGV("[thread %llu] starts at %llx\n",(unsigned long long)t->id,(unsigned long long)c->pc);
   for(;;){
