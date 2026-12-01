@@ -84,15 +84,40 @@ def tcc_b(cc):
     return ['-B', d] if os.path.isdir(os.path.join(d, 'include')) else []
 
 
+def is_zig(cc): return os.path.basename(cc).lower() in ('zig', 'zig.exe')
+
+
+# zig cc (Clang, optional: setup -Clang, Liftoff's Optimize compiled game): `zig cc -target <host> <args>` in place of `gcc <args>`. Its
+# caches go to a folder of this run, removed when the run ends: they would otherwise keep a second copy of every object (2.7 GB for the game)
+ZIG_TARGET = 'x86_64-windows-gnu' if os.name == 'nt' else 'x86_64-linux-gnu.2.34'
+_zig_cache = None
+
+
+def zig_cache():
+    global _zig_cache
+    if _zig_cache is None:
+        import atexit
+        _zig_cache = tempfile.mkdtemp(prefix='orbitals-zig-')
+        atexit.register(shutil.rmtree, _zig_cache, True)
+    return _zig_cache
+
+
+def cc_cmd(cmd):
+    return [cmd[0], 'cc', '-target', ZIG_TARGET, *cmd[1:]] if is_zig(cmd[0]) else list(cmd)
+
+
 def cc_env(cc):
     # a portable gcc runs cc1/as/ld from its own folder and needs its DLLs on PATH
     d = os.path.dirname(os.path.abspath(cc))
-    return dict(os.environ, PATH=d + os.pathsep + os.environ.get('PATH', ''))
+    env = dict(os.environ, PATH=d + os.pathsep + os.environ.get('PATH', ''))
+    if is_zig(cc):
+        env.update(ZIG_GLOBAL_CACHE_DIR=os.path.join(zig_cache(), 'global'), ZIG_LOCAL_CACHE_DIR=os.path.join(zig_cache(), 'local'))
+    return env
 
 
 def run_cc(cmd, cc, **kw):
     # compilers print in the console code page: never let a decode error hide the real message
-    r = subprocess.run(cmd, capture_output=True, text=True, errors='replace', env=cc_env(cc), **kw)
+    r = subprocess.run(cc_cmd(cmd), capture_output=True, text=True, errors='replace', env=cc_env(cc), **kw)
     return (r.stderr or r.stdout or 'exit code %d' % r.returncode) if r.returncode else None
 
 
@@ -196,7 +221,7 @@ def extra_cflags(cc, native=False):
 
 
 def compiler_output(cc, *args, **options):
-    return subprocess.check_output([cc, *args], env=cc_env(cc), stderr=subprocess.STDOUT, timeout=30,
+    return subprocess.check_output(cc_cmd([cc, *args]), env=cc_env(cc), stderr=subprocess.STDOUT, timeout=30,
                                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
                                    **options)
 
@@ -207,6 +232,8 @@ def compiler_identity(cc):
         commands.append(('target', '-dumpmachine'))
     identity = {name: compiler_output(cc, flag).decode(errors='replace').splitlines()[0] for name, flag in commands}
     identity['driver_sha256'] = module_build.file_hash(shutil.which(cc) or cc)
+    if is_zig(cc):
+        identity['driver'] = 'zig-cc'   # module_compiler_environment: the driver's fingerprint covers its built-in linker
     return identity
 
 

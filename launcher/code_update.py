@@ -88,6 +88,8 @@ def plan(game, source=None):
         return RECOMPILE
     cc = (core.REPO / "gcc/Library/bin/x86_64-w64-mingw32-gcc.exe" if core.WINDOWS
           else shutil.which("gcc"))
+    if module_clang(saved):   # compiled by Clang (Optimize compiled game): compared with the same compiler, else with what it recorded
+        cc = zig_path() if zig_path().is_file() else None
     try:
         flags = sw.extra_cflags("gcc")
         if flags:
@@ -243,7 +245,19 @@ def _check_native_pair(stage):
         raise core.LauncherError("The staged runtime refused the recompiled code. The current version can still be used.")
 
 
-def apply(game, choice, *, install_dir=None, on_progress=lambda *args: None, managed=None, cpu_flags=None, task=None):
+def module_clang(saved):
+    """Whether a compiled module was built by Clang (zig cc) on Windows (switchrecomp compiler_identity's driver)."""
+    try:
+        return core.WINDOWS and saved["inputs"]["compiler"].get("driver") == "zig-cc"
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
+def zig_path():
+    return core.REPO / "tools/linux-cross/zig-x86_64-windows-0.15.2/zig.exe"
+
+
+def apply(game, choice, *, install_dir=None, on_progress=lambda *args: None, managed=None, cpu_flags=None, task=None, clang=None):
     """Stage everything on the selected volume before replacing individual program files.
     cpu_flags: the processor level of a recompilation ([] portable, [cpu_level.LEVEL_FLAG]); None keeps the installed module's
     where this PC runs it."""
@@ -277,9 +291,12 @@ def apply(game, choice, *, install_dir=None, on_progress=lambda *args: None, man
                         saved_manifest = build.read_manifest(root / core.MODULE)
                         cpu_flags = cpu_level.module_flags(saved_manifest) if saved_manifest and cpu_level.module_runs_here(
                             saved_manifest) else []
+                    if clang is None:   # a recompilation keeps the installed module's compiler unless asked otherwise
+                        saved_manifest = build.read_manifest(root / core.MODULE)
+                        clang = bool(saved_manifest) and module_clang(saved_manifest)
                     if cpu_flags and not cpu_level.supports_v3():
                         raise core.LauncherError("This processor lacks AVX2: choose game code for any processor.")
-                    core.install_from_files(data, install_dir, on_progress, game_dir=stage, cflags=cpu_flags, task=task,
+                    core.install_from_files(data, install_dir, on_progress, game_dir=stage, cflags=cpu_flags, task=task, clang=clang,
                                             object_cache=root / "Orbitals_build/objects-v1")
                 assert_launchable(core.installation(stage), require_identity=True)
                 _check_native_pair(stage)

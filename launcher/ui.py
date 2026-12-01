@@ -384,8 +384,15 @@ class Launcher:
             self.set_game(updated)
             self.page_state.set("The game code is optimized and ready to play.")
 
+        compiler = dialogs.choose(self.root, "Which compiler?",
+                                  "GCC is the default. Clang (experimental) compiles the game code about 2 to 3 times faster with "
+                                  "less memory, and the game runs at the same speed. Clang is downloaded once (88 MB, checked).",
+                                  ("GCC", "Clang", "Cancel"))
+        if compiler not in (0, 1):
+            return
+        clang = compiler == 1
         self.background("Optimizing the compiled game…", lambda: code_update.apply(
-            game, code_update.RECOMPILE, cpu_flags=flags, task=self.task,
+            game, code_update.RECOMPILE, cpu_flags=flags, task=self.task, clang=clang,
             on_progress=lambda s, n, t: self.events.put(("progress", (s, n, t)))),
             done, demo="RECOMPILING ORBITALS", retry=self.optimize_game, stoppable=True)
 

@@ -1479,7 +1479,7 @@ def setup_log(install_dir=None):
 
 
 def install_from_files(game_data, install_dir=None, on_progress=lambda step, total, text: None, command=None, rebuild=False,
-                       *, game_dir=None, object_cache=None, cflags=(), task=None):
+                       *, game_dir=None, object_cache=None, cflags=(), task=None, clang=False):
     """Build from the player's ExeFS and RomFS and record progress in setup.log. `command` supplies a test installer.
     rebuild: recompile the game code even where a compiled one is already there (an update in place)."""
     game_data = Path(game_data).resolve()
@@ -1500,6 +1500,8 @@ def install_from_files(game_data, install_dir=None, on_progress=lambda step, tot
                 command[-2:-2] = ["-GameDir", str(game_dir)]
             if rebuild:
                 command[-2:-2] = ["-RebuildCode"]
+            if clang:   # Tools > Optimize compiled game: the game code compiled with Clang (zig cc)
+                command[-2:-2] = ["-Clang"]
         elif sys.platform.startswith("linux"):
             command = linux_install_command(game_data, install_dir, game_dir)
         else:

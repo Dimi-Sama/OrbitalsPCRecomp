@@ -1,0 +1,48 @@
+"""Clang (zig cc) as the optional game-code compiler: the driver, the setup switch and a module's compiler kept on recompilation."""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+import switchrecomp  # noqa: E402
+from launcher import code_update, core  # noqa: E402
+
+
+class ClangTest(unittest.TestCase):
+    def test_zig_runs_as_cc_for_the_host(self):
+        self.assertEqual(switchrecomp.cc_cmd(["C:/t/zig.exe", "-O2", "-c", "a.c"])[:4], ["C:/t/zig.exe", "cc", "-target", switchrecomp.ZIG_TARGET])
+        self.assertEqual(switchrecomp.cc_cmd(["gcc", "-O2"]), ["gcc", "-O2"])
+        env = switchrecomp.cc_env("C:/t/zig.exe")
+        self.assertIn("ZIG_GLOBAL_CACHE_DIR", env)
+        self.assertNotIn("ZIG_GLOBAL_CACHE_DIR", switchrecomp.cc_env("C:/t/x86_64-w64-mingw32-gcc.exe"))
+
+    def test_a_clang_module_is_recognized(self):
+        clang = {"inputs": {"compiler": {"driver": "zig-cc", "version": "clang version 20"}}}
+        gcc = {"inputs": {"compiler": {"version": "gcc 16"}}}
+        with mock.patch.object(core, "WINDOWS", True):
+            self.assertTrue(code_update.module_clang(clang))
+            self.assertFalse(code_update.module_clang(gcc))
+            self.assertFalse(code_update.module_clang(None))
+        with mock.patch.object(core, "WINDOWS", False):
+            self.assertFalse(code_update.module_clang(clang))   # Linux: zig-cc is the Deck cross build, not this option
+
+    @unittest.skipUnless(core.WINDOWS, "the Windows setup script")
+    def test_setup_gets_the_switch_only_when_asked(self):
+        seen = []
+
+        def fake(command, **kw):
+            seen.append("-Clang" in command)
+            raise OSError("stop")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(core.subprocess, "Popen", side_effect=fake), \
+                mock.patch.object(core, "source_lacks", return_value=()), mock.patch.object(core, "check_game_version"), \
+                mock.patch.object(core, "install_jobs", return_value=4):
+            for clang in (False, True):
+                with self.assertRaises(OSError):
+                    core.install_from_files(tmp, Path(tmp) / "games", clang=clang)
+        self.assertEqual(seen, [False, True])
+
+
+if __name__ == "__main__":
+    unittest.main()
