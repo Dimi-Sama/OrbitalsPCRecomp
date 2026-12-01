@@ -559,9 +559,23 @@ def merge_session_hints(run):
     return len(added)
 
 
+_STATUS = {}
+
+
 def optimization_status(game):
-    """What Tools > Optimize compiled game says: the entries the installed module compiled, the recorded ones it lacks, the discovered ones."""
-    from module_build import manifest_path, read_manifest
+    """What Tools > Optimize compiled game says: the entries the installed module compiled, the recorded ones it lacks, the discovered
+    ones, and the module's processor level (None without a module). Cached while its files are unchanged (the Tools page asks often)."""
+    from module_build import manifest_path
+    files = (manifest_path(game.root / MODULE), game.root / HINTS, game.root / HINTS_BUILD, game.root / DISCOVERED)
+    key = (str(game.root), game.ids.get("main"), *(f.stat().st_mtime_ns if f.exists() else None for f in files))
+    if _STATUS.get("key") != key:
+        _STATUS.update(key=key, value=_optimization_status(game))
+    return _STATUS["value"]
+
+
+def _optimization_status(game):
+    from module_build import read_manifest
+    from . import cpu_level
     saved = read_manifest(game.root / MODULE) or {}
     compiled = set(saved.get("inputs", {}).get("hints") or ())
     recorded = recorded_hints(game)
@@ -569,7 +583,8 @@ def optimization_status(game):
     new = recorded - compiled
     return {"compiled": len(compiled), "recorded": len(recorded), "new": len(new), "discovered": len(discovered),
             "discovered_missing": len(discovered - compiled) if discovered else None,
-            "available": bool(saved) and (bool(new) or not discovered or bool(discovered - compiled))}
+            "available": bool(saved) and (bool(new) or not discovered or bool(discovered - compiled)),
+            "level": ((cpu_level.module_flags(saved) or [""])[0]) if saved else None}
 
 
 def local_binary_files(root):
@@ -1464,7 +1479,7 @@ def setup_log(install_dir=None):
 
 
 def install_from_files(game_data, install_dir=None, on_progress=lambda step, total, text: None, command=None, rebuild=False,
-                       *, game_dir=None, object_cache=None):
+                       *, game_dir=None, object_cache=None, cflags=()):
     """Build from the player's ExeFS and RomFS and record progress in setup.log. `command` supplies a test installer.
     rebuild: recompile the game code even where a compiled one is already there (an update in place)."""
     game_data = Path(game_data).resolve()
@@ -1495,6 +1510,9 @@ def install_from_files(game_data, install_dir=None, on_progress=lambda step, tot
     env = dict(os.environ, ORBITALS_PYTHON=sys.executable)
     if object_cache is not None:
         env.update(ORBITALS_OBJECT_CACHE=str(object_cache), ORBITALS_NO_COPY_DATA="1")
+    env.pop("SWR_CFLAGS", None)
+    if cflags:   # the processor level (cpu_level.py); switchrecomp records it in the module's manifest
+        env["SWR_CFLAGS"] = " ".join(cflags)
     with log_path.open("w", encoding="utf-8", errors="replace") as log, subprocess.Popen(
             command, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0,

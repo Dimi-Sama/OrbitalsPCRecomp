@@ -12,7 +12,7 @@ from pathlib import Path
 
 import module_build as build
 
-from . import core
+from . import core, cpu_level
 
 FAST = "Quick update"
 RECOMPILE = "Recompilation required (estimated 20–60 minutes; up to 90 on Steam Deck)"
@@ -77,6 +77,9 @@ def plan(game, source=None):
         flags = sw.extra_cflags("gcc")
         if flags:
             return RECOMPILE
+        flags = cpu_level.module_flags(saved)   # a module built for this processor (Tools > Performance) stays one
+        if not cpu_level.module_runs_here(saved):
+            return RECOMPILE
         installed_compiler = saved["inputs"]["compiler"]
         cross = not core.WINDOWS and installed_compiler.get("driver") == "zig-cc"
         if cc and Path(cc).is_file() and not cross:
@@ -109,6 +112,9 @@ def assert_launchable(game, *, require_identity=False, runtime=None):
     if not require_identity and contract is None and not build.manifest_path(module).exists():
         if build.marker_value(module, build.MODULE_MARKER) is None:
             return  # the previous, pre-fingerprint installation
+    if manifest is not None and not cpu_level.module_runs_here(manifest):
+        raise core.LauncherError("The game code was compiled for a processor with AVX2 and this PC lacks it. Recompile the game in "
+                                 "Tools (Optimize compiled game) with the processor setting off.")
     if (contract is None or not build.verified_module(module, manifest, contract)
             or build.manifest_ids(manifest) != game.ids
             or manifest["inputs"]["game"] != build.game_inputs(game.exefs, game.romfs)):
@@ -222,8 +228,10 @@ def _check_native_pair(stage):
         raise core.LauncherError("The staged runtime refused the recompiled code. The current version can still be used.")
 
 
-def apply(game, choice, *, install_dir=None, on_progress=lambda *args: None, managed=None):
-    """Stage everything on the selected volume before replacing individual program files."""
+def apply(game, choice, *, install_dir=None, on_progress=lambda *args: None, managed=None, cpu_flags=None):
+    """Stage everything on the selected volume before replacing individual program files.
+    cpu_flags: the processor level of a recompilation ([] portable, [cpu_level.LEVEL_FLAG]); None keeps the installed module's
+    where this PC runs it."""
     root = game.root
     install_dir = Path(install_dir or core.REPO / "games").resolve()
     started = time.monotonic()
@@ -250,7 +258,13 @@ def apply(game, choice, *, install_dir=None, on_progress=lambda *args: None, man
                     if (root / name).is_file():
                         shutil.copy2(root / name, stage / name)
                 with core.instance_lock(install_dir):
-                    core.install_from_files(data, install_dir, on_progress, game_dir=stage,
+                    if cpu_flags is None:
+                        saved_manifest = build.read_manifest(root / core.MODULE)
+                        cpu_flags = cpu_level.module_flags(saved_manifest) if saved_manifest and cpu_level.module_runs_here(
+                            saved_manifest) else []
+                    if cpu_flags and not cpu_level.supports_v3():
+                        raise core.LauncherError("This processor lacks AVX2: choose game code for any processor.")
+                    core.install_from_files(data, install_dir, on_progress, game_dir=stage, cflags=cpu_flags,
                                             object_cache=root / "Orbitals_build/objects-v1")
                 assert_launchable(core.installation(stage), require_identity=True)
                 _check_native_pair(stage)

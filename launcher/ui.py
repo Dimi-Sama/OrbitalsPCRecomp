@@ -10,7 +10,7 @@ import webbrowser
 from pathlib import Path
 from tkinter import filedialog, ttk
 
-from . import VERSION, code_update, core, desktop, dialogs
+from . import VERSION, code_update, core, cpu_level, desktop, dialogs
 from .core import (DEFAULT_SETTINGS, LOG, REPO, WINDOWS, InstallationLinksMissing, LauncherError, NupProgress,
                    Profiles, check_update, detect_installation, download_update, finish_session, game_source, game_supported, UNSUPPORTED_GAME_TEXT,
                    inspect_install_destination, install_fraction, installation, json_bytes, latest_run, launch,
@@ -350,17 +350,34 @@ class Launcher:
 
     def optimize_available(self):
         try:
-            return bool(self.game) and core.optimization_status(self.game)["available"]
+            return bool(self.game) and core.optimization_status(self.game)["available"] or self.optimize_level_change()
         except (OSError, LauncherError, ValueError):
             return False
+
+    def optimize_level_change(self):
+        """A recompilation can also switch the processor level (cpu_level.py): offered where this PC has x86-64-v3."""
+        return bool(self.game) and core.optimization_status(self.game)["level"] is not None and cpu_level.supports_v3()
 
     def optimize_game(self):
         self.guard()
         game = self.game
         if game is None:
             raise LauncherError("Locate an installation.")
-        if not dialogs.confirm(self.root, "Optimize the compiled game?", self.optimize_text(), yes="Recompile"):
-            return
+        text = self.optimize_text()
+        if cpu_level.supports_v3():
+            tuned = core.optimization_status(game)["level"] == cpu_level.LEVEL_FLAG
+            text += ("\n\nThis processor has AVX2 (x86-64-v3). Game code compiled for it runs a little faster (2-5 % less CPU on the "
+                     "game thread in tests) and only on processors with AVX2: moved to an older PC, it has to be recompiled. "
+                     + ("It is compiled for this processor now." if tuned else "It is compiled for any x86-64 processor now."))
+            answer = dialogs.choose(self.root, "Optimize the compiled game?", text,
+                                    ("For this processor", "For any processor", "Cancel"))
+            if answer not in (0, 1):
+                return
+            flags = [cpu_level.LEVEL_FLAG] if answer == 0 else []
+        else:
+            if not dialogs.confirm(self.root, "Optimize the compiled game?", text, yes="Recompile"):
+                return
+            flags = []
         self.install_step = 1
 
         def done(updated):
@@ -368,7 +385,7 @@ class Launcher:
             self.page_state.set("The game code is optimized and ready to play.")
 
         self.background("Optimizing the compiled game…", lambda: code_update.apply(
-            game, code_update.RECOMPILE, on_progress=lambda s, n, t: self.events.put(("progress", (s, n, t)))),
+            game, code_update.RECOMPILE, cpu_flags=flags, on_progress=lambda s, n, t: self.events.put(("progress", (s, n, t)))),
             done, demo="RECOMPILING ORBITALS", retry=self.optimize_game)
 
     def restore_game(self):
