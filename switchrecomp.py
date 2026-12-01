@@ -174,7 +174,10 @@ def gen_module(prog, mods, npdm, outdir, title, chunk_instrs, say):
 def module_cflags(cc, opt, target_win, extra_flags=()):
     if is_tcc(cc):
         return ['-w', '-I', RT] + tcc_b(cc)
-    flags = ['-O' + opt, '-fno-strict-aliasing', '-fwrapv', '-w', '-I', RT, '-foptimize-sibling-calls', '-fno-semantic-interposition']
+    # -ffp-contract=off: a guest FMUL then FADD rounds twice on the console. With FMA in the instruction set (-march=x86-64-v3, -mfma,
+    # -march=native) GCC would otherwise fuse them into one rounding; the fused guest instructions use fma() explicitly (cpu.h)
+    flags = ['-O' + opt, '-fno-strict-aliasing', '-fwrapv', '-ffp-contract=off', '-w', '-I', RT, '-foptimize-sibling-calls',
+             '-fno-semantic-interposition']
     if not target_win:
         flags += ['-fPIC', '-fvisibility=hidden']
     return flags + list(extra_flags)
