@@ -102,3 +102,64 @@ by a later full setup). Both are recompile-time changes and leave quick updates 
 x86-64-v3 adds a little on top and is not wired up either: a module built for it crashes on a CPU without AVX2, so it needs the level in
 the module's manifest, a CPU check in Liftoff before reusing a module and in the runtime before loading one, and setup choosing it only
 where the CPU has it (Longshot's `RX_MARCH`). Its compile time was the same (1,684 s against 1,640 s with 16 jobs).
+
+## Discovery on the player's PC (feat/aot-discovery)
+
+Setup now looks for the functions the analysis misses in the player's own main executable (`switchrecomp.discover_entries`). It
+adds two kinds of starts outside every known function:
+
+- the marks that open a function: PACIASP, PACIBSP, BTI c, BTI jc;
+- the first instruction after a known function's end and its padding.
+
+These are explored like hints, so anything that does not decode as code is dropped. The results are cached as `Orbitals.discovered`
+for that exact executable. No list comes with the kit.
+
+On 1.0.5 this finds 66,173 functions, which is 93.6 % of the 27,843 interpreter entries recorded in real sessions outside known code:
+
+| Source | Candidates | Recorded entries found |
+|---|---|---|
+| marks | 58,294 | 76.3 % |
+| marks + gap starts | 66,173 | 93.6 % |
+| + ADR targets | 70,599 | 95.9 % |
+
+ADR targets were measured but are not used.
+
+Effect on the build:
+
+- Functions: 332,998 → 401,297.
+- C: 889 → 1,043 files, 1.56 → 1.83 GB.
+- One more analysis on the first setup.
+
+Same route as above, 4 cores / 4 threads (affinity 0x55), 60 FPS mode without vblank pacing, runtime 5472975, runs alternated:
+
+| Module | FPS | 1 % low | p95 ms | p99 ms |
+|---|---|---|---|---|
+| installed | 48.48, 51.85 (mean 50.2) | 25.1, 25.7 | 30.4, 27.4 | 36.3, 35.7 |
+| discovery | 54.71, 53.59 (mean 54.2, **+8 %**) | 27.1, 27.2 | 27.0, 23.7 | 34.4, 34.4 |
+| recorded entries (night, one run) | 57.32 | 27.4 | 21.5 | 33.7 |
+
+Liftoff also keeps what each session still ran in the interpreter (`Orbitals.hints`, tagged with the game's build id). Tools >
+Performance > Optimize compiled game compiles those entries too. It can also compile for this processor (x86-64-v3) where the CPU
+and OS support it.
+
+## Where the NVN translation thread spends its time
+
+`work/tools/hostprof.py` suspends the thread at 1 kHz and reads its instruction pointer. Setup: unlocked 540p co-op, 40,000
+samples.
+
+| Share | Where |
+|---|---|
+| 41 % | waiting (ntdll, under `vks_commit`): the thread is idle |
+| 20 % | NVIDIA driver (`nvoglv64.dll`): command recording, descriptor updates |
+| 6.5 % | C runtime, mostly the guest-to-staging copies (`guest_copy`) |
+| 5.4 % | `vkm_use_` |
+| 3.7 % | `write_set_` |
+| 3.1 % | page protection calls (`VirtualProtect`) |
+| 2.8 % | `pool_sync` (+1.1 % for its clock reads) |
+| 2.3 % | `draw` |
+| 2.1 % | `gpu_pending` |
+| 1.6 % | `nvn_dirty_since_span` |
+
+No function of our own takes more than ~5 % of the thread. The driver is the largest single cost. Fewer Vulkan calls per draw
+(descriptor sets) is the lever with the most room, and a structural change. Small items (the clock reads in `pool_sync`, emulated TLS
+in the memory guard) are worth about 1-2 % together.
