@@ -231,6 +231,78 @@ def read_hints(path):
     return sorted(hints)
 
 
+# ---- Function discovery from the player's own executable (not in the build recipe: a module's identity records its hints) ----
+# The static analysis (codegen.Program.analyze) starts from .eh_frame, symbols, relocations and BL targets. Game update 1.0.5 still
+# left ~28,000 functions to the interpreter every session (indirect calls only: vtables filled at run time, delegates); 99.9 % of
+# those lie in code no known function covers. Two marks find 93.6 % of them in the player's own main executable without playing:
+# the return-address signing / branch-target instructions that open a function (PACIASP, PACIBSP, BTI c / jc) and the first
+# instruction after a known function's end and its padding. They are added as hints (explored, so anything that does not decode
+# as code is dropped) and kept next to the build as <title>.discovered for this exact executable. Nothing of it is distributed.
+DISCOVER_MARKS = (0xd503233f, 0xd503237f, 0xd503245f, 0xd50324df)
+DISCOVER_PADDING = (0x00000000, 0xd503201f)   # zero words, NOP
+
+
+def discovery_key(mods):
+    return ' '.join('%s:%s' % (m.name, bytes(m.build_id).hex()) for m in mods)
+
+
+def discover_entries(prog, mods):
+    """Function starts the analysis did not reach: marks and the starts of uncovered code after padding, outside every known function."""
+    import bisect
+    spans = sorted((f.start, f.addrs[-1]) for f in prog.funcs.values())
+    starts = [x for x, _ in spans]
+
+    def covered(a):
+        i = bisect.bisect_right(starts, a) - 1
+        return i >= 0 and spans[i][0] <= a <= spans[i][1]
+    found = set()
+    for m in mods:
+        t0, n = m.text[0], m.text[1] // 4
+        words = struct.unpack_from('<%dI' % n, m.image, t0)
+        prev_covered = True
+        for i, w in enumerate(words):
+            a = m.base + t0 + 4 * i
+            if w in DISCOVER_PADDING:
+                continue
+            cov = covered(a)
+            if not cov and (w in DISCOVER_MARKS or prev_covered) and (w >> 16):
+                found.add(a)
+            prev_covered = cov
+    return sorted(found)
+
+
+def build_hints(recorded, mods, cache_path, say=lambda s: None):
+    """The hints a build uses: the ones this installation recorded while playing and the functions discovered in its executable
+    (cached in cache_path for this exact executable; the first time costs one more analysis)."""
+    key = discovery_key(mods)
+    found = read_discovered(cache_path, key)
+    if found is None:
+        t0 = time.time()
+        say('Looking for functions the analysis misses...')
+        prog = codegen.Program(mods, recorded)
+        prog.analyze(say)
+        found = discover_entries(prog, mods)
+        write_discovered(cache_path, key, found)
+        say('Discovered functions: %d (%.0fs)' % (len(found), time.time() - t0))
+    else:
+        say('Discovered functions: %d (cached)' % len(found))
+    return sorted(set(recorded) | set(found))
+
+
+def read_discovered(path, key):
+    try:
+        with open(path) as stream:
+            if stream.readline().strip() != '# ' + key:
+                return None
+            return [int(line, 16) for line in stream if line.strip()]
+    except (OSError, ValueError):
+        return None
+
+
+def write_discovered(path, key, entries):
+    write_if_changed(path, '# %s\n%s' % (key, ''.join('%x\n' % e for e in entries)))
+
+
 def generation_environment():
     flags = [name for name in ('SWR_A64_NO_INLINE_SIMD', 'SWR_NO_BUILTIN_PATCHES') if os.environ.get(name)]
     return {'generation_flags': flags} if flags else {}
@@ -594,6 +666,7 @@ def main():
     ap.add_argument('--target', choices=['auto', 'win64', 'linux'], default='auto')
     ap.add_argument('--backend', choices=['auto', 'win32', 'x11', 'headless'], default='auto')
     ap.add_argument('--native', action='store_true', help='optimize for THIS processor (-march=native)')
+    ap.add_argument('--no-discover', action='store_true', help="don't add the functions found from the executable's own marks (discover_entries)")
     ap.add_argument('--no-build', action='store_true', help='only generate the C code and copy the game data')
     ap.add_argument('--keep-c', action='store_true', help=argparse.SUPPRESS)   # the C is always kept, for rebuilds
     ap.add_argument('--interp-only', action='store_true', help='(diagnostics) no recompilation, everything interpreted')
@@ -639,7 +712,13 @@ def main():
             return 1
         compiler = compiler_identity(cc)
         flags = extra_cflags(cc, a.native)
-        inputs = orbitals_inputs(source / 'exefs', source / 'romfs', read_hints(outdir / 'Orbitals.hints'),
+        hints = read_hints(outdir / 'Orbitals.hints')
+        if not a.no_discover:
+            try:
+                hints = build_hints(hints, nxloader.load_program(a.input)[0], str(outdir / 'Orbitals.discovered'), say)
+            except (ValueError, OSError):
+                return 1
+        inputs = orbitals_inputs(source / 'exefs', source / 'romfs', hints,
                                  target_win, compiler, flags,
                                  compiler_environment=module_compiler_environment(cc, a.O, target_win, flags, compiler))
         return 0 if saved['inputs'] == inputs and module_build.verified_module(module, saved, inputs['contract']) else 1
@@ -666,6 +745,8 @@ def main():
     hints = read_hints(base + '.hints')
     if hints:
         say('Previous execution hints: %d' % len(hints))
+    if not a.no_discover and not a.interp_only:
+        hints = build_hints(hints, mods, base + '.discovered', say)
     inputs = generation_inputs(a.input, title, a.chunk, a.interp_only, hints, romfs)
     prog = codegen.Program(mods, hints)
     if a.interp_only:
