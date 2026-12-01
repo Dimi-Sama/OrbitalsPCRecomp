@@ -385,8 +385,9 @@ class Launcher:
             self.page_state.set("The game code is optimized and ready to play.")
 
         self.background("Optimizing the compiled game…", lambda: code_update.apply(
-            game, code_update.RECOMPILE, cpu_flags=flags, on_progress=lambda s, n, t: self.events.put(("progress", (s, n, t)))),
-            done, demo="RECOMPILING ORBITALS", retry=self.optimize_game)
+            game, code_update.RECOMPILE, cpu_flags=flags, task=self.task,
+            on_progress=lambda s, n, t: self.events.put(("progress", (s, n, t)))),
+            done, demo="RECOMPILING ORBITALS", retry=self.optimize_game, stoppable=True)
 
     def restore_game(self):
         self.guard()

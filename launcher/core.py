@@ -1479,7 +1479,7 @@ def setup_log(install_dir=None):
 
 
 def install_from_files(game_data, install_dir=None, on_progress=lambda step, total, text: None, command=None, rebuild=False,
-                       *, game_dir=None, object_cache=None, cflags=()):
+                       *, game_dir=None, object_cache=None, cflags=(), task=None):
     """Build from the player's ExeFS and RomFS and record progress in setup.log. `command` supplies a test installer.
     rebuild: recompile the game code even where a compiled one is already there (an update in place)."""
     game_data = Path(game_data).resolve()
@@ -1513,10 +1513,11 @@ def install_from_files(game_data, install_dir=None, on_progress=lambda step, tot
     env.pop("SWR_CFLAGS", None)
     if cflags:   # the processor level (cpu_level.py); switchrecomp records it in the module's manifest
         env["SWR_CFLAGS"] = " ".join(cflags)
-    with log_path.open("w", encoding="utf-8", errors="replace") as log, subprocess.Popen(
-            command, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-            creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0,
-            env=env) as process:
+    options = dict(cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                   creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0, env=env)
+    # with a task (Tools > Optimize compiled game) Stop ends the whole tree: PowerShell, Python and every compiler
+    with log_path.open("w", encoding="utf-8", errors="replace") as log, (
+            task.process(command, **options) if task is not None else subprocess.Popen(command, **options)) as process:
         step, last = 0, ""
         for raw in process.stdout:
             line = raw.decode("utf-8", errors="replace").rstrip()
@@ -1528,6 +1529,9 @@ def install_from_files(game_data, install_dir=None, on_progress=lambda step, tot
                 last = line.strip()[:120]
             on_progress(step, SETUP_STEPS, last)
         code = process.wait()
+    if task is not None and task.stopped:
+        LOG.info("event=install_stopped")
+        raise Stopped("The recompilation was stopped. The game code in use did not change.")
     if code:
         raise LauncherError(f"The installation failed (code {code}). The details are in {log_path}.")
     LOG.info("event=install_done")

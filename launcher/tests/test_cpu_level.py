@@ -58,3 +58,18 @@ class CpuLevelTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StopRecompilationTest(unittest.TestCase):
+    def test_stop_ends_the_setup_tree(self):
+        import sys
+        from launcher.tasks import Stopped, Task
+        task = Task()
+        command = [sys.executable, "-c", "import time; print('[4/5] Recompiling', flush=True); time.sleep(60); print('late')"]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(core, "source_lacks", return_value=()), \
+                mock.patch.object(core, "check_game_version"):
+            with self.assertRaises(Stopped):
+                core.install_from_files(tmp, Path(tmp) / "games", lambda step, total, text: task.stop(), command=command, task=task)
+            log = core.setup_log(Path(tmp) / "games").read_text(encoding="utf-8")
+        self.assertIn("Recompiling", log)
+        self.assertNotIn("late", log)

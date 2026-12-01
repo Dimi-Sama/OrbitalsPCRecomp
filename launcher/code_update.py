@@ -228,7 +228,7 @@ def _check_native_pair(stage):
         raise core.LauncherError("The staged runtime refused the recompiled code. The current version can still be used.")
 
 
-def apply(game, choice, *, install_dir=None, on_progress=lambda *args: None, managed=None, cpu_flags=None):
+def apply(game, choice, *, install_dir=None, on_progress=lambda *args: None, managed=None, cpu_flags=None, task=None):
     """Stage everything on the selected volume before replacing individual program files.
     cpu_flags: the processor level of a recompilation ([] portable, [cpu_level.LEVEL_FLAG]); None keeps the installed module's
     where this PC runs it."""
@@ -264,7 +264,7 @@ def apply(game, choice, *, install_dir=None, on_progress=lambda *args: None, man
                             saved_manifest) else []
                     if cpu_flags and not cpu_level.supports_v3():
                         raise core.LauncherError("This processor lacks AVX2: choose game code for any processor.")
-                    core.install_from_files(data, install_dir, on_progress, game_dir=stage, cflags=cpu_flags,
+                    core.install_from_files(data, install_dir, on_progress, game_dir=stage, cflags=cpu_flags, task=task,
                                             object_cache=root / "Orbitals_build/objects-v1")
                 assert_launchable(core.installation(stage), require_identity=True)
                 _check_native_pair(stage)
