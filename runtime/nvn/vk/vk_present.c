@@ -40,6 +40,7 @@ static struct {
     int upscale; float sharpness;   // presentation shader modes: standard (0), sharp (2), EASU (3)
     int upscale_logged;
     int stretch_wide;
+    int movie_box;   // the last present was a movie shown at 16:9 (logged on change)
     VkPipeline ov_pipe; VkImage ov_img; VkImageView ov_view; vk_alloc ov_mem; int ov_ready;
 } g_p;
 static _Atomic int g_vsync_request = -1;
@@ -483,6 +484,12 @@ static int present_one(const pq_item *it) {
     float W = (float)g_p.ext.width, H = (float)g_p.ext.height, s = fminf(W / pw, H / ph), vw = floorf(pw * s + 0.5f), vh = floorf(ph * s + 0.5f);
     int stretch = have && it->serial && g_p.stretch_wide && W * ph > H * pw;
     if (stretch) { vw = W; vh = H; }
+    // A full-screen movie (svc_fs.c swr_movie_playing): the game stretches it over a picture wider than 16:9; shown at 16:9, centred,
+    // with black bars (NXRT_VK_MOVIE_PILLARBOX=0: as the game draws it)
+    { extern int swr_movie_playing(void); static int on = -1; if (on < 0) { const char *e = getenv("NXRT_VK_MOVIE_PILLARBOX"); on = !(e && *e == '0'); }
+      int movie = on && have && it->serial && pw * 9.0f > ph * 16.0f * 1.01f && swr_movie_playing();
+      if (movie != g_p.movie_box) { g_p.movie_box = movie; VKLOG("present: %s", movie ? "movie shown at 16:9 (ultrawide)" : "movie over, full width again"); }
+      if (movie) { float mw = floorf(vh * 16.0f / 9.0f + 0.5f); if (mw < vw) vw = mw; } }
     if (have && it->serial) {
         static uint32_t last_source_w, last_source_h, last_output_w, last_output_h;
         static uint64_t last_geometry_ns;
