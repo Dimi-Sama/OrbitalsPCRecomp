@@ -41,6 +41,7 @@ static struct {
     int upscale_logged;
     int stretch_wide;
     int movie_box;   // the last present was a movie shown at 16:9 (logged on change)
+    int ui_box;      // the last present was a menu or title on a wide picture, shown at 16:9 (logged on change)
     VkPipeline ov_pipe; VkImage ov_img; VkImageView ov_view; vk_alloc ov_mem; int ov_ready;
 } g_p;
 static _Atomic int g_vsync_request = -1;
@@ -489,7 +490,18 @@ static int present_one(const pq_item *it) {
     { extern int swr_movie_playing(void); static int on = -1; if (on < 0) { const char *e = getenv("NXRT_VK_MOVIE_PILLARBOX"); on = !(e && *e == '0'); }
       int movie = on && have && it->serial && pw * 9.0f > ph * 16.0f * 1.01f && swr_movie_playing();
       if (movie != g_p.movie_box) { g_p.movie_box = movie; VKLOG("present: %s", movie ? "movie shown at 16:9 (ultrawide)" : "movie over, full width again"); }
-      if (movie) { float mw = floorf(vh * 16.0f / 9.0f + 0.5f); if (mw < vw) vw = mw; } }
+      if (movie) { float mw = floorf(vh * 16.0f / 9.0f + 0.5f); if (mw < vw) vw = mw; }
+      // A menu or title on a picture wider than 16:9 (orbitals_settings.c swr_ultrawide_ui_only: no scene camera lately): the game draws it at 16:9 in the
+      // middle and smears the edge pixels over the sides; the middle 16:9 is shown, centred, with black bars (NXRT_VK_UI_PILLARBOX=0: as the game draws it)
+      static int ui_on = -1; if (ui_on < 0) { const char *e = getenv("NXRT_VK_UI_PILLARBOX"); ui_on = !(e && *e == '0'); }
+      extern int swr_ultrawide_ui_only(void);
+      int ui = ui_on && !movie && have && it->serial && !stretch && pw * 9.0f > ph * 16.0f * 1.01f && swr_ultrawide_ui_only();
+      if (ui != g_p.ui_box) { g_p.ui_box = ui; VKLOG("present %llu: %s", (unsigned long long)atomic_load(&g_p.count), ui ? "menu or title on a wide picture: the middle 16:9 is shown" : "scene again: full width"); }
+      if (ui) {
+          float keep = ph * 16.0f / 9.0f / pw, um = u1 - u0;   // the fraction of the width that is 16:9
+          float c0 = u0 + um * (1.0f - keep) * 0.5f; u1 = c0 + um * keep; u0 = c0; pw = ph * 16.0f / 9.0f;
+          s = fminf(W / pw, H / ph); vw = floorf(pw * s + 0.5f); vh = floorf(ph * s + 0.5f);
+      } }
     if (have && it->serial) {
         static uint32_t last_source_w, last_source_h, last_output_w, last_output_h;
         static uint64_t last_geometry_ns;
