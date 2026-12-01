@@ -71,6 +71,9 @@ class ToolsPage(RowsPage):
                     lambda: "The launcher as a non-Steam game, for Big Picture and the Steam Deck, with its library images. Your other shortcuts "
                     "are kept, and a copy of the list before. Adding it again replaces it."
                     + (f"\n\n{self.steam_said}" if self.steam_said else ""), enabled=lambda: not app.job)
+        rows.group("Performance")
+        rows.action("Optimize compiled game", "Optimize", app.optimize_game, app.optimize_text,
+                    enabled=lambda: not (app.process or app.job) and app.optimize_available())
         rows.group("Updates")
         rows.action("Latest release", lambda: "Update" if app.update_info else "Check now",
                     lambda: app.download_update() if app.update_info else app.check_now(),

@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 from . import VERSION, graphics, nup, nup_codec
@@ -492,6 +493,85 @@ def gamepad_inventory(game):
     raise LauncherError("Controller detection needs an updated Orbitals runtime.")
 
 
+# ---- Adaptive AOT: the functions the game ran in the interpreter, recorded on this PC for this exact game build ----
+# The runtime appends every guest entry it had to interpret to Orbitals.hints next to its executable (the session folder). The launcher
+# hands the installation's list to each session and merges the session's back after it, deduplicated and checked, tagged with the main
+# build id; a recompilation (Tools > Optimize compiled game, or any setup) compiles them ahead of time. Game-derived: never distributed.
+HINTS = "Orbitals.hints"
+HINTS_BUILD = "Orbitals.hints.build"     # the main build id the recorded list belongs to
+DISCOVERED = "Orbitals.discovered"       # switchrecomp's cache of the functions found in the executable itself
+SESSION_ORIGIN = ".orbitals-installation"
+GUEST_CODE = (0x8000000, 0x40000000)     # where the game's modules are loaded
+
+
+def read_hint_file(path):
+    found = set()
+    try:
+        with open(path, encoding="ascii", errors="replace") as stream:
+            for line in stream:
+                word = line.split()[0] if line.split() else ""
+                if word.startswith("#"):
+                    continue
+                try:
+                    value = int(word, 16)
+                except ValueError:
+                    continue
+                if GUEST_CODE[0] <= value < GUEST_CODE[1] and not value & 3:
+                    found.add(value)
+    except OSError:
+        pass
+    return found
+
+
+def recorded_hints(game):
+    try:
+        if (game.root / HINTS_BUILD).read_text(encoding="ascii").strip() != game.ids["main"]:
+            return set()
+    except OSError:
+        return set() if (game.root / HINTS).is_file() else set()
+    return read_hint_file(game.root / HINTS)
+
+
+def merge_session_hints(run):
+    """After a session: the entries the runtime recorded go back to the installation that started it (same game build only)."""
+    try:
+        root_text, build = (run / SESSION_ORIGIN).read_text(encoding="utf-8").splitlines()[:2]
+    except (OSError, ValueError):
+        return 0
+    root = Path(root_text)
+    session = read_hint_file(run / HINTS)
+    if not session or not root.is_dir():
+        return 0
+    try:
+        if build_ids(root / DATA / "exefs")["main"] != build:
+            return 0
+    except (OSError, LauncherError):
+        return 0
+    known = recorded_hints(SimpleNamespace(root=root, ids={"main": build}))
+    added = session - known
+    if not added:
+        return 0
+    with atomic_output(root / HINTS) as output:
+        output.write_bytes("".join("%x\n" % value for value in sorted(known | session)).encode("ascii"))
+    with atomic_output(root / HINTS_BUILD) as output:
+        output.write_bytes((build + "\n").encode("ascii"))
+    LOG.info("event=hints_merged added=%s total=%s", len(added), len(known | session))
+    return len(added)
+
+
+def optimization_status(game):
+    """What Tools > Optimize compiled game says: the entries the installed module compiled, the recorded ones it lacks, the discovered ones."""
+    from module_build import manifest_path, read_manifest
+    saved = read_manifest(game.root / MODULE) or {}
+    compiled = set(saved.get("inputs", {}).get("hints") or ())
+    recorded = recorded_hints(game)
+    discovered = read_hint_file(game.root / DISCOVERED)
+    new = recorded - compiled
+    return {"compiled": len(compiled), "recorded": len(recorded), "new": len(new), "discovered": len(discovered),
+            "discovered_missing": len(discovered - compiled) if discovered else None,
+            "available": bool(saved) and (bool(new) or not discovered or bool(discovered - compiled))}
+
+
 def local_binary_files(root):
     files = [root / EXE, root / MODULE]
     files.extend(root.glob("*.dll" if WINDOWS else "lib*.so*"))
@@ -760,6 +840,10 @@ def session_directory(game, profiles, *, run=None, runtime_override=None):
         fonts = game.root / DATA / "fonts"
         if fonts.is_dir():
             link_directory(data / "fonts", fonts.resolve())
+        recorded = recorded_hints(game)   # the runtime starts from them and writes the whole list back (merge_session_hints)
+        if recorded:
+            (run / HINTS).write_text("".join("%x\n" % value for value in sorted(recorded)), encoding="ascii")
+        (run / SESSION_ORIGIN).write_text(f"{game.root}\n{game.ids['main']}\n", encoding="utf-8")
         tools = shader_tools(game)
         if tools:
             link_directory(run / "nxshader", tools.resolve())
@@ -1757,6 +1841,10 @@ def finish_session(run, code, profiles=None):
             output.write_bytes(json_bytes({"exit_code": code, "ended": datetime.now().astimezone().isoformat()}))
     except OSError:
         LOG.warning("event=exit_record_failed")
+    try:
+        merge_session_hints(run)
+    except (OSError, LauncherError, ValueError):
+        LOG.warning("event=hints_merge_failed")
     if profiles is not None:
         try:
             import_pc_settings(run, profiles)

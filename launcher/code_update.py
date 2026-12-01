@@ -246,9 +246,9 @@ def apply(game, choice, *, install_dir=None, on_progress=lambda *args: None, man
                 data.mkdir()
                 core.link_directory(data / "exefs", game.exefs)
                 core.link_directory(data / "romfs", game.romfs)
-                hints = root / "Orbitals.hints"
-                if hints.is_file():
-                    shutil.copy2(hints, stage / hints.name)
+                for name in (core.HINTS, core.HINTS_BUILD, core.DISCOVERED):   # recorded entries and the discovery cache: no second analysis
+                    if (root / name).is_file():
+                        shutil.copy2(root / name, stage / name)
                 with core.instance_lock(install_dir):
                     core.install_from_files(data, install_dir, on_progress, game_dir=stage,
                                             object_cache=root / "Orbitals_build/objects-v1")

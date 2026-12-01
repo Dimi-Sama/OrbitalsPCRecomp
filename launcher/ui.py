@@ -10,7 +10,7 @@ import webbrowser
 from pathlib import Path
 from tkinter import filedialog, ttk
 
-from . import VERSION, code_update, desktop, dialogs
+from . import VERSION, code_update, core, desktop, dialogs
 from .core import (DEFAULT_SETTINGS, LOG, REPO, WINDOWS, InstallationLinksMissing, LauncherError, NupProgress,
                    Profiles, check_update, detect_installation, download_update, finish_session, game_source, game_supported, UNSUPPORTED_GAME_TEXT,
                    inspect_install_destination, install_fraction, installation, json_bytes, latest_run, launch,
@@ -323,6 +323,53 @@ class Launcher:
                 done, demo="RECOMPILING ORBITALS" if compile_needed else None, retry=self.recompile_game)
 
         self.background("Checking the installed game code…", lambda: code_update.plan(game), offer)
+
+    def optimize_text(self):
+        """Tools > Optimize compiled game: what a recompilation would add (core.optimization_status)."""
+        if not self.game:
+            return "Install the game first."
+        try:
+            st = core.optimization_status(self.game)
+        except (OSError, LauncherError, ValueError):
+            return "The installed game code could not be read."
+        num = lambda n: f"{n:,}".replace(",", " ")
+        parts = [f"The installed game code compiles {num(st['compiled'])} functions found while playing or in the game itself."]
+        if st["new"]:
+            parts.append(f"Since then the game ran {num(st['new'])} more in the interpreter, the slow path.")
+        if st["discovered_missing"] is None:
+            parts.append("A recompilation also looks for the functions the analysis misses in your game's own executable "
+                         "(about 66,000 on update 1.0.5; 48.5 → 57.3 FPS on a 4-core test).")
+        elif st["discovered_missing"]:
+            parts.append(f"{num(st['discovered_missing'])} functions found in the executable are not compiled yet.")
+        if not st["available"]:
+            parts.append("Nothing to add: the code is up to date.")
+        else:
+            parts.append("It takes about as long as the first setup. Saves, settings and shaders stay; the current game code is kept "
+                         "until the new one passes its checks, and Restore previous version brings it back.")
+        return " ".join(parts)
+
+    def optimize_available(self):
+        try:
+            return bool(self.game) and core.optimization_status(self.game)["available"]
+        except (OSError, LauncherError, ValueError):
+            return False
+
+    def optimize_game(self):
+        self.guard()
+        game = self.game
+        if game is None:
+            raise LauncherError("Locate an installation.")
+        if not dialogs.confirm(self.root, "Optimize the compiled game?", self.optimize_text(), yes="Recompile"):
+            return
+        self.install_step = 1
+
+        def done(updated):
+            self.set_game(updated)
+            self.page_state.set("The game code is optimized and ready to play.")
+
+        self.background("Optimizing the compiled game…", lambda: code_update.apply(
+            game, code_update.RECOMPILE, on_progress=lambda s, n, t: self.events.put(("progress", (s, n, t)))),
+            done, demo="RECOMPILING ORBITALS", retry=self.optimize_game)
 
     def restore_game(self):
         self.guard()
