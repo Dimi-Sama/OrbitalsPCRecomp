@@ -69,3 +69,36 @@ co-op route at 1080p, the 60 FPS mode with vblank pacing off (`SWR_PACE=0`; the 
 
 The mean frame rate rises in every configuration; the slowest 1 % of frames does not improve, and at 4c/4t it is worse in this one run
 (the run-to-run spread is about ±3 % on the mean and wider on the tail): repeat runs and real 4-core machines are still needed.
+
+## The interpreter's share, and x86-64-v3 (measured, not shipped)
+
+Every session runs some 28,000 game functions in the interpreter (`swr_interp`): entries that static discovery misses (reached through
+vtables and function pointers) and that the runtime records in the installation's `Orbitals.hints` for the next recompilation. A module
+built with those entries already compiled (`fix/aot-hint-seeds`: the recorded list for 1.0.5) against the installed one, same compiler
+(GCC -O2), same runtime and route; then the same C with -march=x86-64-v3 (AVX2, FMA, BMI):
+
+Unlocked 540p, all 24 threads (the replay thread sets the pace at ~70 FPS, so the frame rate does not move; per-thread CPU does):
+
+| Module | FPS (runs) | game thread (guest 82) | Unreal workers 135 / 139 | all threads |
+|---|---|---|---|---|
+| installed | 68.0, 71.7, 67.6, 72.1 | 73-79 % | 48-51 % / 33-37 % | 4.5-4.7 cores |
+| entries compiled | 71.3, 63.5 | 59-60 % | 44-46 % / 27-28 % | 4.1 cores |
+| entries compiled, x86-64-v3 | 72.7, 67.9 | 54-58 % | 42 % / 24-25 % | 3.9-4.0 cores |
+
+4 cores / 4 threads (affinity 0x55), 60 FPS mode with vblank pacing off, one run each:
+
+| Module | FPS | 1 % low | p95 ms | p99 ms | game thread |
+|---|---|---|---|---|---|
+| installed | 48.5 | 27.5 | 28.1 | 33.5 | 57 % |
+| entries compiled | 57.3 (+18 %) | 27.4 | 21.5 | 33.7 | 48 % |
+| entries compiled, x86-64-v3 | 57.6 (+19 %) | 30.6 | 21.4 | 28.1 | 45 % |
+
+**Not shipped, on purpose.** A hint list is derived from the game's code, and the release audit refuses it (`package.py`: "recompiler
+hints generated from the game code"): the project distributes no game-derived data. The gain has to come from what each player's own
+copy gives: (1) static discovery of these entries from the game's relocations and vtables at setup, on the player's PC, or (2) Liftoff
+offering a recompilation once a first session has recorded `Orbitals.hints` (the runtime already records them; today they are only used
+by a later full setup). Both are recompile-time changes and leave quick updates and the AOT contract as they are.
+
+x86-64-v3 adds a little on top and is not wired up either: a module built for it crashes on a CPU without AVX2, so it needs the level in
+the module's manifest, a CPU check in Liftoff before reusing a module and in the runtime before loading one, and setup choosing it only
+where the CPU has it (Longshot's `RX_MARCH`). Its compile time was the same (1,684 s against 1,640 s with 16 jobs).
