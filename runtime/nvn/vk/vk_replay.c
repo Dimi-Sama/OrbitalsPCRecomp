@@ -515,6 +515,7 @@ static int pass_begin(void) {
                                                VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, {{{0}}}};
     sa = da;
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, {w, h}}, P.layers, 0, (uint32_t)P.ncolor, ca, P.hd ? &da : NULL, P.hs ? &sa : NULL};
+    vk_checkpoint(cb, 'p', P.ncolor && P.ci[0] ? P.ci[0]->fi->name : P.di ? P.di->fi->name : "-", w, h, 0, 0);   // AMD markers (vk_dev.c): which pass a hang is in
     vkCmdBeginRendering(cb, &ri);
     P.open = 1; g_st.passes++;
     if (g_gt_on) { g_gt_w = w; g_gt_h = h; g_gt_d0 = g_st.draws; snprintf(g_gt_fmt, sizeof g_gt_fmt, "%s", P.ncolor && P.ci[0] ? P.ci[0]->fi->name : P.di ? P.di->fi->name : "-"); }

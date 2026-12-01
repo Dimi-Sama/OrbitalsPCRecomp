@@ -30,6 +30,7 @@ typedef struct {
         vertex_divisor, prim_list_restart, stencil_export, fs_interlock, blend_adv, gs_passthrough_nv, viewport_array2_nv, feedback_loop,
         color_write_enable, view_min_lod, mem_report, depth_clamp_01, push_descriptor, gpl, sparse_buffer, sparse_aliased, sparse_image, bc, astc_ldr, mirror_clamp_edge,
         minmax_filter, debug_utils, surface_maint1, fmt_4444, vertex_input_dynamic, device_fault, pipe_exec;
+    int amd_marker;    // VK_AMD_buffer_marker: where the GPU got to, for the stall and device-lost reports on AMD (checkpoints' level applies)
     int checkpoints;   // VK_NV_device_diagnostic_checkpoints: 1 = before each dispatch, 2 = draws too (NXRT_VK_CHECKPOINTS=all), 0 = off (=0, or not NVIDIA)
     int corpus_ok;   // everything the translated corpus declares (docs/m5-record-shaders.md section 7): draw parameters, subgroup ballot / vote / shuffle, formatless storage images, gather, geometry
     uint32_t subgroup_stages, subgroup_ops, subgroup_size;

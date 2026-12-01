@@ -198,6 +198,7 @@ int vk_dev_open(const vk_dev_opts *o, const char *const *inst_exts, uint32_t n_i
         {VK_NV_VIEWPORT_ARRAY_2_EXTENSION_NAME, &h->viewport_array2_nv}, {VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, &h->push_descriptor},
         {VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME, NULL},   // with the graphics pipeline library only
         {VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME, &h->checkpoints},   // vk_lost's report; NXRT_VK_CHECKPOINTS=0 leaves it off
+        {VK_AMD_BUFFER_MARKER_EXTENSION_NAME, &h->amd_marker},                     // the same report on AMD (RADV, AMD's driver); =0 leaves it off too
     };
     const char *ck = getenv("NXRT_VK_CHECKPOINTS");
     feat_any *fs[NEF]; const char *dexts[64]; uint32_t nd = 0;
@@ -226,11 +227,12 @@ int vk_dev_open(const vk_dev_opts *o, const char *const *inst_exts, uint32_t n_i
     for (unsigned i = 0; i < sizeof ex / sizeof *ex; i++) {
         if (!has_ext(de, nde, ex[i].ext)) continue;
         if (!ex[i].flag && !(has_ext(de, nde, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME))) continue;
-        if (ex[i].flag == &h->checkpoints && ck && *ck == '0') continue;
+        if ((ex[i].flag == &h->checkpoints || ex[i].flag == &h->amd_marker) && ck && *ck == '0') continue;
         if (NOEXT(ex[i].ext)) { VKLOG("left out for a test: %s", ex[i].ext); continue; }
         dexts[nd++] = ex[i].ext; if (ex[i].flag) *ex[i].flag = 1;
     }
     if (h->checkpoints && ck && !strcmp(ck, "all")) h->checkpoints = 2;
+    if (h->amd_marker && ck && !strcmp(ck, "all")) h->amd_marker = 2;
     int am_cfg = vk_am_on() && has_ext(de, nde, VK_NV_DEVICE_DIAGNOSTICS_CONFIG_EXTENSION_NAME);
     if (am_cfg) dexts[nd++] = VK_NV_DEVICE_DIAGNOSTICS_CONFIG_EXTENSION_NAME;
     else if (vk_am_on()) VKRED("Aftermath: no VK_NV_device_diagnostics_config on this device: dumps without shader debug info or shader error reporting");
@@ -333,6 +335,7 @@ int vk_dev_open(const vk_dev_opts *o, const char *const *inst_exts, uint32_t n_i
           h->custom_border, h->custom_border_noformat, h->xfb, h->depth_clip_control, h->index_u8, h->cond_render, h->provoking_last, h->null_descriptor,
           h->eds2_logic_op, h->eds3, h->viewport_swizzle_nv, h->memory_budget, h->present_wait, h->line_raster, h->vertex_divisor, h->prim_list_restart, h->stencil_export,
           h->fs_interlock, h->gpl, h->mirror_clamp_edge, h->minmax_filter, f12.bufferDeviceAddress, en.shaderInt64, f12.shaderFloat16);
+    if (h->amd_marker && !h->checkpoints) VKLOG("if the GPU stops responding: AMD buffer markers at every render pass and dispatch%s", h->amd_marker == 2 ? " and draw" : "");
     VKLOG("if the GPU stops responding: checkpoints %s, the driver's fault report %s", h->checkpoints == 2 ? "before every dispatch and draw" : h->checkpoints ? "before every dispatch" : "off",
           h->device_fault ? "on" : "not available");
     for (uint32_t i = 0; i < g_vk.memp.memoryHeapCount; i++)
@@ -643,13 +646,35 @@ void vk_ck_args(VkCommandBuffer cb, uint64_t seq, VkBuffer b, VkDeviceSize o, ui
 }
 uint64_t vk_ck_next(void) { return atomic_load(&g_ck_seq) + 1; }
 static const uint32_t *ck_args_of(uint64_t s) { return g_cka_state > 0 && !atomic_load(&g_vk.lost) ? (const uint32_t *)((const uint8_t *)g_cka_mem.map + (s % CK_N) * 32) : NULL; }
+// AMD (VK_AMD_buffer_marker): each checkpoint writes its number twice into a small host-visible buffer, when the GPU's front end reaches
+// it (top of pipe) and once everything recorded before it has finished (bottom of pipe). A hung GPU leaves the two numbers behind:
+// what it had started and what it had finished, read without touching the queue (the stall reports call this while the driver may
+// hold it). Recorded as the replay goes, one queue: the numbers follow queue order within a command buffer.
+int vkd_on(void);   // vk_defer.c
+static VkBuffer g_mk; static vk_alloc g_mk_mem; static int g_mk_state;   // 0 not made yet, 1 ready, -1 unavailable
+static int mk_ready(void) {
+    if (g_mk_state) return g_mk_state > 0;
+    g_mk_state = -1;
+    if (!vkCmdWriteBufferMarkerAMD || !g_vk.has.amd_marker) return 0;
+    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, 64, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL};
+    if (vkCreateBuffer(g_vk.dev, &bi, NULL, &g_mk) != VK_SUCCESS) return 0;
+    VkMemoryRequirements mr; vkGetBufferMemoryRequirements(g_vk.dev, g_mk, &mr);
+    if (vk_alloc_mem(&mr, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0, &g_mk_mem) || !g_mk_mem.map) return 0;
+    vkBindBufferMemory(g_vk.dev, g_mk, g_mk_mem.mem, g_mk_mem.off); memset(g_mk_mem.map, 0, 64);
+    g_mk_state = 1; return 1;
+}
 uint64_t vk_checkpoint(VkCommandBuffer cb, char kind, const char *key, uint32_t x, uint32_t y, uint32_t z, int indirect) {
-    if (!vkCmdSetCheckpointNV || g_vk.has.checkpoints < (kind == 'd' ? 2 : 1)) return 0;
+    int nv = vkCmdSetCheckpointNV && g_vk.has.checkpoints >= (kind == 'd' ? 2 : 1);
+    int amd = !nv && g_vk.has.amd_marker >= (kind == 'd' ? 2 : 1) && !vkd_on() && mk_ready();   // (deferred recording has no marker record)
+    if (!nv && !amd) return 0;
+    if (kind == 'p' && nv) return 0;   // passes: AMD only (NVIDIA's checkpoints already name the draw or dispatch)
     uint64_t s = atomic_fetch_add(&g_ck_seq, 1) + 1;
     g_ck[s % CK_N].seq = s; g_ck[s % CK_N].kind = kind; g_ck[s % CK_N].indirect = (char)indirect;
     g_ck[s % CK_N].x = x; g_ck[s % CK_N].y = y; g_ck[s % CK_N].z = z;
     snprintf(g_ck[s % CK_N].key, sizeof g_ck[0].key, "%s", key ? key : "?");
-    vkCmdSetCheckpointNV(cb, (const void *)(uintptr_t)s);
+    if (nv) vkCmdSetCheckpointNV(cb, (const void *)(uintptr_t)s);
+    else { vkCmdWriteBufferMarkerAMD(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_mk, 0, (uint32_t)s);
+           vkCmdWriteBufferMarkerAMD(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_mk, 4, (uint32_t)s); }
     return s;
 }
 
@@ -658,6 +683,7 @@ static const char *ck_text(uint64_t s, char *out, size_t n) {
     if (g_ck[s % CK_N].kind == 'd') { const uint32_t *a = g_ck[s % CK_N].indirect ? ck_args_of(s) : NULL;
         if (a) snprintf(out, n, "#%llu an indirect draw with shader %s, the GPU's arguments %u %u %u %u %u", (unsigned long long)s, g_ck[s % CK_N].key, a[0], a[1], a[2], a[3], a[4]);
         else snprintf(out, n, "#%llu a draw with shader %s, %u instances", (unsigned long long)s, g_ck[s % CK_N].key, g_ck[s % CK_N].x); }
+    else if (g_ck[s % CK_N].kind == 'p') snprintf(out, n, "#%llu a render pass %ux%u (%s)", (unsigned long long)s, g_ck[s % CK_N].x, g_ck[s % CK_N].y, g_ck[s % CK_N].key);
     else snprintf(out, n, "#%llu a dispatch of shader %s, %ux%ux%u groups%s", (unsigned long long)s, g_ck[s % CK_N].key, g_ck[s % CK_N].x, g_ck[s % CK_N].y,
                   g_ck[s % CK_N].z, g_ck[s % CK_N].indirect ? " (indirect: what guest memory held when it was recorded; the GPU reads its own copy)" : "");
     return out;
@@ -701,7 +727,12 @@ void vk_report_checkpoints(void) {
         }
         if (!n) VKRED("  no checkpoint was reached");
         for (uint64_t s = lo + 1; lo && s <= hi && s <= lo + 400; s++) { VKLOG("[RED]   in flight: %s", ck_text(s, t, sizeof t)); if (*ck_note(s)) VKLOG("[RED]     bound: %s", ck_note(s)); }   // all of them: VKRED printed 8
-    } else VKRED("  (no checkpoints on this GPU: they need NVIDIA's VK_NV_device_diagnostic_checkpoints)");
+    } else if (g_mk_state > 0) {
+        const volatile uint32_t *m = (const volatile uint32_t *)g_mk_mem.map; uint64_t top = m[0], bot = m[1], now = atomic_load(&g_ck_seq);
+        VKLOG("[RED]   the GPU finished everything before %s", ck_text(bot, t, sizeof t));
+        VKLOG("[RED]   its front end last reached %s (%llu checkpoints recorded so far)", ck_text(top, t, sizeof t), (unsigned long long)now);
+        for (uint64_t s = bot + 1; bot && s <= top && s <= bot + 64; s++) VKLOG("[RED]   in flight: %s", ck_text(s, t, sizeof t));
+    } else VKRED("  (no checkpoints on this GPU: they need NVIDIA's VK_NV_device_diagnostic_checkpoints or VK_AMD_buffer_marker)");
 }
 
 void vk_lost(const char *where, VkResult r) {

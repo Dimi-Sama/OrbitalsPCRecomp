@@ -44,6 +44,7 @@ void vks_log_stall(void) {
           (unsigned long long)atomic_load(&g_qsubs), (unsigned long long)assigned,
           (unsigned long long)submitted, (unsigned long long)done,
           (unsigned long long)atomic_load(&g_vk.presents), atomic_load(&g_vk.lost));
+    if (g_vk.has.amd_marker && !g_vk.has.checkpoints && !atomic_load(&g_vk.lost)) vk_report_checkpoints();   // AMD: reads mapped memory only, safe while the queue is stuck
 }
 
 #include "game_profile.h"
