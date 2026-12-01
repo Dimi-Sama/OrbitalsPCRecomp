@@ -138,10 +138,18 @@ static f64 fma_raw64_(f64 a, f64 b, f64 c){ return __builtin_fma(a,b,c); }
 static f32 fma_raw32_(f32 a, f32 b, f32 c){ return fma32_ro_(a,b,c); }   /* correctly rounded (cpu.h) */
 #endif
 
-/* cpu.h swr_fma_hw: FMA3 with the OS keeping the AVX state (libgcc's cpu model checks XGETBV before it reports FMA) */
-int swr_fma_hw;
+/* FMA3 with the OS keeping the AVX state: cpuid 1 ecx bit 12 (FMA) and 27 (OSXSAVE), then XGETBV's XCR0 bits 1 and 2 (SSE and AVX
+   state). Asked directly: __builtin_cpu_supports reads libgcc's / compiler-rt's __cpu_model, which zig's linker cannot reach from a
+   shared object (the Linux module: "relocation R_X86_64_PC32 cannot be used against symbol __cpu_model"). The bytes spell cpuid and
+   xgetbv for assemblers without the mnemonics. */
+int swr_fma_hw;   /* cpu.h */
 #if !defined(__TINYC__) && (defined(__x86_64__) || defined(__i386__))
-__attribute__((constructor)) static void swr_fma_detect_(void){ __builtin_cpu_init(); swr_fma_hw= __builtin_cpu_supports("fma")? 1 : 0; }
+static int swr_cpu_fma_(void){ u32 a=1, b, c_=0, d;
+  __asm__ __volatile__(".byte 0x0f,0xa2" : "+a"(a), "=b"(b), "+c"(c_), "=d"(d));
+  if(!((c_>>12)&1) || !((c_>>27)&1)) return 0;
+  u32 lo, hi; __asm__ __volatile__(".byte 0x0f,0x01,0xd0" : "=a"(lo), "=d"(hi) : "c"(0));
+  return (lo&6)==6; }
+__attribute__((constructor)) static void swr_fma_detect_(void){ swr_fma_hw= swr_cpu_fma_(); }
 #endif
 #if !defined(__FMA__) || defined(__TINYC__)
 
@@ -210,7 +218,7 @@ static f64 fma_sw64_(f64 a, f64 b, f64 c){
 __attribute__((target("fma"))) static f64 fma_hw64_(f64 a, f64 b, f64 c){ return __builtin_fma(a,b,c); }
 static int g_fma_hw=-1;
 static f64 fma_raw64_(f64 a, f64 b, f64 c){
-  if(g_fma_hw<0){ __builtin_cpu_init(); g_fma_hw= __builtin_cpu_supports("fma")? 1 : 0; }
+  if(g_fma_hw<0) g_fma_hw= swr_cpu_fma_();
   return g_fma_hw? fma_hw64_(a,b,c) : fma_sw64_(a,b,c); }
 #elif defined(__TINYC__) && defined(__x86_64__)
 /* TCC: same thing with the instruction spelled out (its assembler has no VEX mnemonics, like sqrtsd above).
