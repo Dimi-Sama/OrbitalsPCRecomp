@@ -6,6 +6,13 @@ The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
 First community test build is `v0.1.7-preview.1`.
 
+- **Game update 1.0.5 only.** Setup refuses the base game 1.0.0 and says what to do (install your own 1.0.5 update, or stay on v0.1.6); saves belong to the profile and are kept.
+- **Faster frames on NVIDIA:** each compute dispatch's write-back snapshot (~47 MB a frame) is taken in GPU memory instead of copied by the CPU: 1080p co-op 54.6 → 58.4 FPS on an RTX 5070 Laptop. AMD, Intel and the Steam Deck keep the old path until measured there.
+- **Faster recompilation:** one compiler job per usable logical processor within free RAM (was half, at most 6): 25-37 % less compile time in the laptop's constrained runs. `ORBITALS_COMPILE_JOBS` fixes the count.
+- **Unlocked frame rate (benchmark)** in Liftoff's Diagnostics: no 60 FPS cap (display grid, present cadence and the game's own limit), to measure a PC's headroom. Not frame generation.
+- A controller that sends nothing gives up its slot after 30 s, once a session, so a second player who presses first no longer takes player 1 ([#34](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/34)).
+- Guest threads are named ("guest N") for profilers, and [docs/PERFORMANCE_v0.1.7.md](docs/PERFORMANCE_v0.1.7.md) has the measurements; [docs/REFERENCE_PROJECTS_v0.1.7.md](docs/REFERENCE_PROJECTS_v0.1.7.md) compares the other Switch 2 recompilations.
+
 [Draft release notes](docs/RELEASE_NOTES_v0.1.7.md) · [Validation and settings compatibility](docs/VALIDATION_v0.1.7.md)
 
 - Vulkan validation is off by default on Windows and Linux. Set `NXRT_VK_VALIDATION=1` before launching to request the installed diagnostic layer. Thanks to [overling](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45) for profiling the overhead.

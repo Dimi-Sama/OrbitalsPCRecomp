@@ -7,6 +7,20 @@ explanation; an existing 1.0.0 installation shows "1.0.0: INSTALL 1.0.5" and ask
 own copy (a NUP with the base game and the update, or a folder with the update applied), or stay on v0.1.6 to keep playing 1.0.0.
 Saves belong to the Liftoff profile and are kept: the same save loads on 1.0.0 and 1.0.5. The 1.0.0 code paths stay in the Git history.
 
+## Performance
+
+- On NVIDIA graphics cards with 6 GB or more, the snapshot each compute dispatch's write-back is compared with (about 47 MB a frame in
+  co-op) is taken in GPU memory instead of copied by the CPU over PCIe. RTX 5070 Laptop, co-op at 1080p: 54.6 → 58.4 FPS, and the
+  slowest 1 % of frames at 540p went from 29.6 to 23.5 ms. AMD, Intel and the Steam Deck keep the previous path until measured there;
+  `NXRT_VK_WB_BASE_DEVICE=0` or `1` decides by hand.
+- The recompilation runs one compiler job per logical processor that free memory allows (it used half of them, at most 6): 25-37 %
+  less compile time in the laptop's runs held to 4-6 cores. `ORBITALS_COMPILE_JOBS=<n>` fixes the count.
+- Settings > General > Diagnostics > **Unlocked frame rate (benchmark)** removes the 60 FPS cap (the emulated display's 60 Hz grid,
+  the present cadence and the game's own frame limit) to measure how much headroom a PC has: 68.7 FPS in co-op at 540p on the laptop.
+  The game's speed stays right; the picture can tear. It is a measurement mode, not frame generation, and off by default.
+- Measurements, the method and what was tried without a gain: [PERFORMANCE_v0.1.7.md](PERFORMANCE_v0.1.7.md). How the other Switch 2
+  recompilations compare: [REFERENCE_PROJECTS_v0.1.7.md](REFERENCE_PROJECTS_v0.1.7.md).
+
 ## Installer and archive support
 
 - Choosing a custom installation folder works on Windows and Linux. Liftoff previews NUP game, publisher and package information and explains when a base game is required.
