@@ -4,6 +4,7 @@
 A page that raises while it is built (v0.1.5-preview.1: the home page's shader line passed justify twice) leaves the launcher closed
 for the player; the core tests do not build any widget. Skipped where Tk has no display."""
 import ctypes
+import gc
 import shutil
 import tempfile
 import threading
@@ -36,6 +37,9 @@ class LauncherWindow(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp(prefix="orbitals-ui-"))
         self.callback_errors = []
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        # Tk images and variables freed by a later collection in a job's worker thread abort CPython 3.12 on Linux
+        # ("Tcl_AsyncDelete: async handler deleted by the wrong thread"): collect them here, on the main thread, with the root
+        self.addCleanup(gc.collect)
         self.addCleanup(self.tk.destroy)
         # no network while the pages are built
         for name in ("check_update",):
@@ -736,6 +740,7 @@ class DemoScreenTest(unittest.TestCase):
             root = tk.Tk()
         except tk.TclError as error:
             self.skipTest(f"no display for Tk: {error}")
+        self.addCleanup(gc.collect)
         self.addCleanup(root.destroy)
         root.geometry("900x500")
         from launcher.demo import DemoScreen, style_for
