@@ -135,7 +135,54 @@ static f32 fma_raw32_(f32 a, f32 b, f32 c){ return __builtin_fmaf(a,b,c); }
 
 static f64 fma_raw64_(f64 a, f64 b, f64 c){ return __builtin_fma(a,b,c); }
 #else
-static f32 fma_raw32_(f32 a, f32 b, f32 c){ return (f32)((f64)a*(f64)b+(f64)c); }   /* product is exact in double */
+static f32 fma_raw32_(f32 a, f32 b, f32 c){ return fma32_ro_(a,b,c); }   /* correctly rounded (cpu.h) */
+#endif
+
+/* cpu.h swr_fma_hw: FMA3 with the OS keeping the AVX state (libgcc's cpu model checks XGETBV before it reports FMA) */
+int swr_fma_hw;
+#if !defined(__TINYC__) && (defined(__x86_64__) || defined(__i386__))
+__attribute__((constructor)) static void swr_fma_detect_(void){ __builtin_cpu_init(); swr_fma_hw= __builtin_cpu_supports("fma")? 1 : 0; }
+#endif
+#if !defined(__FMA__) || defined(__TINYC__)
+
+/* A double fused multiply-add without FMA hardware (Boldo & Melquiond, "Emulation of FMA and correctly rounded sums: proved
+   algorithms using rounding to odd", 2008): the product split exactly in two doubles (Dekker), the addend added to its high
+   part exactly (TwoSum), the two low parts added with rounding to odd, then the last addition rounds once. a*b+c rounded twice
+   and differed from the console in 36 % of cases and in every cancellation (tools: fmatest). Outside the range where the
+   splits are exact (huge or tiny products) the plain sum stays. Round-to-nearest guest code */
+static f64 ro_add64_(f64 x, f64 y){
+  f64 s=x+y, bb=s-x, e=(x-(s-bb))+(y-bb);
+  if(e!=0 && s-s==0){ u64 u; memcpy(&u,&s,8); if(!(u&1)){ u+= ((e>0)==(s>0))? 1 : (u64)-1; memcpy(&s,&u,8); } }
+  return s; }
+static f64 fma_core64_(f64 a, f64 b, f64 c){   /* |a|, |b|, |c|, |a*b| well inside the range: every step below is exact */
+  const f64 split=134217729.0;   /* 2^27+1 */
+  f64 p=a*b, ta=split*a, ah=ta-(ta-a), al=a-ah, tb=split*b, bh=tb-(tb-b), bl=b-bh;
+  f64 pl=((ah*bh-p)+ah*bl+al*bh)+al*bl;          /* p+pl = a*b exactly */
+  f64 th=c+p, bb=th-c, tl=(c-(th-bb))+(p-bb);     /* th+tl = c+p exactly */
+  return th+ro_add64_(tl,pl); }
+static int exp64_(f64 x){ u64 u; memcpy(&u,&x,8); return (int)((u>>52)&0x7FF); }
+static f64 fma_sw64_(f64 a, f64 b, f64 c){
+  if(a==0 || b==0) return a*b+c;                                 /* an exact zero product: IEEE's signed-zero sum */
+  if(a-a!=0 || b-b!=0) return a*b+c;                             /* infinite factor (NaNs are handled by fp_fma64) */
+  if(c-c!=0) return c;                                           /* infinite addend, finite product */
+  if(c==0){ f64 p=a*b; return p; }                               /* the product rounded once keeps its sign */
+  /* bring the factors' exponents to the middle, exactly (powers of two), and the addend with them */
+  int ea=exp64_(a), eb=exp64_(b), ec=exp64_(c), sum=ea+eb-1023;  /* biased exponent of a*b, about */
+  f64 scale=1.0, unscale=1.0;
+  if(sum>1023+800 || ea>1023+900 || eb>1023+900 || ec>1023+900){ scale=0x1p-256; unscale=0x1p256; }
+  else if(sum<1023-800 || ea<60 || eb<60 || (ec && ec<60)){ scale=0x1p256; unscale=0x1p-256; }
+  if(scale!=1.0){
+    f64 as=a*(scale==0x1p-256? (ea>eb? 0x1p-256 : 1.0) : (ea<eb? 0x1p256 : 1.0));
+    f64 bs=b*(scale==0x1p-256? (ea>eb? 1.0 : 0x1p-256) : (ea<eb? 1.0 : 0x1p256));
+    f64 cs=c*scale;
+    if(as-as==0 && bs-bs==0 && cs-cs==0 && as!=0 && bs!=0 && exp64_(as)>60 && exp64_(bs)>60 && exp64_(as)+exp64_(bs)-1023>60 &&
+       exp64_(as)+exp64_(bs)-1023<1023+900 && (cs==0 || (exp64_(cs)>60 && exp64_(cs)<1023+900))){
+      f64 r=fma_core64_(as,bs,cs);
+      if(r-r==0 && (r==0 || exp64_(r)>300 && exp64_(r)<1023+700)) return r*unscale;   /* scaling back stays exact */
+    }
+    return a*b+c;                                                /* out of reach of the exact steps: as before */
+  }
+  return fma_core64_(a,b,c); }
 
 #if !defined(__TINYC__) && (defined(__x86_64__) || defined(__i386__))
 /* a double FMADD / FMLA rounds once on the console; a*b+c rounds twice and came out one ulp off now and then
@@ -144,7 +191,7 @@ __attribute__((target("fma"))) static f64 fma_hw64_(f64 a, f64 b, f64 c){ return
 static int g_fma_hw=-1;
 static f64 fma_raw64_(f64 a, f64 b, f64 c){
   if(g_fma_hw<0){ __builtin_cpu_init(); g_fma_hw= __builtin_cpu_supports("fma")? 1 : 0; }
-  return g_fma_hw? fma_hw64_(a,b,c) : a*b+c; }
+  return g_fma_hw? fma_hw64_(a,b,c) : fma_sw64_(a,b,c); }
 #elif defined(__TINYC__) && defined(__x86_64__)
 /* TCC: same thing with the instruction spelled out (its assembler has no VEX mnemonics, like sqrtsd above).
    cpuid 1: FMA (ecx 12) and OSXSAVE (ecx 27), xgetbv: the OS keeps the AVX state */
