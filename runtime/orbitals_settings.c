@@ -324,10 +324,23 @@ static double cam_constrained_wide(CPU* c){
   return a/ar;
 }
 
+/* The present numbers of the last camera projection of each kind (the hook below only runs for the 3D scene's cameras). The title and the main menu are
+   scenes on the constrained path with no gameplay camera next to them (the gameplay and cutscene cameras use the plain one): at 16:9 in the middle,
+   with the sides of a wider picture smeared (a red band, a stretched floor). swr_ultrawide_ui_only tells the present to show the middle 16:9,
+   which is the view the game made for a 16:9 screen (a Hor+ view keeps its middle) */
+uint64_t nxrt_nvn_presents(void);
+static volatile uint64_t cam_last_cons, cam_last_plain;
+int swr_ultrawide_ui_only(void){
+  if(!cam_tan_orig) return 0;                                    /* no camera hook in this game build: nothing known, nothing changed */
+  uint64_t now=nxrt_nvn_presents(), cons=__atomic_load_n(&cam_last_cons,__ATOMIC_RELAXED), plain=__atomic_load_n(&cam_last_plain,__ATOMIC_RELAXED);
+  return cons && now<=cons+45 && (!plain || now>plain+45);       /* three quarters of a second at 60 FPS */
+}
+
 static void orbitals_cam_tan(CPU* c,u64 pc){
   u64 lr=c->x[30];
   int constrained=lr==cam_c1 || lr==cam_c2, plain=lr==cam_u1 || lr==cam_u2;
   if(!constrained && !plain){ cam_tan_orig(c,pc); return; }
+  __atomic_store_n(constrained? &cam_last_cons : &cam_last_plain,nxrt_nvn_presents(),__ATOMIC_RELAXED);
   int pct=__atomic_load_n(&cam_fov_pct,__ATOMIC_RELAXED);
   double h=c->v[0].df[0], scale=1.0;
   if(pct!=100 && h>0 && h<1.5){
@@ -337,6 +350,9 @@ static void orbitals_cam_tan(CPU* c,u64 pc){
   }
   if(lr==cam_c1) scale=cam_constrained_wide(c);
   else if(plain && c->v[10].df[0]!=1.0) scale=cam_display_wide();   /* Y multiplier 1: the game keeps the vertical FOV already */
+  { static int dbg=-1; if(dbg<0) dbg=getenv("SWR_TRACE_CAM")!=NULL;   /* a camera path that starts or resumes after a gap (kind 1/2: constrained, 3/4: plain) */
+    if(dbg){ static uint64_t last[5]; int k=lr==cam_c1? 1 : lr==cam_c2? 2 : lr==cam_u1? 3 : 4; uint64_t now=nxrt_nvn_presents();
+      if(now>last[k]+30){ LOG("[cam] present %llu: path %d (gap %llu) scale %.3f h %.3f\n",(unsigned long long)now,k,(unsigned long long)(now-last[k]),scale,h); } last[k]=now; } }
   cam_tan_orig(c,pc);
   if(c->pc==lr && scale!=1.0) c->v[0].df[0]*=scale;
 }
