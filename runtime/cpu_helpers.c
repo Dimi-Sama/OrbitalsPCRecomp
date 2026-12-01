@@ -160,29 +160,49 @@ static f64 fma_core64_(f64 a, f64 b, f64 c){   /* |a|, |b|, |c|, |a*b| well insi
   f64 pl=((ah*bh-p)+ah*bl+al*bh)+al*bl;          /* p+pl = a*b exactly */
   f64 th=c+p, bb=th-c, tl=(c-(th-bb))+(p-bb);     /* th+tl = c+p exactly */
   return th+ro_add64_(tl,pl); }
-static int exp64_(f64 x){ u64 u; memcpy(&u,&x,8); return (int)((u>>52)&0x7FF); }
+#if defined(__SIZEOF_INT128__)
+/* Exact fused multiply-add in integers, for processors without FMA: the 106-bit product and the addend aligned in 128 bits (the
+   smaller one's lost bits kept as a sticky bit, with 73 bits to spare below the result's 53), then one rounding to nearest even,
+   subnormal results and overflow included. a, b, c finite and nonzero here. */
+typedef unsigned __int128 u128_;
+static int bitlen128_(u128_ x){ u64 hi=(u64)(x>>64), lo=(u64)x; return hi? 128-__builtin_clzll(hi) : lo? 64-__builtin_clzll(lo) : 0; }
+static void split64_(f64 x, u64 *m, int *e, int *s){ u64 u; memcpy(&u,&x,8); int ex=(int)((u>>52)&0x7FF); u64 fr=u&0xFFFFFFFFFFFFFull;
+  *s=(int)(u>>63); if(ex){ *m=fr|(1ull<<52); *e=ex-1075; } else { *m=fr; *e=-1074; } }
+static f64 fma_soft64_(f64 a, f64 b, f64 c){
+  u64 ma, mb, mc; int ea, eb, ec, sa, sb, sc;
+  split64_(a,&ma,&ea,&sa); split64_(b,&mb,&eb,&sb); split64_(c,&mc,&ec,&sc);
+  u128_ P=(u128_)ma*mb, C=mc; int ep=ea+eb, sp=sa^sb;
+  int lp=bitlen128_(P), lc=bitlen128_(C);
+  P<<=125-lp; ep-=125-lp; C<<=125-lc; ec-=125-lc;        /* both with their top bit at 125: room for a carry */
+  u128_ big=P, small=C; int eg=ep, d=ep-ec, sg=sp, ss=sc;
+  if(d<0 || (d==0 && C>P)){ big=C; small=P; eg=ec; d=-d; sg=sc; ss=sp; }
+  if(d>=128) small=small!=0; else if(d>0){ u128_ lost=small&(((u128_)1<<d)-1); small=(small>>d)|(lost!=0); }
+  u128_ R= sg==ss? big+small : big-small;
+  if(R==0) return 0.0;                                     /* exact cancellation rounds to +0 */
+  int L=bitlen128_(R), shift=L-53, el=eg+shift;
+  if(el<-1074){ shift+=-1074-el; el=-1074; }
+  u64 M;
+  if(shift<=0) M=(u64)(R<<(-shift));
+  else if(shift>=128) M=0;
+  else { u128_ rem=R&(((u128_)1<<shift)-1), half=(u128_)1<<(shift-1); M=(u64)(R>>shift);
+         if(rem>half || (rem==half && (M&1))) M++; }
+  if(M==(1ull<<53)){ M>>=1; el++; }
+  u64 bits;
+  if(M<(1ull<<52)) bits=M;                                 /* subnormal (el is -1074), or zero */
+  else { int E=el+1075; if(E>=2047) bits=0x7FF0000000000000ull; else bits=((u64)E<<52)|(M&0xFFFFFFFFFFFFFull); }
+  bits|=(u64)sg<<63; f64 r; memcpy(&r,&bits,8); return r; }
+#endif
 static f64 fma_sw64_(f64 a, f64 b, f64 c){
   if(a==0 || b==0) return a*b+c;                                 /* an exact zero product: IEEE's signed-zero sum */
   if(a-a!=0 || b-b!=0) return a*b+c;                             /* infinite factor (NaNs are handled by fp_fma64) */
   if(c-c!=0) return c;                                           /* infinite addend, finite product */
   if(c==0){ f64 p=a*b; return p; }                               /* the product rounded once keeps its sign */
-  /* bring the factors' exponents to the middle, exactly (powers of two), and the addend with them */
-  int ea=exp64_(a), eb=exp64_(b), ec=exp64_(c), sum=ea+eb-1023;  /* biased exponent of a*b, about */
-  f64 scale=1.0, unscale=1.0;
-  if(sum>1023+800 || ea>1023+900 || eb>1023+900 || ec>1023+900){ scale=0x1p-256; unscale=0x1p256; }
-  else if(sum<1023-800 || ea<60 || eb<60 || (ec && ec<60)){ scale=0x1p256; unscale=0x1p-256; }
-  if(scale!=1.0){
-    f64 as=a*(scale==0x1p-256? (ea>eb? 0x1p-256 : 1.0) : (ea<eb? 0x1p256 : 1.0));
-    f64 bs=b*(scale==0x1p-256? (ea>eb? 1.0 : 0x1p-256) : (ea<eb? 1.0 : 0x1p256));
-    f64 cs=c*scale;
-    if(as-as==0 && bs-bs==0 && cs-cs==0 && as!=0 && bs!=0 && exp64_(as)>60 && exp64_(bs)>60 && exp64_(as)+exp64_(bs)-1023>60 &&
-       exp64_(as)+exp64_(bs)-1023<1023+900 && (cs==0 || (exp64_(cs)>60 && exp64_(cs)<1023+900))){
-      f64 r=fma_core64_(as,bs,cs);
-      if(r-r==0 && (r==0 || exp64_(r)>300 && exp64_(r)<1023+700)) return r*unscale;   /* scaling back stays exact */
-    }
-    return a*b+c;                                                /* out of reach of the exact steps: as before */
-  }
-  return fma_core64_(a,b,c); }
+#if defined(__SIZEOF_INT128__)
+  return fma_soft64_(a,b,c);
+#else
+  return fma_core64_(a,b,c);                                     /* exact while the operands stay well inside the range */
+#endif
+}
 
 #if !defined(__TINYC__) && (defined(__x86_64__) || defined(__i386__))
 /* a double FMADD / FMLA rounds once on the console; a*b+c rounds twice and came out one ulp off now and then

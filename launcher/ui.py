@@ -301,7 +301,7 @@ class Launcher:
                     self.page_state.set("The installed game code already matches this kit.")
                 return
             text = ("The installed game code can be reused. Applying the kit for this version takes a few seconds."
-                    if choice == code_update.FAST else "This kit needs to build compatible game code before it can launch.")
+                    if choice == code_update.FAST else f"{code_update.recompile_reason(game)} {code_update.KEPT}")
             buttons = ("Update and play", "Play previous version", "Cancel") if then else ("Update", "Keep current version")
             answer = dialogs.choose(self.root, choice, text, buttons)
             if answer == 1 and then:

@@ -73,3 +73,13 @@ class StopRecompilationTest(unittest.TestCase):
             log = core.setup_log(Path(tmp) / "games").read_text(encoding="utf-8")
         self.assertIn("Recompiling", log)
         self.assertNotIn("late", log)
+
+
+class RecompileReasonTest(unittest.TestCase):
+    def test_a_contract_change_says_why(self):
+        game = mock.Mock(root=Path("nowhere"))
+        with mock.patch.object(code_update.build, "read_manifest", return_value={"inputs": {"contract": "old"}}):
+            self.assertEqual(code_update.recompile_reason(game), code_update.CONTRACT_CHANGE)
+        with mock.patch.object(code_update.build, "read_manifest", return_value=None):
+            self.assertIn("compatible game code", code_update.recompile_reason(game))
+        self.assertIn("Saves, settings and shader caches are kept", code_update.KEPT)

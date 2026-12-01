@@ -17,6 +17,18 @@ from . import core, cpu_level
 FAST = "Quick update"
 RECOMPILE = "Recompilation required (estimated 20–60 minutes; up to 90 on Steam Deck)"
 READY = "Already built"
+# Why a recompilation is needed when the kit's game-code contract changed (module_build.runtime_contract). Keep it to the latest change.
+CONTRACT_CHANGE = ("This version corrects how the game's fused multiply-add math is computed: the console rounds it once, the "
+                   "previous game code rounded twice and was sometimes one bit off. The game code has to be compiled again, once.")
+KEPT = "Saves, settings and shader caches are kept, and the current game code stays until the new one passes its checks."
+
+
+def recompile_reason(game):
+    """The sentence a recompilation offer starts with: the contract change, or the generic one."""
+    saved = build.read_manifest(game.root / core.MODULE)
+    if saved and saved["inputs"].get("contract") not in (None, build.runtime_contract()):
+        return CONTRACT_CHANGE
+    return "This kit needs to build compatible game code before it can launch."
 JOURNAL = ".orbitals-update.json"
 LOCK = ".orbitals-update-lock"
 BUILD_INFO = ".recomplauncher-build.json"
