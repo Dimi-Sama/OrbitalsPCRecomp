@@ -246,15 +246,17 @@ def _check_native_pair(stage):
 
 
 def module_clang(saved):
-    """Whether a compiled module was built by Clang (zig cc) on Windows (switchrecomp compiler_identity's driver)."""
+    """Whether a compiled module was built by Clang (zig cc) (switchrecomp compiler_identity's driver)."""
     try:
-        return core.WINDOWS and saved["inputs"]["compiler"].get("driver") == "zig-cc"
+        return saved["inputs"]["compiler"].get("driver") == "zig-cc"
     except (KeyError, TypeError, AttributeError):
         return False
 
 
 def zig_path():
-    return core.REPO / "tools/linux-cross/zig-x86_64-windows-0.15.2/zig.exe"
+    if core.WINDOWS:
+        return core.REPO / "tools/linux-cross/zig-x86_64-windows-0.15.2/zig.exe"
+    return core.REPO / "tools/linux-cross/zig-x86_64-linux-0.15.2/zig"
 
 
 def apply(game, choice, *, install_dir=None, on_progress=lambda *args: None, managed=None, cpu_flags=None, task=None, clang=None):

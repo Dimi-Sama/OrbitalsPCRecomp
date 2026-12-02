@@ -1448,11 +1448,11 @@ def linux_deps_error(missing, family=None):
                          "then choose Install again. See BUILDING.md.")
 
 
-def linux_install_command(game_data, install_dir, game_dir=None):
+def linux_install_command(game_data, install_dir, game_dir=None, clang=False):
     script = REPO / "tools/build-orbitals-linux.sh"
     if not script.is_file():
         raise LauncherError("tools/build-orbitals-linux.sh is missing. Extract the full Linux archive.")
-    tools = {name: shutil.which(name) for name in ("bash", "gcc", "dotnet", "spirv-val", "spirv-opt")}
+    tools = {name: shutil.which(name) for name in (("bash", "dotnet", "spirv-val", "spirv-opt") if clang else ("bash", "gcc", "dotnet", "spirv-val", "spirv-opt"))}   # Clang (zig) replaces GCC
     missing = [name for name, path in tools.items() if not path]
     if tools["dotnet"]:
         try:
@@ -1503,13 +1503,16 @@ def install_from_files(game_data, install_dir=None, on_progress=lambda step, tot
             if clang:   # Tools > Optimize compiled game: the game code compiled with Clang (zig cc)
                 command[-2:-2] = ["-Clang"]
         elif sys.platform.startswith("linux"):
-            command = linux_install_command(game_data, install_dir, game_dir)
+            command = linux_install_command(game_data, install_dir, game_dir, clang=clang)
         else:
             raise LauncherError("Orbitals setup supports Windows and Linux x86-64.")
     install_dir.mkdir(parents=True, exist_ok=True)
     log_path = setup_log(install_dir)
     LOG.info("event=install_start jobs=%s", command[-1])
     env = dict(os.environ, ORBITALS_PYTHON=sys.executable)
+    env.pop("ORBITALS_CLANG", None)
+    if clang and not WINDOWS:   # tools/build-orbitals-linux.sh: the game code with Clang (zig cc)
+        env["ORBITALS_CLANG"] = "1"
     if object_cache is not None:
         env.update(ORBITALS_OBJECT_CACHE=str(object_cache), ORBITALS_NO_COPY_DATA="1")
     env.pop("SWR_CFLAGS", None)

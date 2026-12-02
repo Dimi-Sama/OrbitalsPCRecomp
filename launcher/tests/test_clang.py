@@ -21,12 +21,18 @@ class ClangTest(unittest.TestCase):
     def test_a_clang_module_is_recognized(self):
         clang = {"inputs": {"compiler": {"driver": "zig-cc", "version": "clang version 20"}}}
         gcc = {"inputs": {"compiler": {"version": "gcc 16"}}}
-        with mock.patch.object(core, "WINDOWS", True):
-            self.assertTrue(code_update.module_clang(clang))
-            self.assertFalse(code_update.module_clang(gcc))
-            self.assertFalse(code_update.module_clang(None))
-        with mock.patch.object(core, "WINDOWS", False):
-            self.assertFalse(code_update.module_clang(clang))   # Linux: zig-cc is the Deck cross build, not this option
+        self.assertTrue(code_update.module_clang(clang))   # Windows and Linux: the driver is what counts
+        self.assertFalse(code_update.module_clang(gcc))
+        self.assertFalse(code_update.module_clang(None))
+
+    def test_linux_clang_needs_no_gcc(self):
+        have = {"bash": "/bin/bash", "dotnet": "/usr/bin/dotnet", "spirv-val": "/usr/bin/spirv-val", "spirv-opt": "/usr/bin/spirv-opt"}
+        runtimes = mock.Mock(returncode=0, stdout="Microsoft.NETCore.App 10.0.0 [/usr/share/dotnet]" + chr(10))
+        with mock.patch.object(core.shutil, "which", side_effect=have.get), mock.patch.object(core.subprocess, "run", return_value=runtimes),                 tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(core.LauncherError):   # GCC is still required without Clang
+                core.linux_install_command(Path(tmp), Path(tmp))
+            command = core.linux_install_command(Path(tmp), Path(tmp), clang=True)
+        self.assertEqual(command[0], "/bin/bash")
 
     @unittest.skipUnless(core.WINDOWS, "the Windows setup script")
     def test_setup_gets_the_switch_only_when_asked(self):

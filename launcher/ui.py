@@ -386,7 +386,7 @@ class Launcher:
 
         compiler = dialogs.choose(self.root, "Which compiler?",
                                   "GCC is the default. Clang (experimental) compiles the game code about 2 to 3 times faster with "
-                                  "less memory, and the game runs at the same speed. Clang is downloaded once (88 MB, checked).",
+                                  "less memory, and the game runs at the same speed. Clang is downloaded once (" + ("88" if core.WINDOWS else "54") + " MB, checked).",
                                   ("GCC", "Clang", "Cancel"))
         if compiler not in (0, 1):
             return

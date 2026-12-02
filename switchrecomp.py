@@ -221,7 +221,10 @@ def extra_cflags(cc, native=False):
 
 
 def compiler_output(cc, *args, **options):
-    return subprocess.check_output(cc_cmd([cc, *args]), env=cc_env(cc), stderr=subprocess.STDOUT, timeout=30,
+    cmd = cc_cmd([cc, *args])
+    if is_zig(cc) and '.' in ZIG_TARGET:   # a query (--version, -dumpmachine) takes the target without the glibc version: clang refuses 'x86_64-linux-gnu.2.34' there
+        cmd[cmd.index('-target') + 1] = ZIG_TARGET.split('.')[0]
+    return subprocess.check_output(cmd, env=cc_env(cc), stderr=subprocess.STDOUT, timeout=30,
                                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
                                    **options)
 
