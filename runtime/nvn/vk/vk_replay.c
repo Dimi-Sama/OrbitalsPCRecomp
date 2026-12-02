@@ -784,6 +784,67 @@ static VkImageView dcmp_view(vkt_image *im, VkImageViewType vt) {
     return t->view[vi];
 }
 const vks_shader *g_cur_sh_pub;   // the shader whose set is being written (tex_view's log)
+// A buffer texture in a slot a shader samples as an image. The game binds a small table as a buffer texture (a texel buffer on the console, where the
+// texture unit reads it through any dimension) while the shader declares a 2D texture; Vulkan has no such view and the slot used to read 0. The Niagara
+// ribbon index generator does exactly that with a two-texel table {0, 1} (the side of each ribbon vertex): without it every index lost its side bit,
+// each triangle repeated a vertex and no ribbon (the cut trail of the Deep Matter Caves door, #31) was ever drawn. The texels are copied from the
+// guest bytes into a (texels x 1) image, once per distinct content (at most 256 images, 4096 texels each; tables with the same texels in different places share one); a texture that changes under the shader
+// gets a new image. The content is the CPU's view of the memory (a table the GPU writes keeps reading 0, as before).
+static const vkf_info *tbuf_fi(const vkt_reg *r, int ct);
+static VkFormatFeatureFlags fmt_features(VkFormat f, int buffer);
+typedef struct { uint64_t mem, hash; uint32_t n; VkFormat f; VkImageViewType vt; VkImage img; vk_alloc a; VkImageView view; } btex_img;
+static btex_img g_btex[256]; static int g_nbtex;
+static VkImageView btex_view(const vkt_reg *r, const vks_bind *b, VkImageLayout *layout) {
+    if (!b || !r->t.mem) return VK_NULL_HANDLE;
+    VkImageViewType vt = b->vtype;
+    int one_d = vt == VK_IMAGE_VIEW_TYPE_1D || vt == VK_IMAGE_VIEW_TYPE_1D_ARRAY;
+    if (!one_d && vt != VK_IMAGE_VIEW_TYPE_2D && vt != VK_IMAGE_VIEW_TYPE_2D_ARRAY) return VK_NULL_HANDLE;
+    const vkf_info *fi = tbuf_fi(r, b->ct);
+    if (!fi || !fi->vk || fi->conv != VKF_COPY || !fi->bpb || !(fmt_features(fi->vk, 0) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) return VK_NULL_HANDLE;
+    uint32_t n = r->t.d.width; if (!n || n > 4096) return VK_NULL_HANDLE;
+    size_t bytes = (size_t)n * fi->bpb;
+    if (IsBadReadPtr(r->t.mem, bytes)) return VK_NULL_HANDLE;
+    uint64_t h = 1469598103934665603ull; for (size_t i = 0; i < bytes; i++) h = (h ^ ((const uint8_t *)r->t.mem)[i]) * 1099511628211ull;
+    uint64_t mem = (uint64_t)(uintptr_t)r->t.mem;
+    for (int i = 0; i < g_nbtex; i++)
+        if (g_btex[i].hash == h && g_btex[i].n == n && g_btex[i].f == fi->vk && g_btex[i].vt == vt) { *layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; return g_btex[i].view; }
+    if (g_nbtex == 256) { RED_ONCE(35, "buffer textures read as images: 256 distinct contents already, the next ones read 0"); return VK_NULL_HANDLE; }
+    btex_img *e = &g_btex[g_nbtex];
+    VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, one_d ? VK_IMAGE_TYPE_1D : VK_IMAGE_TYPE_2D, fi->vk, {n, 1, 1}, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL,
+                            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED};
+    if (vkCreateImage(g_vk.dev, &ci, NULL, &e->img) != VK_SUCCESS) return VK_NULL_HANDLE;
+    VkMemoryRequirements mr; vkGetImageMemoryRequirements(g_vk.dev, e->img, &mr);
+    if (vk_alloc_mem(&mr, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, &e->a)) { vkDestroyImage(g_vk.dev, e->img, NULL); return VK_NULL_HANDLE; }
+    vkBindImageMemory(g_vk.dev, e->img, e->a.mem, e->a.off);
+    VkImageViewCreateInfo vci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, e->img, vt, fi->vk, fi->swz, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    if (vkCreateImageView(g_vk.dev, &vci, NULL, &e->view) != VK_SUCCESS) { vkDestroyImage(g_vk.dev, e->img, NULL); return VK_NULL_HANDLE; }
+    // the texels through a staging buffer, then the image rests in shader-read layout for good
+    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL};
+    VkBuffer sb; vk_alloc sm; int ok = 0;
+    if (vkCreateBuffer(g_vk.dev, &bi, NULL, &sb) == VK_SUCCESS) {
+        VkMemoryRequirements bmr; vkGetBufferMemoryRequirements(g_vk.dev, sb, &bmr);
+        if (!vk_alloc_mem(&bmr, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0, &sm)) {
+            vkBindBufferMemory(g_vk.dev, sb, sm.mem, sm.off);
+            if (sm.map) {
+                memcpy(sm.map, r->t.mem, bytes);
+                VkCommandBuffer cb = vk_once_begin();
+                vk_image_barrier(cb, e->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+                VkBufferImageCopy rg = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {n, 1, 1}};
+                vkCmdCopyBufferToImage(cb, sb, e->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rg);
+                vk_image_barrier(cb, e->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                                 VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+                ok = !vk_once_end(cb);
+            }
+            vk_free_mem(&sm);
+        }
+        vkDestroyBuffer(g_vk.dev, sb, NULL);
+    }
+    if (!ok) { vkDestroyImageView(g_vk.dev, e->view, NULL); vkDestroyImage(g_vk.dev, e->img, NULL); return VK_NULL_HANDLE; }
+    e->mem = mem; e->hash = h; e->n = n; e->f = fi->vk; e->vt = vt; g_nbtex++;
+    VKLOG("buffer texture %#llx (%u texels, %s) read as a %s image: its texels copied, %s", (unsigned long long)mem, n, fi->name, one_d ? "1D" : "2D", "the slot no longer reads 0");
+    *layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    return e->view;
+}
 static VkImageView tex_view(int tid, const vks_bind *b, VkImageLayout *layout, vkt_image **out_im) {
     vkt_reg r; *out_im = NULL;
     int pool_n = vkt_pool_n();
@@ -794,7 +855,7 @@ static VkImageView tex_view(int tid, const vks_bind *b, VkImageLayout *layout, v
         uint64_t k = 1469598103934665603ull; if (cs) for (const char *c = cs->key; *c; c++) k = (k ^ (uint8_t)*c) * 1099511628211ull; k = (k ^ (b ? b->binding : 999u)) * 1099511628211ull;
         int fresh = 1; for (int i = 0; i < nseen; i++) if (seen[i] == k) fresh = 0;
         if (fresh && nseen < 64) { seen[nseen++] = k; VKLOG("buffer texture sampled as an image: shader %s binding %u (dim %u) texture %d, %u texels, format %#x, present %llu", cs ? cs->key : "?", b ? b->binding : 999u, b ? (unsigned)b->dim : 0u, tid, (unsigned)r.t.d.width, (unsigned)r.t.d.format, (unsigned long long)atomic_load(&g_vk.presents)); }
-        return VK_NULL_HANDLE; }
+        return btex_view(&r, b, layout); }
     vkt_image *im = vkt_resolve(&r.t);
     if (!im) return VK_NULL_HANDLE;
     view_t v = r.has_view ? r.v : (view_t){0}; int use = r.has_view;
