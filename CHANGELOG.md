@@ -2,37 +2,53 @@
 
 The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
-## v0.1.7 (unreleased)
+## v0.1.7
 
-First community test build is `v0.1.7-preview.1`.
+v0.1.7 fixes the Deep Matter Caves door, makes the game's floating-point maths match the console's, adds field of view and a real ultrawide
+camera, and cuts the time the game code takes to recompile. Game update 1.0.5 only. The game code is recompiled once after updating.
+[Release notes](docs/RELEASE_NOTES_v0.1.7.md) · [Validation and settings compatibility](docs/VALIDATION_v0.1.7.md)
 
-- **Game update 1.0.5 only.** Setup refuses the base game 1.0.0 and says what to do (install your own 1.0.5 update, or stay on v0.1.6); saves belong to the profile and are kept.
-- **Faster frames on NVIDIA:** each compute dispatch's write-back snapshot (~47 MB a frame) is taken in GPU memory instead of copied by the CPU: 1080p co-op 54.6 → 58.4 FPS on an RTX 5070 Laptop. AMD, Intel and the Steam Deck keep the old path until measured there.
-- **Faster recompilation:** one compiler job per usable logical processor within free RAM (was half, at most 6): 25-37 % less compile time in the laptop's constrained runs. `ORBITALS_COMPILE_JOBS` fixes the count.
-- **Unlocked frame rate (benchmark)** in Liftoff's Diagnostics: no 60 FPS cap (display grid, present cadence and the game's own limit), to measure a PC's headroom. Not frame generation.
-- A controller that sends nothing gives up its slot after 30 s, once a session, so a second player who presses first no longer takes player 1 ([#34](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/34)).
-- Guest threads are named ("guest N") for profilers, and [docs/PERFORMANCE_v0.1.7.md](docs/PERFORMANCE_v0.1.7.md) has the measurements; [docs/REFERENCE_PROJECTS_v0.1.7.md](docs/REFERENCE_PROJECTS_v0.1.7.md) compares the other Switch 2 recompilations.
+**Fixed**
 
-[Draft release notes](docs/RELEASE_NOTES_v0.1.7.md) · [Validation and settings compatibility](docs/VALIDATION_v0.1.7.md)
-
-- Vulkan validation is off by default on Windows and Linux. Set `NXRT_VK_VALIDATION=1` before launching to request the installed diagnostic layer. Thanks to [overling](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45) for profiling the overhead.
+- The glowing cut trail around the door of the Deep Matter Caves never appeared, so the door could not be opened ([#31](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/31)). The Niagara ribbon's index generator reads a two-value table that the game binds as a buffer texture and the shader reads as a 2D texture; the renderer returned zeros, so every triangle had no area. Buffer textures read as images are now copied into small images.
+- Vulkan validation is off by default on Windows and Linux; it took about three quarters of the translation thread's time ([#45](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45), probably part of [#33](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/33) and [#11](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11)). `NXRT_VK_VALIDATION=1` opts in. Thanks to [overling](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45).
+- Undefined colours where a shader writes a float colour into an integer render target ([#47](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/47)).
+- Controllers: a device that sends nothing gives up its slot after 30 s and a controller that is used takes player 1; the Windows log lists every gamepad SDL offers ([#34](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/34)).
+- The renderer adds a Vulkan query pool when its 4,096 occlusion queries are all in use and keeps the results in order.
 - Saves show their real date instead of 01/01/1970. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/46).
-- Liftoff's Diagnostics settings gain two opt-in GPU synchronization tests, "Wait on the GPU target fence" and "Wake the completion thread", for players with slow frame pacing ([#11](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11)).
-- The Windows log lists every gamepad SDL offers, with its VID:PID ([#34](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/34)).
-- Field of view setting (70–150 %) in Liftoff and F10, applied while playing.
-- Ultrawide TV resolutions keep the game's vertical view and widen the sides (Hor+) instead of side bars or a cropped picture.
-- The TV resolution works on game update 1.0.5 and can change while playing from F10, without recompiling.
-- A controller that is used takes player 1 from a device that sends nothing, such as a wireless receiver's extra interface ([#34](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/34)).
-- Fixed undefined colours where a shader writes a float colour into an integer render target ([#47](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/47)).
-- AMD proprietary Windows drivers with at least 6 GiB of device-local memory retain Vulkan command pool memory at reset. Explicit A/B overrides are available in Liftoff. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/37).
+- AMD proprietary Windows drivers with at least 6 GiB of device-local memory retain Vulkan command pool memory at reset (`NXRT_VK_CB_RELEASE=0` or `1` overrides). Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/37).
 - Fixed the installation folder picker. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/25).
-- Liftoff previews a NUP's game, publisher, packages and display versions, and explains when the base game is required. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/26).
-- Liftoff accepts NUP package metadata stored between the table of contents and the file data. Thanks to [mario841859784](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/30).
+- Liftoff accepts NUP package metadata stored between the table of contents and the file data ([#28](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/28)). Thanks to [mario841859784](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/30).
+- Shader preparation retries interrupted downloads, checks each against its pinned digest and keeps the decoder source for offline rebuilds ([#22](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/22)).
+
+**Floating-point fidelity**
+
+- Fused multiply-add is rounded once, as on the console (hardware FMA when present, an exact integer emulation otherwise), and the compiler no longer fuses operations the console would not. Hence the one recompilation after updating.
+- The SIMD and floating-point helpers honour FPCR flush-to-zero and ARM's NaN order where the host differs. A test suite runs random AArch64 instructions on the QEMU CPU and compares them with the generated code.
+
+**New**
+
+- Field of view setting (70-150 %) in Liftoff and F10, applied while playing.
+- Ultrawide (Hor+): the gameplay camera keeps its vertical view and shows more at the sides. The title screen, the main menu and full-screen movies are shown at 16:9, centred.
+- The TV resolution works on game update 1.0.5 and can change while playing from F10, without recompiling.
+- Liftoff > Tools > **Optimize compiled game**: recompiles with the functions this PC ran in the interpreter and a processor level of your choice (x86-64-v3 where the CPU and OS allow it); it can be stopped and keeps the old code until the new code passes its checks.
+- Optional **Clang** (zig cc) for the game code: about 2-3 times faster to compile, the same speed in game. GCC stays the default.
+- **Game update 1.0.5 only.** Setup refuses the base game 1.0.0 and says what to do (install your own 1.0.5 update, or stay on v0.1.6); saves belong to the profile and are kept.
+- Liftoff previews a NUP's game, publisher and packages and explains when the base game is required. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/26).
+- Unlocked frame rate (benchmark) in Diagnostics, two opt-in GPU synchronization tests, and the optional FPS counter with four corners. The FPS counter was initially contributed by KingsmanZer0.
 - Added launcher checks on Windows and Linux with Python 3.12 and 3.14. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/27).
 
-- Added an FPS counter, initially contributed by KingsmanZer0, and live presentation settings on Windows and X11.
-- Added verified retries and offline decoder source reuse for shader preparation.
-- Retained occlusion queries at high usage and added audio output recovery and diagnostics.
+**Faster**
+
+- Function discovery at setup: about 66,000 game functions that the analysis misses are found in your own executable and compiled (+8 % FPS on a 4-core test, about 16 % less work on the game thread). Liftoff keeps the functions each session still had to interpret for the next compile.
+- NVIDIA: each compute dispatch's write-back snapshot is taken in GPU memory (1080p co-op 54.6 → 58.4 FPS on an RTX 5070 Laptop).
+- Recompilation uses one compiler job per usable logical processor within free RAM (25-37 % less compile time in constrained runs).
+- Measurements: [docs/PERFORMANCE_v0.1.7.md](docs/PERFORMANCE_v0.1.7.md) · other recompilations: [docs/REFERENCE_PROJECTS_v0.1.7.md](docs/REFERENCE_PROJECTS_v0.1.7.md).
+
+**Diagnostics**
+
+- Where an AMD GPU stopped is recorded in stall and device-lost reports (VK_AMD_buffer_marker), for [#35](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/35).
+- Guest threads are named "guest N" for profilers; audio output reopens the default device when the backend stalls, and logs show the device format, queue depth and underruns.
 
 ## v0.1.6
 

@@ -3,11 +3,15 @@
 **Liftoff is a native PC port of *Orbitals* for Windows and Linux / Steam Deck, made by static recompilation.**
 Co-op space adventure, split screen, controllers, the game's own rendering — running natively on Vulkan, built on your PC from your own copy.
 
-**v0.1.6** · [Getting started](#getting-started) · [Release notes](docs/RELEASE_NOTES_v0.1.6.md) · [RecompLauncher and Quiver](#recomplauncher-and-quiver) · [Public releases](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases)
+**v0.1.7** · [Getting started](#getting-started) · [Release notes](docs/RELEASE_NOTES_v0.1.7.md) · [RecompLauncher and Quiver](#recomplauncher-and-quiver) · [Public releases](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases)
 
 Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
 
 > [!IMPORTANT]
+> **Upgrading to v0.1.7 requires a one-time recompilation, and v0.1.7 supports game update 1.0.5 only.** The generated game code changed
+> (the floating-point maths now matches the console's). Liftoff shows **Quick update** or **Recompilation required** before it starts. To keep
+> playing the base game 1.0.0, stay on v0.1.6.
+>
 > **Upgrading from v0.1.5 requires a one-time recompilation.** v0.1.5 predates build fingerprints, and v0.1.6 changes the generated game code.
 > In the new Liftoff kit, open **Game Files**, select your existing installation folder if prompted, then choose **Check installed code**.
 > Use the same game files. Liftoff keeps your saves, profiles and shader cache. Allow an estimated 20–60 minutes for a full
@@ -21,7 +25,27 @@ Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
 > trademarks of their respective owners, used here only to say what this software is compatible with. The screenshots below show the
 > game running with this project; the game's art belongs to its owners.
 
-## What's new in 0.1.6
+## What's new in 0.1.7
+
+- **The Deep Matter Caves door opens.** The glowing cut trail around the door's edge never appeared, so the door could not be opened. A GPU
+  ribbon's triangles were built from a table that the renderer read as zeros; the fix copies such tables into small images.
+  [Issue #31](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/31)
+- **Faster out of the box.** The Vulkan validation layer, which v0.1.6 shipped enabled, is off by default (it used about three quarters of the
+  translation thread's time in a heavy scene). Setup also finds about 66,000 game functions the analysis misses, from your own executable.
+  [Issue #45](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45)
+- **The game's floating-point maths matches the console's.** Fused multiply-add is rounded once, as on the ARM cores, and flush-to-zero and
+  NaN handling follow the architecture. This also fixes undefined colours in the reactor cassette mission.
+  [Issue #47](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/47)
+- **Field of view and a real ultrawide camera.** A 70-150 % field of view setting, Hor+ gameplay at 21:9 and 32:9, the title screen, menus and
+  movies shown at 16:9 in the middle, and the TV resolution can change while playing from F10.
+- **Optimize compiled game.** Liftoff > Tools recompiles the game with what your PC actually ran, for your processor (x86-64-v3 where available),
+  and can use **Clang**, about 2-3 times faster to compile than GCC. It can be stopped and keeps the old code until the new code passes its checks.
+- **Controllers.** A device that sends nothing gives up its player slot, and a controller that is used takes player 1.
+  [Issue #34](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/34)
+- Saves show their real date, AMD proprietary drivers keep command pool memory at reset, NUP archives with metadata between the table of
+  contents and the file data are accepted, and the installation folder picker is fixed. Details and credits: [release notes](docs/RELEASE_NOTES_v0.1.7.md).
+
+## What was new in 0.1.6
 
 - **Quick updates.** Liftoff checks the installed module before updating and shows **Quick update** or **Recompilation required**.
   Compatible updates keep `Orbitals_code.dll` or `Orbitals_code.so` in place. When a new module is needed, GCC can reuse matching
@@ -57,17 +81,24 @@ Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
 
 ## Issue status
 
-These statuses describe v0.1.6. Follow the linked issues for reports from other configurations.
+These statuses describe v0.1.7. Follow the linked issues for reports from other configurations.
 
-| Issue | Status in v0.1.6 | Details |
+| Issue | Status in v0.1.7 | Details |
 |---|---|---|
+| [#31 · Deep Matter Caves door](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/31) | Fixed | The cut trail is drawn and the door opens. Awaiting the reporter's confirmation. |
+| [#45 · Validation layer on by default](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45), [#33](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/33) | Fixed, awaiting confirmation | Validation is off by default. Frame rates on the reporters' PCs still need to be measured. |
+| [#47 · Reactor cassette glitches](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/47) | Fixed, awaiting confirmation | A float colour written into an integer target now keeps its bits. |
+| [#34 · Controllers do nothing](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/34) | Fixed, awaiting confirmation | A silent device gives up its slot; the log lists every gamepad. |
+| [#28 · NUP metadata](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/28), [#22 · Shader decoder](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/22) | Fixed | Metadata outside the blob region is accepted; downloads are retried and checked. |
+| [#35 · Freeze after the first cutscene (RX 9070 XT)](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/35) | Open | The cause is not found. Reports now record where the GPU stops. |
+| [#36 · Audio](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/36) | Open | Gaps and distortion are being investigated; the output reopens a stalled device. |
 | [#1 · Windows Python setup](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/1) | Fixed | The installer verifies and extracts the Python package using .NET ZIP support. |
-| [#8 · Ultrawide and update feedback](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/8) | Implemented | Experimental native 21:9 and 32:9 output are available. Feedback in this thread also led to quick updates. |
+| [#8 · Ultrawide and update feedback](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/8) | Implemented | Native 21:9 and 32:9 output with a Hor+ gameplay camera and centred menus. Feedback in this thread also led to quick updates. |
 | [#13 · Moved game folders](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/13), [#14 · Portable data](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/14) | Implemented | Liftoff reconnects missing game-data links and supports portable profiles, saves and shader cache. GitHub tracks the follow-up in #14. |
 | [#2 · NVIDIA flashes and hull outlines](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/2) | Fix included, follow-up open | The original patch was tested on RTX 4090 and confirmed on RTX 4060. A preview tester still reports glitches on RTX 4080. [RTX 4080 report](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/2#issuecomment-7211432335) |
 | [#7 · RX 5700 XT loading crash](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/7) | Fixed | xTuniKx verified the loading, rendering and cinematic skip fixes on an RX 5700 XT in two short sessions, with GPU write-back comparison on and off. |
 | [#15 · RX 9070 XT contours and prompts](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/15) | Awaiting confirmation | The shader precision change applies to vertex and fragment shaders. Contours and missing door prompts need separate checks on the reported GPU. |
-| [#11 · Low frame rate](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11) | Investigating | The diagnostic runner compares replay and fence-wait modes. A performance improvement on the reported setup still needs confirmation. |
+| [#11 · Low frame rate](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11) | Awaiting confirmation | Validation is off by default and the diagnostic runner compares replay and fence-wait modes. A performance improvement on the reported setup still needs confirmation. |
 | [#4 · Startup logo colours](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/4) | Open | The startup logos can still show incorrect colours. |
 | [#9 · Native PS5 port](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/9) | Closed | The project targets Windows and Linux, including Steam Deck. |
 
@@ -103,7 +134,18 @@ The Debian launcher and native runtime checks used synthetic game data. [Known i
   [Issue #7](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/7) · [Issue #11](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11) ·
   [Issue #15](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/15)
 
-[Release notes for v0.1.6](docs/RELEASE_NOTES_v0.1.6.md) · [Previous release notes](docs/RELEASE_NOTES_v0.1.5.md).
+- **`pherrymason`** fixed the installation folder picker, added the NUP preview and the launcher checks, kept command pool memory at reset on AMD's
+  Windows driver and fixed the save dates, and **`mario841859784`** fixed the NUP metadata offsets.
+  [PR #25](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/25) · [PR #26](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/26) · [PR #27](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/27) ·
+  [PR #30](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/30) · [PR #37](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/37) · [PR #46](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/46)
+- **`overling`** found and measured the validation layer that v0.1.6 shipped enabled. **`Gertjan777`** reported the Deep Matter Caves door with a
+  checkpoint and a detailed reproduction. **`ViniciusStanula`** gathered diagnostics for the RX 9070 XT freeze.
+  [Issue #45](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45) · [Issue #31](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/31) · [Issue #35](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/35)
+- **`Gustavoxmv`**, **`ShayneVi`**, **`Kendoismebutmaybenot`**, **`gsorrelm`**, **`slimx`**, **`rodrigeoBR`**, **`xxpenetratorxx12-source55`** and **`nyle1910`** reported problems
+  with the reactor cassette mission, controllers, performance, the grappling hook, shader preparation, NUP installations and audio. The full list is in the
+  [v0.1.7 release notes](docs/RELEASE_NOTES_v0.1.7.md#credits).
+
+[Release notes for v0.1.7](docs/RELEASE_NOTES_v0.1.7.md) · [v0.1.6](docs/RELEASE_NOTES_v0.1.6.md) · [v0.1.5](docs/RELEASE_NOTES_v0.1.5.md).
 
 ## Screenshots
 
