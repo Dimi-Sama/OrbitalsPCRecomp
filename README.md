@@ -39,7 +39,7 @@ Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
 - **Field of view and a real ultrawide camera.** A 70-150 % field of view setting, Hor+ gameplay at 21:9 and 32:9, the title screen, menus and
   movies shown at 16:9 in the middle, and the TV resolution can change while playing from F10.
 - **Optimize compiled game.** Liftoff > Tools recompiles the game with what your PC actually ran, for your processor (x86-64-v3 where available),
-  and can use **Clang**, about 2-3 times faster to compile than GCC. It can be stopped and keeps the old code until the new code passes its checks.
+  and can use **Clang** on Windows and Linux (the Steam Deck included), about 2-3 times faster to compile than GCC. It can be stopped and keeps the old code until the new code passes its checks.
 - **Controllers.** A device that sends nothing gives up its player slot, and a controller that is used takes player 1.
   [Issue #34](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/34)
 - Saves show their real date, AMD proprietary drivers keep command pool memory at reset, NUP archives with metadata between the table of

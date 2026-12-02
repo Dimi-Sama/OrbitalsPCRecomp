@@ -49,8 +49,10 @@ The recompiled code used to round a few operations differently from the console'
 - **Optimize compiled game** (Liftoff Tools). Recompiles the game code with the functions this PC actually ran in the interpreter, and with a
   processor level of your choice: "For any processor" or "For this processor" (x86-64-v3, AVX2) where the CPU and the OS allow it. It can be stopped, and the
   old code stays in use until the new code passes its checks.
-- **Clang as an optional compiler.** Choose GCC (default) or Clang (zig cc, downloaded once and checked). Clang compiles the game code about 2 to 3 times
-  faster with less memory, and the game runs at the same speed. `setup-windows.ps1 -Clang` does the same from the command line.
+- **Clang as an optional compiler, on Windows and Linux.** Choose GCC (default) or Clang (zig cc, downloaded once and checked: 88 MB on Windows, 54 MB on
+  Linux). Clang compiles the game code about 2 to 3 times faster with less memory, and the game runs at the same speed. `setup-windows.ps1 -Clang` does the
+  same from the command line. On Linux and the Steam Deck, where SteamOS has no compiler, Clang needs nothing else installed: the module of game update 1.0.5
+  compiled on a Steam Deck OLED in 58 minutes (plus 4 to link) and the game ran from it.
 - **Unlocked frame rate (benchmark)** in Settings > General > Diagnostics removes the 60 FPS cap to measure a PC's headroom. It is a measurement
   mode, not frame generation, and it is off by default.
 - The FPS counter is optional, with four corners, and F10 opens PC Settings on Windows and X11 (on a controller, L + R + Plus). Window size changes
