@@ -233,6 +233,10 @@ class LauncherWindowTest(LauncherWindow):
         app.refresh(); self.spin(0.1)
         install = self.buttons(app.page)["Install"]
         self.assertTrue(install.instate(["!disabled"]))
+        compiler = next(w for w in self.every(app.page) if w.winfo_class() == "TCombobox")
+        self.assertEqual(compiler.get(), "GCC")
+        self.assertEqual(tuple(compiler.cget("values")), ("GCC", "Clang"))
+        compiler.current(1)
         native = self.root / "game"
         build_fixture(native)
         with (native / core.EXE).open("ab") as image:
@@ -241,10 +245,11 @@ class LauncherWindowTest(LauncherWindow):
 
         go_on = threading.Event()
 
-        def setup(source, destination, *, from_nup, local, task, on_extract, on_progress, reuse_game=None):
+        def setup(source, destination, *, from_nup, local, task, on_extract, on_progress, clang, reuse_game=None):
             self.assertEqual(source, holder / "game")
             self.assertEqual(destination, app.install_target.resolve())
             self.assertFalse(from_nup)
+            self.assertTrue(clang)
             self.assertIsNone(task)
             on_progress(4, 5, "compiled 100/400 (1s)")
             go_on.wait(20)
@@ -287,8 +292,9 @@ class LauncherWindowTest(LauncherWindow):
         self.assertEqual(app.source(), archive)
         self.assertTrue(app.source_is_nup())
 
-        def setup(source, destination, *, from_nup, local, task, on_extract, on_progress, reuse_game=None):
+        def setup(source, destination, *, from_nup, local, task, on_extract, on_progress, clang, reuse_game=None):
             self.assertTrue(from_nup)
+            self.assertFalse(clang)
             on_extract(core.NupProgress("Extracting and verifying game data", 1, 2))
             while not task.stopped:
                 time.sleep(0.02)

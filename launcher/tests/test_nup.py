@@ -447,7 +447,7 @@ class StagedInstallTest(unittest.TestCase):
         self.files = {path.relative_to(self.source).parts: path.read_bytes() for path in self.source.rglob("*") if path.is_file()}
         self.archive.write_bytes(archive_bytes(self.files))
 
-    def fake_setup(self, data, install_dir, on_progress, *, game_dir):
+    def fake_setup(self, data, install_dir, on_progress, *, game_dir, clang):
         self.assertEqual(install_dir, self.shared)
         if data != game_dir / core.DATA:
             (game_dir / core.DATA).mkdir(parents=True)
@@ -470,7 +470,7 @@ class StagedInstallTest(unittest.TestCase):
         compilation = []
         with (patch.object(core, "install_from_files", side_effect=self.fake_setup) as installer,
               self.assertLogs(core.LOG) as logged):
-            game = core.stage_install(self.archive, self.destination, from_nup=True, install_dir=self.shared,
+            game = core.stage_install(self.archive, self.destination, from_nup=True, install_dir=self.shared, clang=True,
                                       on_extract=progress.append, on_progress=lambda *event: compilation.append(event))
         self.assertIn(f"event=install_published source_kind=nup exefs_main_build_id={game.ids['main']}", logged.output[-1])
         self.assertEqual(game.root, self.destination)
@@ -483,6 +483,7 @@ class StagedInstallTest(unittest.TestCase):
                          self.files | update)
         self.assertEqual(core.game_source(game), self.destination / core.DATA)
         self.assertEqual(installer.call_args.args[0], installer.call_args.kwargs["game_dir"] / core.DATA)
+        self.assertTrue(installer.call_args.kwargs["clang"])
         self.assertEqual(list(self.external.glob(".orbitals-stage-*")), [])
         self.assertEqual(progress[-1].done, progress[-1].total)
         self.assertEqual(compilation[-1], (5, 5, "Ready"))

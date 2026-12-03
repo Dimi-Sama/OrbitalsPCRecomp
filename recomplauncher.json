@@ -25,6 +25,13 @@
     ],
     "options": [
       {
+        "id": "clang",
+        "label": "Compile with Clang",
+        "default": false,
+        "note": "Usually compiles faster. Zig is downloaded on first use. GCC is the default for new installs.",
+        "args": ["--compiler=clang"]
+      },
+      {
         "id": "shaders",
         "label": "Prepare the shaders",
         "default": false,

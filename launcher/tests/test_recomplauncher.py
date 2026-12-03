@@ -68,7 +68,7 @@ class RecompLauncherTest(unittest.TestCase):
                                                 title_ids=(title + 0x800, title)))
             return updated_main
 
-        def compile_fixture(data, install_dir, on_progress, *, game_dir):
+        def compile_fixture(data, install_dir, on_progress, *, game_dir, clang):
             self.assertEqual(data, game_dir / core.DATA)
             self.assertEqual((data / "exefs/main").read_bytes(), updated_main)
             self.assertEqual((data / "romfs/update.txt").read_bytes(), expected)
@@ -79,10 +79,13 @@ class RecompLauncherTest(unittest.TestCase):
 
         expected = b"first update"
         updated_main = pack_update(expected)
+        manifest = json.loads((core.REPO / "recomplauncher.json").read_text(encoding="utf-8"))
+        clang_args = next(option["args"] for option in manifest["prepare"]["options"] if option["id"] == "clang")
         with patch.object(core, "install_from_files", side_effect=compile_fixture) as compile:
-            code, out = self.run_managed("--prepare", f"--game={archive}")
+            code, out = self.run_managed("--prepare", f"--game={archive}", *clang_args)
         self.assertEqual(code, 0, out)
         compile.assert_called_once()
+        self.assertTrue(compile.call_args.kwargs["clang"])
         self.assertEqual(core.game_source(core.installation(self.game)), self.game / core.DATA)
         self.assertTrue(managed.build_info(self.game)["nup_base"])
 
@@ -94,10 +97,11 @@ class RecompLauncherTest(unittest.TestCase):
             code, out = self.run_managed("--prepare", f"--game={archive}")
         self.assertEqual(code, 0, out)
         compile.assert_called_once()
+        self.assertFalse(compile.call_args.kwargs["clang"])
         self.assertNotEqual(managed.build_info(self.game)["nup_base"], first)
         with (patch.object(managed, "stage_install") as install,
               patch.object(managed.code_update, "plan", return_value=managed.code_update.READY) as plan):
-            result = self.run_managed("--prepare", f"--game={archive}")
+            result = self.run_managed("--prepare", f"--game={archive}", *clang_args)
             self.assertEqual(result[0], 0, result[1])
             self.assertIn("Already built", result[1])
             archive.unlink()
