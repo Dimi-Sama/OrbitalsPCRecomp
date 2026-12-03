@@ -1,4 +1,4 @@
-# Liftoff v0.1.7
+# Liftoff v0.1.7-rc1
 
 v0.1.7 fixes the Deep Matter Caves door, makes the game's floating-point maths match the console's, adds field of view and a real ultrawide
 camera, and cuts the time the game code takes to recompile. It supports game update 1.0.5 only.
@@ -8,7 +8,7 @@ camera, and cuts the time the game code takes to recompile. It supports game upd
 - **Game update 1.0.5 only.** Setup refuses the base game 1.0.0 with an explanation; an existing 1.0.0 installation shows "1.0.0: INSTALL 1.0.5"
   and asks before it starts. Install the 1.0.5 update from your own copy (a NUP with the base game and the update, or a folder with the update
   applied), or stay on v0.1.6 to keep playing 1.0.0. Saves belong to the Liftoff profile and are kept: the same save loads on 1.0.0 and 1.0.5.
-- **One recompilation after updating.** The generated game code changed (exact fused multiply-add, see below), so Liftoff recompiles your copy of
+- **One recompilation after updating.** The generated game code changed for floating-point accuracy and controller layouts, so Liftoff recompiles your copy of
   the game once. Liftoff checks the executable build, the module fingerprint and the runtime contract and says whether it is a **Quick update**
   or **Recompilation required**. Existing shader translations are reused; a changed runtime can rebuild driver pipelines as needed.
 - Nothing of the game is included or downloaded. Everything specific to it is generated on your PC from your own copy.
@@ -19,13 +19,14 @@ camera, and cuts the time the game code takes to recompile. It supports game upd
 |---|---|---|
 | [#31](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/31) Deep Matter Caves door | The laser hit the door and made sparks, but the glowing trail around its edge never appeared, so the door could not be opened. | Fixed. The trail is a Niagara GPU ribbon. The compute shader that builds its triangles reads a two-value table (0 and 1, the side of each vertex) that the game binds as a buffer texture while the shader reads it as a 2D texture. The renderer returned zeros for that combination, so every triangle had no area. Buffer textures read as images are now copied into small images. The door opens once its whole edge is cut. |
 | [#47](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/47) Split-screen glitches in the reactor cassette mission | A shader wrote a float colour into an integer render target, which leaves undefined values in Vulkan. | The shader's float bits are written as the console does. |
-| [#45](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45) Vulkan validation layer on by default | The shipped build requested `VK_LAYER_KHRONOS_validation` on every launch; it took about three quarters of the translation thread's time in a heavy scene. | Validation is off by default on Windows and Linux (direct launches, Liftoff and RecompLauncher). `NXRT_VK_VALIDATION=1` opts in. This probably explains part of [#33](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/33) and [#11](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11), which still need confirmation on those PCs. |
+| [#45](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45) Vulkan validation layer on by default | The shipped build requested `VK_LAYER_KHRONOS_validation` on every launch. The layer used about three quarters of the translation thread's time in one heavy scene. | Validation is off by default on Windows and Linux across all launch paths. |
 | [#34](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/34) Controllers do not control anything | A wireless receiver or virtual pad lists a device that sends nothing, and it kept player 1. | A device that sends nothing gives up its slot after 30 s, once a session, and a controller you use takes player 1. The Windows log lists every gamepad SDL offers, with its VID:PID. |
+| Xbox and PlayStation layouts | Game update 1.0.5 kept the Nintendo menu buttons and icons when another layout was selected. | Xbox uses A to confirm and B to go back. PlayStation uses Cross to confirm and Circle to go back. Both layouts keep jump on the bottom button. |
 | [#28](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/28) NUP metadata outside the blob region | Valid NUP v1 archives were rejected. | Package metadata between the table of contents and the file data is accepted. |
 | [#22](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/22) Shader archive decoder could not be built | The one-shot download of the decoder source failed. | Interrupted downloads are retried, each download is checked against its pinned digest, and the decoder source is kept for offline rebuilds. |
 | Save dates | The continue screen showed 01/01/1970. | Saves carry the real date and time. |
 | Occlusion queries | The renderer ran out of its 4,096 occlusion queries near some scenes. | A new query pool is added when all slots are in use and results keep their order. |
-| AMD Windows driver memory | Command pool memory kept growing on AMD's proprietary driver. | Command pool memory is kept at reset when the largest device-local heap is at least 6 GiB. `NXRT_VK_CB_RELEASE=0` or `1` decides by hand. |
+| AMD Windows driver memory | Command pool memory kept growing on AMD's proprietary driver. | Command pool memory is kept at reset when the largest device-local heap is at least 6 GiB. |
 | Installation folder | Choosing a custom installation folder raised an error. | Works on Windows and Linux. |
 
 ## The game's floating-point maths now matches the console's
@@ -43,7 +44,7 @@ The recompiled code used to round a few operations differently from the console'
 - **Field of view** (Liftoff Graphics > Display and F10 Graphics): 70 % to 150 % of the game's own, applied while playing.
 - **Ultrawide (Hor+).** With a TV resolution wider than 16:9 the gameplay camera keeps its vertical view and shows more at the sides, instead of
   side bars or a cropped split screen. The title screen, the main menu and full-screen movies are shown at 16:9, centred, instead of stretched
-  or smeared. `NXRT_VK_UI_PILLARBOX=0` and `NXRT_VK_MOVIE_PILLARBOX=0` turn this off.
+  or smeared.
 - **TV resolution while playing.** F10 > Display > TV resolution switches between 1920×1080, 2560×1440, 3840×2160 and the ultrawide sizes, and the
   setting now works on game update 1.0.5 without recompiling.
 - **Optimize compiled game** (Liftoff Tools). Recompiles the game code with the functions this PC actually ran in the interpreter, and with a
@@ -59,6 +60,8 @@ The recompiled code used to round a few operations differently from the console'
   revert after 15 seconds unless kept.
 - Two opt-in tests for slow GPU synchronization ("Wait on the GPU target fence", "Wake the completion thread") for players with slow frame pacing.
 - Liftoff previews a NUP's game, publisher and package information, and explains when the base game is required.
+- **RecompLauncher and Quiver.** The shared manifest offers Nintendo, Xbox and PlayStation button layouts for the current session.
+  Choose **Liftoff profile** to use the saved layout. RecompLauncher uses **Prepare** to update game code. Quiver opens Liftoff when the installation needs an update.
 
 ## Performance
 
@@ -69,8 +72,7 @@ Gains depend on the PC and the scene. The measurements, the method and what was 
   interpreter for them. +8 % FPS on a 4-core test and about 16 % less work on the game thread.
 - **Adaptive compilation.** Liftoff keeps the functions each session still had to interpret, tied to the game's build ID, for the next compile.
 - **NVIDIA:** the snapshot each compute dispatch's write-back is compared with (about 47 MB a frame in co-op) is taken in GPU memory instead of being
-  copied by the CPU: 54.6 → 58.4 FPS in 1080p co-op on an RTX 5070 Laptop. AMD, Intel and the Steam Deck keep the previous path until measured there;
-  `NXRT_VK_WB_BASE_DEVICE=0` or `1` decides by hand.
+  copied by the CPU: 54.6 → 58.4 FPS in 1080p co-op on an RTX 5070 Laptop. AMD, Intel and the Steam Deck keep the previous path.
 - **Recompilation:** one compiler job per logical processor that free memory allows (it used half of them, at most 6): 25 to 37 % less compile time.
   `ORBITALS_COMPILE_JOBS=<n>` fixes the count.
 - **Validation off** by default (see #45 above).
@@ -89,10 +91,8 @@ Gains depend on the PC and the scene. The measurements, the method and what was 
   sound has short gaps; progressive distortion and gaps reported on some PCs are still being investigated. [#36](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/36)
 - **Picture freezes after the first cutscene in co-op on an RX 9070 XT** ([#35](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/35)): the cause is not found; this
   version records more where the GPU stops.
-- **AMD and low-frame-rate reports** ([#11](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11), [#33](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/33)): validation is
-  now off, which should help a lot, but nobody has confirmed it on those PCs yet.
-- **Startup logo colours** ([#4](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/4)) and **the NUP and folder installations that differ**
-  ([#24](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/24)) are open.
+- **AMD and low-frame-rate reports** ([#11](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11), [#33](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/33)) still need testing on the affected PCs. Several original reports already showed Vulkan validation off.
+- **Differences between NUP and folder installations** ([#24](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/24)) are still under investigation.
 - **Steam Deck report on v0.1.6** ([#48](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/48)) needs the reporter's log.
 - The game's online and LAN modes are not part of this project.
 

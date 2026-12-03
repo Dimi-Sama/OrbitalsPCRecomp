@@ -2,7 +2,7 @@
 
 The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
-## v0.1.7
+## v0.1.7-rc1
 
 v0.1.7 fixes the Deep Matter Caves door, makes the game's floating-point maths match the console's, adds field of view and a real ultrawide
 camera, and cuts the time the game code takes to recompile. Game update 1.0.5 only. The game code is recompiled once after updating.
@@ -11,12 +11,14 @@ camera, and cuts the time the game code takes to recompile. Game update 1.0.5 on
 **Fixed**
 
 - The glowing cut trail around the door of the Deep Matter Caves never appeared, so the door could not be opened ([#31](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/31)). The Niagara ribbon's index generator reads a two-value table that the game binds as a buffer texture and the shader reads as a 2D texture; the renderer returned zeros, so every triangle had no area. Buffer textures read as images are now copied into small images.
-- Vulkan validation is off by default on Windows and Linux; it took about three quarters of the translation thread's time ([#45](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45), probably part of [#33](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/33) and [#11](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11)). `NXRT_VK_VALIDATION=1` opts in. Thanks to [overling](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45).
+- Vulkan validation is off by default on Windows and Linux. It used about three quarters of the translation thread's time in one profiled scene. Thanks to [overling](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45).
 - Undefined colours where a shader writes a float colour into an integer render target ([#47](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/47)).
 - Controllers: a device that sends nothing gives up its slot after 30 s and a controller that is used takes player 1; the Windows log lists every gamepad SDL offers ([#34](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/34)).
+- Xbox and PlayStation icons and menu buttons work with game update 1.0.5. RecompLauncher and Quiver can choose the layout for a session.
+- RecompLauncher setup retries a transient Windows directory lock when moving the new installation into place.
 - The renderer adds a Vulkan query pool when its 4,096 occlusion queries are all in use and keeps the results in order.
 - Saves show their real date instead of 01/01/1970. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/46).
-- AMD proprietary Windows drivers with at least 6 GiB of device-local memory retain Vulkan command pool memory at reset (`NXRT_VK_CB_RELEASE=0` or `1` overrides). Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/37).
+- AMD proprietary Windows drivers with at least 6 GiB of device-local memory retain Vulkan command pool memory at reset. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/37).
 - Fixed the installation folder picker. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/25).
 - Liftoff accepts NUP package metadata stored between the table of contents and the file data ([#28](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/28)). Thanks to [mario841859784](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/30).
 - Shader preparation retries interrupted downloads, checks each against its pinned digest and keeps the decoder source for offline rebuilds ([#22](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/22)).
