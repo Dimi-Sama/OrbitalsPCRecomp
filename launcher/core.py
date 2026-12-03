@@ -1500,7 +1500,7 @@ def install_from_files(game_data, install_dir=None, on_progress=lambda step, tot
                 command[-2:-2] = ["-GameDir", str(game_dir)]
             if rebuild:
                 command[-2:-2] = ["-RebuildCode"]
-            if clang:   # Tools > Optimize compiled game: the game code compiled with Clang (zig cc)
+            if clang:
                 command[-2:-2] = ["-Clang"]
         elif sys.platform.startswith("linux"):
             command = linux_install_command(game_data, install_dir, game_dir, clang=clang)
@@ -1508,7 +1508,7 @@ def install_from_files(game_data, install_dir=None, on_progress=lambda step, tot
             raise LauncherError("Orbitals setup supports Windows and Linux x86-64.")
     install_dir.mkdir(parents=True, exist_ok=True)
     log_path = setup_log(install_dir)
-    LOG.info("event=install_start jobs=%s", command[-1])
+    LOG.info("event=install_start jobs=%s compiler=%s", command[-1], "clang" if clang else "gcc")
     env = dict(os.environ, ORBITALS_PYTHON=sys.executable)
     env.pop("ORBITALS_CLANG", None)
     if clang and not WINDOWS:   # tools/build-orbitals-linux.sh: the game code with Clang (zig cc)
@@ -1638,7 +1638,7 @@ def copy_compatible_module(game, game_data, stage):
 
 
 def stage_install(source, destination=None, *, from_nup=False, install_dir=None, local=None, task=None,
-                  on_extract=lambda event: None, on_progress=lambda step, total, text: None, reuse_game=None):
+                  on_extract=lambda event: None, on_progress=lambda step, total, text: None, reuse_game=None, clang=False):
     """Run the existing installer in a temporary directory on the final installation volume."""
     source = Path(source).resolve()
     install_dir = Path(install_dir or REPO / "games").resolve()
@@ -1674,7 +1674,7 @@ def stage_install(source, destination=None, *, from_nup=False, install_dir=None,
                     task.finish_without_stop("NUP extraction stopped. The temporary data was removed. Choose Install to start again.")
             if reuse_game:
                 copy_compatible_module(reuse_game, game_data, stage)
-            staged_game = install_from_files(game_data, install_dir, on_progress, game_dir=stage)
+            staged_game = install_from_files(game_data, install_dir, on_progress, game_dir=stage, clang=clang)
             if custom and WINDOWS:
                 for name, target in (("toolchain", install_dir / "toolchain"), ("python", REPO / "python")):
                     if target.is_dir():

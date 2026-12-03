@@ -49,6 +49,19 @@ class ClangTest(unittest.TestCase):
                     core.install_from_files(tmp, Path(tmp) / "games", clang=clang)
         self.assertEqual(seen, [False, True])
 
+    def test_linux_setup_passes_the_choice_to_the_build_script(self):
+        command = ["bash", "build-orbitals-linux.sh", "data", "games", "4"]
+        with (tempfile.TemporaryDirectory() as tmp, mock.patch.object(core, "WINDOWS", False),
+              mock.patch.object(core.sys, "platform", "linux"), mock.patch.dict("os.environ", {"ORBITALS_CLANG": "1"}),
+              mock.patch.object(core, "linux_install_command", return_value=command) as make_command,
+              mock.patch.object(core, "source_lacks", return_value=()), mock.patch.object(core, "check_game_version"),
+              mock.patch.object(core.subprocess, "Popen", side_effect=OSError("stop")) as spawn):
+            for clang in (False, True):
+                with self.subTest(clang=clang), self.assertRaises(OSError):
+                    core.install_from_files(tmp, Path(tmp) / "games", clang=clang)
+                self.assertEqual(make_command.call_args.kwargs["clang"], clang)
+                self.assertEqual(spawn.call_args.kwargs["env"].get("ORBITALS_CLANG"), "1" if clang else None)
+
 
 if __name__ == "__main__":
     unittest.main()

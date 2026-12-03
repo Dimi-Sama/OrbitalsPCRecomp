@@ -7,7 +7,7 @@ from pathlib import Path
 from tkinter import filedialog, ttk
 
 from .core import REPO, WINDOWS, game_release, game_source, outdated_release, setup_log, shader_preparation, source_lacks
-from . import nup, paint
+from . import dialogs, nup, paint
 from .look import BG, BLUE, CYAN, INK, MUTED, PANEL, PEACH, RED, card, headline, label, px
 
 DISK_GIB = 5
@@ -160,11 +160,26 @@ class FilesPage:
                   color=MUTED if free >= DISK_GIB else PEACH)
         self.buttons(body, ("Choose installation folder", self.choose_destination, False, not busy),
                      ("Use default", self.default_destination, False, not busy and app.install_target is not None))
-        self.text(body, "The build tools are downloaded from their official servers and checked (SHA-256), into the launcher's folder; nothing is "
-                  "installed system-wide." if WINDOWS else "GCC, SPIRV-Tools and the .NET 10 runtime come from your distribution; if one is "
-                  "missing, its package is named.")
+        self.text(body, "Liftoff downloads and checks the Windows build tools in its own folder." if WINDOWS else
+                  "Install SPIRV-Tools and the .NET 10 runtime from your distribution. The GCC option also needs your distribution's GCC.")
 
         body = self.step(3, "Set up again" if app.game else "Set up", False)
+        row = tk.Frame(body, bg=body.cget("bg"))
+        row.pack(anchor="w", pady=(px(4), px(6)))
+        label(row, "Game-code compiler", bg=body.cget("bg"), color=INK).pack(side="left", padx=(0, px(10)))
+        compiler = ttk.Combobox(row, textvariable=app.install_compiler, values=("GCC", "Clang"), width=12,
+                                state="disabled" if busy else "readonly")
+        compiler.pack(side="left")
+
+        def select(index):
+            compiler.current(index)
+            return "break"
+
+        compiler.bind("<Left>", lambda _: select(0))
+        compiler.bind("<Right>", lambda _: select(1))
+        compiler.bind("<Up>", lambda _: dialogs.toward(compiler, 0, -1, app.page) and "break")
+        compiler.bind("<Down>", lambda _: dialogs.toward(compiler, 0, 1, app.page) and "break")
+        self.text(body, "GCC is the default. Clang usually compiles faster and downloads Zig on first use.")
         self.text(body, "Allow 20 to 60 minutes for recompilation. You can stop a NUP extraction before recompilation starts.")
         self.buttons(body, ("INSTALL", app.start_install, True, lacks == [] and not problem and not busy),
                      *((("Select an existing installation folder", app.locate, False, not busy),) if not app.game else ()), first=lacks == [])

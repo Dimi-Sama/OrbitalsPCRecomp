@@ -64,6 +64,7 @@ class Launcher:
         self.task, self.stoppable, self.pace = Task(), False, Pace()   # the running job's stop switch and time left (tasks.py)
         self.install_step = None     # of the installation that runs
         self.install_target = None
+        self.install_compiler = tk.StringVar(root, "GCC")
         self.setup_open = self.closing = False
         self.job_bar = self.stop_button = None
         self.job = None
@@ -727,9 +728,10 @@ class Launcher:
                 self.set_game(existing)
             return
         from_nup = self.source_is_nup()
+        clang = self.install_compiler.get() == "Clang"
         self.install_step = 0 if from_nup else 1
         self.background("Checking the NUP archive…" if from_nup else "Installing…",
-                        lambda: stage_install(source, destination, from_nup=from_nup, local=self.local,
+                        lambda: stage_install(source, destination, from_nup=from_nup, local=self.local, clang=clang,
                                               task=self.task if from_nup else None,
                                               reuse_game=self.game if from_nup else None,
                                               on_extract=lambda event: self.events.put(("progress", event)),

@@ -114,6 +114,7 @@ def shaders(game, profiles):
 
 def prepare(args, game_dir, profiles):
     games = game_dir.parent
+    clang = None if args.compiler is None else args.compiler == "clang"
     info = build_info(game_dir)
     given = args.game or info.get("source")
     if not given:
@@ -187,7 +188,7 @@ def prepare(args, game_dir, profiles):
             return 0
         progress(0, choice)
         try:
-            updated = code_update.apply(current, choice, install_dir=games, on_progress=step,
+            updated = code_update.apply(current, choice, install_dir=games, on_progress=step, clang=clang,
                                         managed={"release": VERSION, "ids": current.ids, **source_info})
         except LauncherError:
             setup_tail(games)
@@ -206,7 +207,8 @@ def prepare(args, game_dir, profiles):
         destination = Path(work) / "Orbitals"
         try:
             staged = stage_install(source, destination, install_dir=games, local=profiles.root, on_progress=step,
-                                   from_nup=from_nup, on_extract=extracting, reuse_game=current if from_nup else None)
+                                   from_nup=from_nup, on_extract=extracting, reuse_game=current if from_nup else None,
+                                   clang=bool(clang))
             if from_nup and nup.game_fingerprint(source) != source_info["nup_base"]:
                 raise LauncherError("The NUP changed during installation. Choose it again and retry.")
         except LauncherError:
@@ -276,12 +278,13 @@ def main(argv, *, open_liftoff=None):
     parser.add_argument("--data", type=Path, default=os.environ.get("RECOMPLAUNCHER_DATA") or None,
                         help="RecompLauncher data folder")
     parser.add_argument("--shaders", action="store_true", help="prepare the shaders after building")
+    parser.add_argument("--compiler", choices=("gcc", "clang"), help="choose the compiler if game code needs to be built")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="change a setting for this session")
     args = parser.parse_args(argv)
     if args.data is None:
         parser.error("--data or RECOMPLAUNCHER_DATA is required")
-    if (args.play and (args.game or args.shaders)) or (args.prepare and args.set):
-        parser.error("--game and --shaders are for --prepare, and --set is for --play")
+    if (args.play and (args.game or args.shaders or args.compiler)) or (args.prepare and args.set):
+        parser.error("--game, --shaders and --compiler are for --prepare, and --set is for --play")
     data = args.data.resolve()
     local = data / "launcher"
     game_dir = data / "games" / "Orbitals"
