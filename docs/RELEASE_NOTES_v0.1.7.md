@@ -1,4 +1,4 @@
-# Liftoff v0.1.7-rc2
+# Liftoff v0.1.7-rc3
 
 v0.1.7 fixes the Deep Matter Caves door, makes the game's floating-point maths match the console's, adds field of view and a real ultrawide
 camera, and cuts the time the game code takes to recompile. It supports game update 1.0.5 only.
@@ -53,8 +53,10 @@ The recompiled code used to round a few operations differently from the console'
   old code stays in use until the new code passes its checks.
 - **Clang as an optional compiler, on Windows and Linux.** Choose GCC (default) or Clang (zig cc, downloaded once and checked: 88 MB on Windows, 54 MB on
   Linux). Clang compiles the game code about 2 to 3 times faster with less memory, and the game runs at the same speed. `setup-windows.ps1 -Clang` does the
-  same from the command line. On Linux and the Steam Deck, where SteamOS has no compiler, Clang needs nothing else installed: the module of game update 1.0.5
-  compiled on a Steam Deck OLED in 58 minutes (plus 4 to link) and the game ran from it.
+  same from the command line. With the prebuilt Linux runtime, Clang can compile game code on Steam Deck without GCC. The 1.0.5 module compiled on a
+  Steam Deck OLED in 58 minutes (plus 4 to link), and the game ran from it.
+- **Compiler choice at setup.** Select **GCC** or **Clang** before pressing **Install** in Liftoff. This also applies when Quiver opens Liftoff.
+  In RecompLauncher, enable **Compile with Clang** in Easy Setup to use it when the game code needs to be built.
 - **Unlocked frame rate (benchmark)** in Settings > General > Diagnostics removes the 60 FPS cap to measure a PC's headroom. It is a measurement
   mode, not frame generation, and it is off by default.
 - The FPS counter is optional, with four corners, and F10 opens PC Settings on Windows and X11 (on a controller, L + R + Plus). Window size changes
