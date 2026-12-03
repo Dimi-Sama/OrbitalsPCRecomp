@@ -15,6 +15,11 @@ int guest_span_readable(u64 a,u64 len,u64 align){ return guest_span_writable(a,l
 int code_dynamic_call(u64 pc){ (void)pc; return 0; }
 void orbitals_input_install(const SwrModInfo* mod){ (void)mod; }
 #ifdef _WIN32
+/* MinGW retains references from other entry points in orbitals_settings.c. */
+GuestFn swr_interp_entry;
+void svc_display_changed(void){}
+uint64_t nxrt_nvn_presents(void){ return 0; }
+u64 hle_symbol(const char* name){ (void)name; return 0; }
 void backend_game_settings_show(void){}
 #endif
 
