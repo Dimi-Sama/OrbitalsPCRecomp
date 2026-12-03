@@ -53,9 +53,8 @@ Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
 - **Portable and moved installations.** Create `portable.txt` next to Liftoff or its AppImage to store profiles, saves and the shader
   cache in `portable-data/`. When a move breaks the links to your extracted game, Liftoff can reconnect the original files and keep a
   compatible module. [Launcher guide](launcher/README.md#install-and-play)
-- **Windows setup.** The installer verifies the downloaded Python package and opens it with .NET's ZIP support, fixing the extraction
-  failure when GNU tar is first on `PATH`. If Python rejects the TLS certificate for a build-tool download with a pinned checksum,
-  the installer can retry with Windows curl and verify the checksum before using the file. [Issue #1](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/1)
+- **Windows setup.** The installer verifies the downloaded Python package and extracts it with .NET's ZIP support. Build-tool downloads
+  with pinned checksums can retry with Windows curl if Python rejects the TLS certificate.
 - **Windows launches from deep folders.** The runtime can open long RomFS paths in the session folders created when launching through
   RecompLauncher and Quiver. Both Windows launchers reached the title screen with the fix, with Quiver launching through Liftoff.
 - **TV resolution and ultrawide.** The default output is 1080p. TV mode offers up to 2160p at 16:9, experimental 2560×1080 and 3440×1440
@@ -69,13 +68,12 @@ Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
   precision handling, and targeted buffer robustness on RADV GFX10. It keeps GPU write-back snapshots alive until completion and offers
   optional device-local snapshots, off by default. Reports include the driver, Mesa version when available, subgroup sizes and renderer
   options. [Vulkan write-backs](docs/vulkan-writeback.md) · [NVN replay comparison](TEST-ISSUE11.md)
-- **RDNA1 loading and rendering.** On RADV NAVI10 and NAVI14, the runtime requests 32-lane subgroups for fragment shaders and the three
-  particle-sort compute passes. The fix was validated on an RX 5700 XT in two short sessions. **Settings → General → Diagnostics** offers
-  a **GPU write-back comparison** switch (`wb_gpu`) that applies on the next launch. [Issue #7](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/7)
+- **RDNA1 support.** On RADV NAVI10 and NAVI14, the runtime requests 32-lane subgroups for fragment shaders and the three particle-sort compute
+  passes. **Settings → General → Diagnostics** offers a **GPU write-back comparison** switch (`wb_gpu`) that applies on the next launch.
 
 ## Issue status
 
-These statuses describe v0.1.7. Follow the linked issues for reports from other configurations.
+Open reports and changes included in v0.1.7. Follow the linked issues for reports from other configurations.
 
 | Issue | Status in v0.1.7 | Details |
 |---|---|---|
@@ -88,15 +86,10 @@ These statuses describe v0.1.7. Follow the linked issues for reports from other 
 | [#22 · Shader decoder](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/22) | Awaiting confirmation | Downloads are retried and verified. The reported CachyOS installation still needs a retest. |
 | [#35 · Freeze after the first cutscene (RX 9070 XT)](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/35) | Open | The cause is not found. Reports now record where the GPU stops. |
 | [#36 · Audio](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/36) | Open | Gaps and distortion are being investigated; the output reopens a stalled device. |
-| [#1 · Windows Python setup](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/1) | Fixed | The installer verifies and extracts the Python package using .NET ZIP support. |
 | [#8 · Ultrawide and update feedback](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/8) | Implemented | Native 21:9 and 32:9 output with a Hor+ gameplay camera and centred menus. Feedback in this thread also led to quick updates. |
-| [#13 · Moved game folders](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/13), [#14 · Portable data](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/14) | Implemented | Liftoff reconnects missing game-data links and supports portable profiles, saves and shader cache. GitHub tracks the follow-up in #14. |
-| [#2 · NVIDIA flashes and hull outlines](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/2) | Fix included, follow-up open | The original patch was tested on RTX 4090 and confirmed on RTX 4060. A preview tester still reports glitches on RTX 4080. [RTX 4080 report](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/2#issuecomment-7211432335) |
-| [#7 · RX 5700 XT loading crash](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/7) | Fixed | xTuniKx verified the loading, rendering and cinematic skip fixes on an RX 5700 XT in two short sessions, with GPU write-back comparison on and off. |
-| [#15 · RX 9070 XT contours and prompts](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/15) | Awaiting confirmation | The shader precision change applies to vertex and fragment shaders. Contours and missing door prompts need separate checks on the reported GPU. |
 | [#11 · Low frame rate](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11) | Awaiting confirmation | Validation is off by default and the diagnostic runner compares replay and fence-wait modes. A performance improvement on the reported setup still needs confirmation. |
-| [#4 · Startup logo colours](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/4) | Closed | The startup movie in game update 1.0.5 has the expected colours. |
-| [#9 · Native PS5 port](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/9) | Closed | The project targets Windows and Linux, including Steam Deck. |
+| [#4 · Startup logo colours](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/4) | Resolved in v0.1.7 | The required game update 1.0.5 supplies the corrected startup movie. |
+| [#23 · Optional FPS counter](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/23) | Implemented in v0.1.7 | The counter can be toggled and moved between corners from F10 on Windows and Linux. |
 
 The campaign opening reached playable co-op on an RTX 5070 Laptop and on Steam Deck. The successful Deck session used VSync off.
 The Debian launcher and native runtime checks used synthetic game data. [Known issues from earlier builds](KNOWN_ISSUES.md)
@@ -115,20 +108,16 @@ The Debian launcher and native runtime checks used synthetic game data. [Known i
   precision work for AMD builds on that patch. KingsmanZer0 also reported the startup logo colours. **`youdeend3`** reported the ship
   rendering glitches, **`rodrigeoBR`** confirmed the original patch on RTX 4060, and **`gabriel26101995-art`** reported the remaining glitch on RTX 4080.
   **`slimx`** pointed to **`pete842`**'s shared-memory work in Lichii.
-  [Patch and diagnosis](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/2#issuecomment-7183991749) ·
-  [RTX 4060 confirmation](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/2#issuecomment-7213530322) · [Lichii PR #2082](https://github.com/zortos293/Lichii/pull/2082) ·
-  [Issue #4](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/4)
+  [Lichii PR #2082](https://github.com/zortos293/Lichii/pull/2082) · [Issue #4](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/4)
 - **`justifun`** reported the Python setup failure. **`asdad3mgg-boop`** requested ultrawide and explained how recurring rebuilds made
   updates impractical. **Trasterin** reported the broken links after moving an installation and proposed portable data.
-  [Issue #1](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/1) · [Update feedback](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/8#issuecomment-7210859167) ·
-  [Issue #13](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/13) · [Issue #14](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/14)
+  [Update feedback](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/8#issuecomment-7210859167)
 - **`lustrousdragon`** offered to test 32:9 at 5120×1440 and suggested 3840×1080 as a lower-resolution option.
   [Issue #8 · Testing offer](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/8#issuecomment-7214740602) ·
   [Issue #8 · 3840×1080 suggestion](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/8#issuecomment-7215991143)
 - **`xTuniKx`** tested every RDNA1 build and validated the fix on an RX 5700 XT. They shared the crash and validation logs.
   **Grazorus** provided diagnostics for the low-frame-rate report, and **`mayacaalahussle-cmd`** reported the RX 9070 XT contours and missing prompts.
-  [Issue #7](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/7) · [Issue #11](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11) ·
-  [Issue #15](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/15)
+  [Issue #11](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11)
 
 - **`pherrymason`** fixed the installation folder picker, added the NUP preview and the launcher checks, kept command pool memory at reset on AMD's
   Windows driver and fixed the save dates, and **`mario841859784`** fixed the NUP metadata offsets.
