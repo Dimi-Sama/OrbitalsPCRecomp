@@ -57,14 +57,18 @@ int main(void){
   dpy=XOpenDisplay(NULL);
   assert(dpy);
   win=XCreateSimpleWindow(dpy,DefaultRootWindow(dpy),0,0,g_ww,g_wh,0,0,0);
-  XMapWindow(dpy,win);
-  XSync(dpy,False);
+  /* Keep the fixture's geometry independent of the desktop window manager. */
+  XSetWindowAttributes independent={.override_redirect=True};
+  XChangeWindowAttributes(dpy,win,CWOverrideRedirect,&independent);
   pc_load(&g_ww,&g_wh);
 
   const u64 chord=(1ull<<6)|(1ull<<7)|(1ull<<10);
   PadState pads[2]={{chord}};
   pc_controller(pads);
   assert(pc_window && pads[0].buttons==0);
+  /* A controller may open settings before the window manager maps the game. */
+  XSync(dpy,False);
+  XMapWindow(dpy,win);
   XSync(dpy,False);
 
   pc_row=PC_SIZE;

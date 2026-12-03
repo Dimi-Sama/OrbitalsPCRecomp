@@ -338,7 +338,6 @@ static void pc_toggle(void){
     if(pc_cursor) XFreeCursor(dpy,pc_cursor);
     XDestroyWindow(dpy,pc_window);
     pc_window=0;
-    XSetInputFocus(dpy,win,RevertToParent,CurrentTime);
     XFlush(dpy);
     return;
   }
@@ -354,8 +353,8 @@ static void pc_toggle(void){
   keys_held=0;
   mouse_capture_update();
   pc_position();
+  /* The game window already routes keys to this panel. Let the window manager own focus. */
   XMapRaised(dpy,pc_window);
-  XSetInputFocus(dpy,pc_window,RevertToParent,CurrentTime);
   XFlush(dpy);
   LOG("settings panel: opened\n");
 }

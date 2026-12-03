@@ -34,6 +34,7 @@ camera, and cuts the time the game code takes to recompile. Game update 1.0.5 on
 - Ultrawide (Hor+): the gameplay camera keeps its vertical view and shows more at the sides. The title screen, the main menu and full-screen movies are shown at 16:9, centred.
 - The TV resolution works on game update 1.0.5 and can change while playing from F10, without recompiling.
 - F10 on Windows and Linux lists the window, TV and 3D resolutions and shows a timed confirmation for window and TV previews.
+- Opening F10 on Linux keeps keyboard focus on the game window and avoids an X11 error in Steam Deck Desktop Mode.
 - Liftoff > Tools > **Optimize compiled game**: recompiles with the functions this PC ran in the interpreter and a processor level of your choice (x86-64-v3 where the CPU and OS allow it); it can be stopped and keeps the old code until the new code passes its checks.
 - Optional **Clang** (zig cc) for the game code, on Windows and Linux (also on the Steam Deck, which has no compiler): about 2-3 times faster to compile, the same speed in game. GCC stays the default.
 - First setup lets players choose GCC or Clang in Liftoff, including when Quiver opens it. RecompLauncher offers **Compile with Clang** in Easy Setup.
