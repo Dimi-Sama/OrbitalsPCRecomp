@@ -302,6 +302,7 @@ class RecompLauncherTest(unittest.TestCase):
             for choice in setting["choices"]:
                 with self.subTest(frontend=frontend, choice=choice["label"]), \
                         patch.dict(os.environ, {"RECOMPLAUNCHER_VERSION": version}), \
+                        patch.object(managed.code_update, "kit_differs", return_value=False), \
                         patch.object(core.subprocess, "Popen", side_effect=stand_in):
                     sessions.clear()
                     code, out = self.run_managed("--play", *choice["args"])

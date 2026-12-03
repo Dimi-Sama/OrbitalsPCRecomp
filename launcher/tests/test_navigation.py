@@ -199,6 +199,7 @@ class NavigationTest(LauncherWindow):
 
     def test_nothing_while_a_game_runs_or_when_turned_off(self):
         app = self.window()
+        app.profiles.update(pad_navigation="on")
         with patch.object(pads.Pads, "available", True), patch.object(self.tk, "focus_displayof", return_value=self.tk):
             self.assertTrue(app.navigation.active())
             app.process = object()
