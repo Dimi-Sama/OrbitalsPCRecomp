@@ -1,4 +1,4 @@
-# Liftoff v0.1.7-rc1
+# Liftoff v0.1.7-rc2
 
 v0.1.7 fixes the Deep Matter Caves door, makes the game's floating-point maths match the console's, adds field of view and a real ultrawide
 camera, and cuts the time the game code takes to recompile. It supports game update 1.0.5 only.
@@ -45,8 +45,8 @@ The recompiled code used to round a few operations differently from the console'
 - **Ultrawide (Hor+).** With a TV resolution wider than 16:9 the gameplay camera keeps its vertical view and shows more at the sides, instead of
   side bars or a cropped split screen. The title screen, the main menu and full-screen movies are shown at 16:9, centred, instead of stretched
   or smeared.
-- **TV resolution while playing.** On game update 1.0.5, F10 can change TV resolution during a session. The Linux menu lists window,
-  TV and 3D resolutions. TV includes 2560×1440, 2880×1620 and 3200×1800 alongside 1080p, 4K and ultrawide modes.
+- **TV resolution while playing.** On game update 1.0.5, F10 can change TV resolution during a session. The Windows and Linux menus list the same
+  window, TV and 3D resolutions. TV includes 2560×1440, 2880×1620 and 3200×1800 alongside 1080p, 4K and ultrawide modes.
   Window and TV previews show **Keep** and **Revert** buttons and return to the previous setting after 15 seconds.
 - **Optimize compiled game** (Liftoff Tools). Recompiles the game code with the functions this PC actually ran in the interpreter, and with a
   processor level of your choice: "For any processor" or "For this processor" (x86-64-v3, AVX2) where the CPU and the OS allow it. It can be stopped, and the
