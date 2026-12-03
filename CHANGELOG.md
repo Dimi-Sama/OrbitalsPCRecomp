@@ -2,7 +2,7 @@
 
 The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
-## v0.1.7-rc3
+## v0.1.7
 
 v0.1.7 fixes the Deep Matter Caves door, makes the game's floating-point maths match the console's, adds field of view and a real ultrawide
 camera, and cuts the time the game code takes to recompile. Game update 1.0.5 only. The game code is recompiled once after updating.

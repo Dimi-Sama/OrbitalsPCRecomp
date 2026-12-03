@@ -86,10 +86,12 @@ These statuses describe v0.1.7. Follow the linked issues for reports from other 
 | Issue | Status in v0.1.7 | Details |
 |---|---|---|
 | [#31 · Deep Matter Caves door](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/31) | Fixed | The cut trail is drawn and the door opens. Awaiting the reporter's confirmation. |
-| [#45 · Validation layer on by default](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45), [#33](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/33) | Fixed, awaiting confirmation | Validation is off by default. Frame rates on the reporters' PCs still need to be measured. |
-| [#47 · Reactor cassette glitches](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/47) | Fixed, awaiting confirmation | A float colour written into an integer target now keeps its bits. |
+| [#45 · Validation layer on by default](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45) | Fixed | Validation is off by default. |
+| [#33 · Low frame rate on RTX 5070 Ti](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/33) | Awaiting confirmation | Frame rates on the reported PC still need to be measured. |
+| [#47 · Reactor cassette glitches](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/47) | Awaiting confirmation | A float colour written into an integer target now keeps its bits. The reactor cassette mission still needs a retest. |
 | [#34 · Controllers do nothing](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/34) | Fixed, awaiting confirmation | A silent device gives up its slot; the log lists every gamepad. |
-| [#28 · NUP metadata](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/28), [#22 · Shader decoder](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/22) | Fixed | Metadata outside the blob region is accepted; downloads are retried and checked. |
+| [#28 · NUP metadata](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/28) | Fixed | Metadata between the table of contents and the file data is accepted. |
+| [#22 · Shader decoder](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/22) | Awaiting confirmation | Downloads are retried and verified. The reported CachyOS installation still needs a retest. |
 | [#35 · Freeze after the first cutscene (RX 9070 XT)](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/35) | Open | The cause is not found. Reports now record where the GPU stops. |
 | [#36 · Audio](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/36) | Open | Gaps and distortion are being investigated; the output reopens a stalled device. |
 | [#1 · Windows Python setup](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/1) | Fixed | The installer verifies and extracts the Python package using .NET ZIP support. |
@@ -99,7 +101,7 @@ These statuses describe v0.1.7. Follow the linked issues for reports from other 
 | [#7 · RX 5700 XT loading crash](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/7) | Fixed | xTuniKx verified the loading, rendering and cinematic skip fixes on an RX 5700 XT in two short sessions, with GPU write-back comparison on and off. |
 | [#15 · RX 9070 XT contours and prompts](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/15) | Awaiting confirmation | The shader precision change applies to vertex and fragment shaders. Contours and missing door prompts need separate checks on the reported GPU. |
 | [#11 · Low frame rate](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11) | Awaiting confirmation | Validation is off by default and the diagnostic runner compares replay and fence-wait modes. A performance improvement on the reported setup still needs confirmation. |
-| [#4 · Startup logo colours](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/4) | Open | The startup logos can still show incorrect colours. |
+| [#4 · Startup logo colours](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/4) | Closed | The startup movie in game update 1.0.5 has the expected colours. |
 | [#9 · Native PS5 port](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/9) | Closed | The project targets Windows and Linux, including Steam Deck. |
 
 The campaign opening reached playable co-op on an RTX 5070 Laptop and on Steam Deck. The successful Deck session used VSync off.
