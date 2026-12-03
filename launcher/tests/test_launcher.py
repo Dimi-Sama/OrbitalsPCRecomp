@@ -192,6 +192,18 @@ class LocalStateTest(unittest.TestCase):
         args, _ = core.launch_options(core.installation(self.native), run, self.root / "cache", self.profiles.settings)
         self.assertIn("--mouse_sensitivity=1.75", args)
 
+    def test_in_game_upscaling_filter_updates_the_next_launch(self):
+        run = self.profiles.directory / "runs" / "session"
+        run.mkdir(parents=True)
+        config = run / "orbitals-pc-settings.ini"
+        config.write_text("[Settings]\nupscale=2\n", encoding="ascii")
+        core.import_pc_settings(run, self.profiles)
+        self.assertEqual(self.profiles.settings["upscale"], "FSR1")
+        config.write_text("[Settings]\nupscale=3\n", encoding="ascii")
+        core.import_pc_settings(run, self.profiles)
+        _, env = core.launch_options(core.installation(self.native), run, self.root / "cache", self.profiles.settings)
+        self.assertEqual(env["NXRT_VK_UPSCALE"], "fsr1")
+
     def test_fps_counter_reaches_the_game_and_comes_back_from_it(self):
         game = core.installation(self.native)
         run = self.profiles.directory / "runs" / "session"

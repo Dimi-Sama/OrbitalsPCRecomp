@@ -1833,6 +1833,9 @@ def import_pc_settings(run, profiles):
         changes["size"] = f"{height * 16 // 9}x{height}"
     if raw.get("vsync") in ("0", "1"):
         changes["vsync"] = raw["vsync"] == "1"
+    upscale_modes = {"0": "Standard", "1": "Sharp", "2": "FSR1"}
+    if raw.get("upscale") in upscale_modes:
+        changes["upscale"] = upscale_modes[raw["upscale"]]
     fps = {str(value): label for label, value in graphics.FPS_MODES.items()}
     if raw.get("fps") in fps:
         changes["fps"] = fps[raw["fps"]]

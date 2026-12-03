@@ -7,7 +7,7 @@ enum { SETTINGS_MESSAGE=WM_APP+9, SETTINGS_MENU=0x1C10, SETTINGS_REVERT_TIMER=0x
        SETTINGS_ROWS_Y=150, SETTINGS_ROW_STEP=82, SETTINGS_ROW_HEIGHT=72, SETTINGS_FROM_GAME=0x10000,
        SETTINGS_LIST_Y=108, SETTINGS_LIST_STEP=47, SETTINGS_LIST_HEIGHT=43,
        SETTINGS_CONFIRM_Y=344, SETTINGS_CONFIRM_HEIGHT=78, SETTINGS_KEEP_X=48, SETTINGS_REVERT_X=334, SETTINGS_CONFIRM_WIDTH=258 };
-enum SettingsRow { SET_DISPLAY, SET_SIZE, SET_TV, SET_VSYNC, SET_FPS, SET_SCENE, SET_FOV, SET_FPS_COUNTER, SET_FPS_CORNER, SET_VOLUME, SET_KEYBOARD, SET_MOUSE, SET_MOUSE_SENSITIVITY, SET_VIBRATION };
+enum SettingsRow { SET_DISPLAY, SET_SIZE, SET_TV, SET_VSYNC, SET_FPS, SET_SCENE, SET_UPSCALE, SET_FOV, SET_FPS_COUNTER, SET_FPS_CORNER, SET_VOLUME, SET_KEYBOARD, SET_MOUSE, SET_MOUSE_SENSITIVITY, SET_VIBRATION };
 
 static HWND settings_window;
 static int settings_tab, settings_row, settings_saved_size, settings_vsync, settings_fps, settings_audio_muted;
@@ -24,9 +24,9 @@ static struct {
 } settings_display;
 static const char* const settings_tabs[]={"Display","Graphics","Audio","Controls"};
 static const int settings_first[]={SET_DISPLAY,SET_SCENE,SET_VOLUME,SET_KEYBOARD,SET_VIBRATION+1};
-static const char* const settings_keys[]={"borderless","window_height","tv_resolution","vsync","fps","scene_height","fov","fps_counter","fps_counter_corner","volume","keyboard","mouse","mouse_sensitivity","vibration"};
+static const char* const settings_keys[]={"borderless","window_height","tv_resolution","vsync","fps","scene_height","upscale","fov","fps_counter","fps_counter_corner","volume","keyboard","mouse","mouse_sensitivity","vibration"};
 static const char* const settings_names[]={
-  "Window mode","Window resolution","TV resolution","VSync","Frame rate","3D resolution","Field of view","FPS counter","Counter position","Master volume","Keyboard player","Right stick","Mouse sensitivity","Vibration"
+  "Window mode","Window resolution","TV resolution","VSync","Frame rate","3D resolution","Upscaling filter","Field of view","FPS counter","Counter position","Master volume","Keyboard player","Right stick","Mouse sensitivity","Vibration"
 };
 static const char* const settings_details[]={
   "Switch between a resizable window and the full display.",
@@ -35,6 +35,7 @@ static const char* const settings_details[]={
   "Change Vulkan presentation mode while the game runs.",
   "60 FPS is experimental. Restart required.",
   "Set the resolution of the 3D scene.",
+  "Change the filter used when the output window is larger than the game image.",
   "Widen or narrow the camera, in percent of the game's own.",
   "Show the frames the game presents each second.",
   "Choose the corner of the window the counter sits in.",
@@ -87,6 +88,8 @@ static void settings_load(void){
   }
   value=(int)GetPrivateProfileIntA("Settings","scene_height",-1,settings_path);
   if(value==0 || value==540 || value==720 || value==900 || value==1080) orbitals_scene_request(value);
+  value=(int)GetPrivateProfileIntA("Settings","upscale",-1,settings_path);
+  if(settings_upscale_valid(value)) nvn_upscale_set(value);
   value=(int)GetPrivateProfileIntA("Settings","fov",-1,settings_path);
   if(value>=70 && value<=150 && !orbitals_camera_fov_from_ini()) orbitals_camera_fov(value);
   value=(int)GetPrivateProfileIntA("Settings","fps_counter",-1,settings_path);
@@ -126,7 +129,7 @@ static int settings_enabled(enum SettingsRow row){
   if(row==SET_VOLUME) return !settings_audio_muted;
   if(row==SET_MOUSE_SENSITIVITY) return g_mouse_mode;
   if(row==SET_FPS_CORNER) return settings_fps_counter;
-  if(row==SET_FPS || row==SET_VSYNC){ extern int g_gpu_nvn; return g_gpu_nvn; }
+  if(row==SET_FPS || row==SET_VSYNC || row==SET_UPSCALE){ extern int g_gpu_nvn; return g_gpu_nvn; }
   return 1;
 }
 
@@ -135,6 +138,7 @@ static int settings_choice_count(enum SettingsRow row){
   case SET_SIZE: return sizeof settings_window_sizes/sizeof *settings_window_sizes;
   case SET_TV: return sizeof settings_tv_sizes/sizeof *settings_tv_sizes;
   case SET_SCENE: return sizeof settings_scene_sizes/sizeof *settings_scene_sizes;
+  case SET_UPSCALE: return UPSCALE_COUNT;
   case SET_FPS_CORNER: return sizeof settings_corner_names/sizeof *settings_corner_names;
   default: return 0;
   }
@@ -144,6 +148,7 @@ static int settings_current_choice(enum SettingsRow row){
   case SET_SIZE: return g_ww==g_wh*16/9?settings_size_index(settings_window_sizes,settings_choice_count(row),g_wh):-1;
   case SET_TV: return settings_tv_index(g_display_w?g_display_w:1920,g_display_h?g_display_h:1080);
   case SET_SCENE: return settings_size_index(settings_scene_sizes,settings_choice_count(row),orbitals_scene_requested());
+  case SET_UPSCALE: return nvn_upscale_get();
   case SET_FPS_CORNER: return settings_fps_corner;
   default: return -1;
   }
@@ -153,6 +158,7 @@ static void settings_choice_label(enum SettingsRow row,int index,char* text,size
     int w=settings_tv_sizes[index][0], h=settings_tv_sizes[index][1];
     snprintf(text,size,"%d x %d   %s",w,h,settings_tv_aspect(w,h));
   }else if(row==SET_FPS_CORNER) snprintf(text,size,"%s",settings_corner_names[index]);
+  else if(row==SET_UPSCALE) snprintf(text,size,"%s",settings_upscale_names[index]);
   else if(row==SET_SCENE && !index) snprintf(text,size,"Launch setting");
   else{
     int h=row==SET_SCENE?settings_scene_sizes[index]:settings_window_sizes[index];
@@ -184,6 +190,9 @@ static void settings_value(enum SettingsRow row, char* text, size_t size){
   case SET_FOV:
     if(!orbitals_camera_available()) snprintf(text,size,"Unavailable");
     else snprintf(text,size,"%d%%",orbitals_camera_fov_get());
+    break;
+  case SET_UPSCALE:
+    snprintf(text,size,"%s",settings_enabled(row)?settings_upscale_names[nvn_upscale_get()]:"Unavailable");
     break;
   case SET_FPS_COUNTER: snprintf(text,size,"%s",settings_fps_counter?"On":"Off"); break;
   case SET_FPS_CORNER: snprintf(text,size,"%s",settings_corner_names[settings_fps_corner&3]); break;
@@ -256,6 +265,10 @@ static void settings_apply_choice(enum SettingsRow row,int index){
     case SET_SCENE:
       orbitals_scene_request(settings_scene_sizes[index]);
       settings_save(row,settings_scene_sizes[index]);
+      break;
+    case SET_UPSCALE:
+      nvn_upscale_set(index);
+      settings_save(row,index);
       break;
     case SET_FPS_CORNER:
       settings_fps_corner=index;

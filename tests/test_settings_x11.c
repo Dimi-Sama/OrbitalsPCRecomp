@@ -20,6 +20,9 @@ int g_gpu_nvn=1;
 static u64 keys_held;
 static char g_exedir[1024];
 static void nvn_vsync_set(int enabled){ (void)enabled; }
+static int upscale_mode=1;
+static int nvn_upscale_get(void){ return upscale_mode; }
+static void nvn_upscale_set(int mode){ upscale_mode=mode; }
 static void nvn_fps_counter_set(int enabled,int corner){ (void)enabled; (void)corner; }
 static int orbitals_scene_available(void){ return 1; }
 static int orbitals_scene_requested(void){ return scene_height; }
@@ -113,6 +116,14 @@ int main(void){
   pc_key(XK_Down); pc_key(XK_Down);
   pc_key(XK_Return);
   assert(!pc_display.deadline && scene_height==720 && pc_saved[PC_SCENE]==720);
+  pc_row=PC_UPSCALE;
+  pc_key(XK_Return);
+  assert(pc_choice==UPSCALE_SHARP && pc_choice_count(PC_UPSCALE)==UPSCALE_COUNT);
+  pc_key(XK_End);
+  pc_key(XK_Return);
+  assert(upscale_mode==UPSCALE_FSR1 && !pc_display.deadline && pc_saved[PC_UPSCALE]==UPSCALE_FSR1);
+  pc_change(1);
+  assert(upscale_mode==UPSCALE_STANDARD && !pc_display.deadline && pc_saved[PC_UPSCALE]==UPSCALE_STANDARD);
   pc_row=PC_VOLUME;
   pc_change(1);
   assert(volume==55 && pc_saved[PC_VOLUME]==55);
@@ -134,7 +145,7 @@ int main(void){
   char saved[128]={0};
   assert(fread(saved,1,sizeof saved-1,f)>0);
   fclose(f);
-  assert(strstr(saved,"window_height=720\n") && strstr(saved,"volume=55\n"));
+  assert(strstr(saved,"window_height=720\n") && strstr(saved,"upscale=0\n") && strstr(saved,"volume=55\n"));
   unlink(pc_path);
   rmdir(temp);
   XDestroyWindow(dpy,win);

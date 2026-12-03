@@ -19,6 +19,9 @@ int g_gpu_nvn=1;
 static u64 keys_held;
 static char g_exedir[MAX_PATH];
 static void nvn_vsync_set(int value){ (void)value; }
+static int upscale_mode=1;
+static int nvn_upscale_get(void){ return upscale_mode; }
+static void nvn_upscale_set(int mode){ upscale_mode=mode; }
 static void nvn_fps_counter_set(int enabled,int corner){ (void)enabled; (void)corner; }
 static int orbitals_scene_available(void){ return 1; }
 static int orbitals_scene_requested(void){ return scene_height; }
@@ -136,6 +139,16 @@ int main(void){
   press(VK_RETURN);
   assert(!settings_display.deadline && scene_height==720);
   assert(GetPrivateProfileIntA("Settings","scene_height",-1,settings_path)==720);
+
+  settings_row=SET_UPSCALE;
+  press(VK_RETURN);
+  assert(settings_choice==UPSCALE_SHARP && settings_choice_count(SET_UPSCALE)==UPSCALE_COUNT);
+  press(VK_END);
+  press(VK_RETURN);
+  assert(upscale_mode==UPSCALE_FSR1 && !settings_display.deadline);
+  assert(GetPrivateProfileIntA("Settings","upscale",-1,settings_path)==UPSCALE_FSR1);
+  press(VK_RIGHT);
+  assert(upscale_mode==UPSCALE_STANDARD);
 
   settings_close();
   DestroyWindow(g_hwnd);

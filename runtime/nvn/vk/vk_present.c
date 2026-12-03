@@ -9,6 +9,7 @@
 #include "present_vert.h"
 #include "present_frag.h"
 #include "fps_glyphs.h"
+#include "../../settings_choices.h"
 #include <math.h>
 #include <process.h>
 #include <stdio.h>
@@ -37,7 +38,7 @@ static struct {
     double st_iv[STAT_N]; int st_n; uint64_t st_t0, last_t, acq_ns, src_frames, pattern_frames;
     // capture
     _Atomic int cap_want; int cap_ok, cap_w, cap_h; VkBuffer cap_buf; vk_alloc cap_mem; size_t cap_size; HANDLE cap_ev; uint32_t *cap_px;
-    int upscale; float sharpness;   // presentation shader modes: standard (0), sharp (2), EASU (3)
+    int upscale; float sharpness;
     int upscale_logged;
     int stretch_wide;
     int movie_box;   // the last present was a movie shown at 16:9 (logged on change)
@@ -45,6 +46,7 @@ static struct {
     VkPipeline ov_pipe; VkImage ov_img; VkImageView ov_view; vk_alloc ov_mem; int ov_ready;
 } g_p;
 static _Atomic int g_vsync_request = -1;
+static _Atomic int g_upscale_request = -1;
 static _Atomic unsigned g_fps_config;   // bit 2 enables the counter, bits 0 and 1 select its corner
 static struct {
     uint32_t pixels[OVW * OVH];
@@ -54,6 +56,20 @@ static struct {
 
 void nvn_vsync_set(int enabled) {
     atomic_store(&g_vsync_request, enabled ? VKP_FIFO : VKP_IMMEDIATE);
+}
+
+int nvn_upscale_get(void) {
+    int mode = atomic_load_explicit(&g_upscale_request, memory_order_relaxed);
+    if (mode >= 0) return mode;
+    const char *setting = getenv("NXRT_VK_UPSCALE");
+    if (setting && !strcmp(setting, "fsr1")) return UPSCALE_FSR1;
+    if (setting && !strcmp(setting, "standard")) return UPSCALE_STANDARD;
+    return UPSCALE_SHARP;
+}
+
+void nvn_upscale_set(int mode) {
+    if (settings_upscale_valid(mode))
+        atomic_store_explicit(&g_upscale_request, mode, memory_order_relaxed);
 }
 
 void nvn_fps_counter_set(int enabled, int corner) {
@@ -558,7 +574,15 @@ static int present_one(const pq_item *it) {
     vkCmdBindPipeline(f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pipe);
     vkCmdSetViewport(f->cb, 0, 1, &vp); vkCmdSetScissor(f->cb, 0, 1, &sc);
     vkCmdBindDescriptorSets(f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pl, 0, 1, &f->ds, 0, NULL);
-    float mode = !have ? 1.0f : s > 1.01f && !stretch ? (float)g_p.upscale : 0.0f;
+    int upscale = atomic_load_explicit(&g_upscale_request, memory_order_relaxed);
+    if (upscale >= 0 && upscale != g_p.upscale) {
+        g_p.upscale = upscale;
+        g_p.upscale_logged = 0;
+        VKLOG("present: upscaling filter set to %s", settings_upscale_names[upscale]);
+    }
+    // The test pattern is mode 1 in the shader. The three filters use 0, 2 and 3.
+    static const float shader_mode[UPSCALE_COUNT] = {0.0f, 2.0f, 3.0f};
+    float mode = !have ? 1.0f : s > 1.01f && !stretch ? shader_mode[g_p.upscale] : 0.0f;
     if (mode == 3.0f && !g_p.upscale_logged) {
         g_p.upscale_logged = 1;
         VKLOG("present: FSR 1 EASU active, %.0fx%.0f -> %.0fx%.0f", pw, ph, vw, vh);
@@ -705,14 +729,12 @@ int vkp_init(int mode) {
     VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, 1, &b};
     vkCreateDescriptorSetLayout(g_vk.dev, &dl, NULL, &g_p.dsl);
     VkPushConstantRange pcr = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48};
-    const char *e = getenv("NXRT_VK_UPSCALE");
-    g_p.upscale = e && !strcmp(e, "fsr1") ? 3 : e && !strcmp(e, "standard") ? 0 : 2;
-    e = getenv("NXRT_VK_STRETCH_WIDE"); g_p.stretch_wide = e && !strcmp(e, "1");
+    g_p.upscale = nvn_upscale_get();
+    const char *e = getenv("NXRT_VK_STRETCH_WIDE"); g_p.stretch_wide = e && !strcmp(e, "1");
     e = getenv("NXRT_VK_SHARPNESS"); g_p.sharpness = e && *e ? (float)atof(e) : 0.5f;
     if (g_p.sharpness < 0) g_p.sharpness = 0; else if (g_p.sharpness > 1) g_p.sharpness = 1;
-    VKLOG("present: upscaling to a window larger than the picture %s",
-          g_p.upscale == 3 ? "FSR 1 EASU" : g_p.upscale == 2 ? "sharp (contrast-adaptive)" : "standard (bilinear)");
-    if (g_p.upscale == 2) VKLOG("present: sharpness %.2f (NXRT_VK_SHARPNESS 0..1)", g_p.sharpness);
+    VKLOG("present: upscaling to a window larger than the picture %s", settings_upscale_names[g_p.upscale]);
+    if (g_p.upscale == UPSCALE_SHARP) VKLOG("present: sharpness %.2f (NXRT_VK_SHARPNESS 0..1)", g_p.sharpness);
     VkPipelineLayoutCreateInfo pl = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &g_p.dsl, 1, &pcr};
     vkCreatePipelineLayout(g_vk.dev, &pl, NULL, &g_p.pl);
     VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * NFR};

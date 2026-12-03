@@ -277,4 +277,6 @@ void nvn_window_resized(int w, int h){ (void)w; (void)h; }
 void nvn_shot(const char* path){ (void)path; }
 void nvn_fps_counter_set(int enabled, int corner){ (void)enabled; (void)corner; }
 void nvn_vsync_set(int enabled){ (void)enabled; }
+int nvn_upscale_get(void){ return 0; }
+void nvn_upscale_set(int mode){ (void)mode; }
 #endif
