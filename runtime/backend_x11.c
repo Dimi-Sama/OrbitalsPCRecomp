@@ -412,14 +412,7 @@ void video_poll(void){
       }
     }
     else if(e.type==ClientMessage && (Atom)e.xclient.data.l[0]==wm_delete){ LOG("window: closed by the user\n"); g_quit=1; } }
-  if(pc_display.deadline){
-    if(plat_ns()>=pc_display.deadline) pc_display_finish(0);
-    else{
-      static u64 next_repaint;
-      u64 now=plat_ns();
-      if(now>=next_repaint){ pc_paint(); next_repaint=now+250000000ull; }
-    }
-  }
+  pc_tick();
   u64 k=keys_held;
   PadState pads[2]={{0}};
   pad_scan();
