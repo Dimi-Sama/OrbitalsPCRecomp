@@ -96,13 +96,13 @@ runtime come from the first lines of its log, once a session has run.
 **Testing a runtime.** Run `python -m launcher --runtime-override /path/to/runtime` to use a compatible test build for that launcher session.
 Liftoff checks it against the existing recompiled module and copies it into each game session. The installed runtime stays in place.
 
-**RecompLauncher.** Easy Setup accepts a `.nup` containing the base game or a folder with `exefs/` and `romfs/` from your own copy.
-It builds the base game locally and can prepare the shaders. Keep the source folder in place for folder-based setups. A NUP setup keeps its
-extracted base data in the installation. Play uses Liftoff's profiles in the frontend's data directory and applies settings
-such as TV resolution and ultrawide for that session. Updates are handled by RecompLauncher. [RecompLauncher setup guide](https://github.com/elripalda/RecompLauncher/blob/main/docs/DEVELOPERS.md#prepare-your-own-setup-step)
+**RecompLauncher.** Easy Setup accepts a `.nup` containing the base game and the 1.0.5 update, or a folder with both applied from your own copy.
+It builds the game locally and can prepare the shaders. Keep the source folder in place for folder-based setups. A NUP setup keeps its
+extracted game data in the installation. Play uses Liftoff's profiles in the frontend's data directory. Button layout, TV resolution,
+and ultrawide overrides apply to the current session. RecompLauncher handles updates. [RecompLauncher setup guide](https://github.com/elripalda/RecompLauncher/blob/main/docs/DEVELOPERS.md#prepare-your-own-setup-step)
 
-**Quiver.** When Quiver applies the kit's play manifest, the first Play opens Liftoff. Use Liftoff to install from a `.nup` containing the base game or from
-extracted files. Subsequent Play starts the selected installation with the session settings from Quiver. If Quiver asks for the
+**Quiver.** When Quiver applies the kit's play manifest, the first Play opens Liftoff. Set up game update 1.0.5 in Liftoff. Subsequent Play
+starts the selected installation with the session settings from Quiver. If Quiver asks for the
 executable, choose `Orbitals-Launcher.bat` on Windows, `Orbitals-Launcher.sh` in the Linux archive or the Linux AppImage. On versions
 of Quiver that launch the entry point directly, such as Quiver 4.0 beta.9, add the launcher as a local program and press Play inside
 Liftoff. [Quiver launch options](https://github.com/tgeorgiadis/quiver-launcher/releases)

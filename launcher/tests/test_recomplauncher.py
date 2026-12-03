@@ -2,10 +2,13 @@
 
 import contextlib
 import io
+import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from launcher import VERSION, core, recomplauncher as managed
@@ -250,6 +253,61 @@ class RecompLauncherTest(unittest.TestCase):
             code, out = self.run_managed("--prepare", f"--game={self.source}")
         self.assertEqual(code, 1, out)
         self.assertIn("already open", out)
+
+    def test_prepare_retries_a_transient_windows_directory_lock(self):
+        real_rename = Path.rename
+        denied = []
+
+        def lock_once(path, target):
+            if target == self.game and not denied:
+                denied.append(path)
+                error = PermissionError("Directory still in use")
+                error.winerror = 5
+                raise error
+            return real_rename(path, target)
+
+        with patch.object(managed, "WINDOWS", True), patch.object(managed.time, "sleep") as wait, \
+                patch.object(Path, "rename", lock_once):
+            self.prepare_fixture()
+        self.assertEqual(len(denied), 1)
+        wait.assert_called_once()
+        self.assertTrue((self.game / managed.BUILD).is_file())
+
+    def test_button_layout_manifest_choices_apply_to_both_frontends_for_one_session(self):
+        self.prepare_fixture()
+        with (self.game / core.EXE).open("ab") as exe:
+            exe.write(f"\0{VERSION} abcdef1\0".encode("ascii"))
+        profiles = core.Profiles(self.local)
+        profiles.update_active(settings=profiles.settings | {"button_layout": "PlayStation"})
+        manifest = json.loads((core.REPO / "recomplauncher.json").read_text(encoding="utf-8"))
+        setting = next(row for row in manifest["settings"] if row["id"] == "button_layout")
+        values = {"Liftoff profile": "playstation", "Nintendo": None, "Xbox": "xbox", "PlayStation": "playstation"}
+        self.assertEqual({choice["label"] for choice in setting["choices"]}, values.keys())
+        popen = subprocess.Popen
+        sessions = []
+
+        def stand_in(args, **kwargs):
+            if Path(args[0]).name != core.EXE:
+                return popen(args, **kwargs)
+            run = kwargs["cwd"]
+            sessions.append(run)
+            (run / "Orbitals.log").write_text("Fixture", encoding="utf-8")
+            return SimpleNamespace(pid=1, wait=lambda: 0)
+
+        for frontend, version in (("RecompLauncher", "test"), ("Quiver", "")):
+            for choice in setting["choices"]:
+                with self.subTest(frontend=frontend, choice=choice["label"]), \
+                        patch.dict(os.environ, {"RECOMPLAUNCHER_VERSION": version}), \
+                        patch.object(core.subprocess, "Popen", side_effect=stand_in):
+                    sessions.clear()
+                    code, out = self.run_managed("--play", *choice["args"])
+                    self.assertEqual(code, 0, out)
+                    self.assertEqual(len(sessions), 1)
+                    ini = (sessions[0] / "Orbitals.ini").read_text(encoding="utf-8").splitlines()
+                    layout = values[choice["label"]]
+                    applied = [line for line in ini if line.startswith(("button_layout=", "button_accept_bottom="))]
+                    self.assertEqual(applied, [f"button_layout={layout}", "button_accept_bottom=1"] if layout else [])
+                    self.assertEqual(core.Profiles(self.local).settings["button_layout"], "PlayStation")
 
     def test_prepare_reuses_compatible_code_in_the_managed_folder(self):
         self.prepare_fixture()

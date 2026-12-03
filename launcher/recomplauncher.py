@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from . import VERSION, code_update, nup
-from .core import (DATA, DEFAULT_SETTINGS, LOG, InstallationLinksMissing, LauncherError, Profiles, atomic_output, build_ids,
+from .core import (DATA, DEFAULT_SETTINGS, LOG, WINDOWS, InstallationLinksMissing, LauncherError, Profiles, atomic_output, build_ids,
                    carry_saves, detect_installation, finish_session, install_fraction, installation, instance_lock,
                    json_bytes, launch, prepare_shaders, read_local, repair_installation, safe_entry,
                    setup_log, setup_logging, shader_preparation, stage_install)
@@ -44,20 +44,32 @@ def require_managed(folder):
         raise LauncherError(f"This folder is not a RecompLauncher installation. Choose a different data folder. {folder}")
 
 
+def rename_installation(source, destination):
+    # Windows can briefly lock a newly built directory while scanning its files.
+    for attempt in range(5):
+        try:
+            source.rename(destination)
+            return
+        except PermissionError as error:
+            if not WINDOWS or getattr(error, "winerror", None) not in {5, 32, 33} or attempt == 4:
+                raise
+            time.sleep(0.25)
+
+
 def recover_installation(game_dir):
     previous = game_dir.with_name(PREVIOUS)
     if not os.path.lexists(previous):
         return
     require_managed(previous)
     if not os.path.lexists(game_dir):
-        previous.rename(game_dir)
+        rename_installation(previous, game_dir)
         return
     require_managed(game_dir)
     # Both directories exist only after the prepared build was published. Python's rmtree
     # unlinks NTFS junctions instead of walking into the player's game files.
     try:
         with tempfile.TemporaryDirectory(prefix=".orbitals-retired-", dir=game_dir.parent) as work:
-            previous.rename(Path(work) / "Orbitals")
+            rename_installation(previous, Path(work) / "Orbitals")
     except OSError:
         LOG.warning("event=managed_previous_build_cleanup_failed", exc_info=True)
 
@@ -67,12 +79,12 @@ def publish(staged, game_dir):
     replaced = os.path.lexists(game_dir)
     if replaced:
         require_managed(game_dir)
-        game_dir.rename(previous)
+        rename_installation(game_dir, previous)
     try:
-        staged.rename(game_dir)
+        rename_installation(staged, game_dir)
     except OSError:
         if replaced:
-            previous.rename(game_dir)
+            rename_installation(previous, game_dir)
         raise
     recover_installation(game_dir)
 

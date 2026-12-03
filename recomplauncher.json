@@ -6,7 +6,7 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Your copy of Orbitals for Nintendo Switch 2 as a .nup containing the base game or a folder with exefs and romfs.",
+      "label": "Your copy of Orbitals 1.0.5. Choose a .nup containing the base game and its 1.0.5 update, or a folder with the updated exefs and romfs.",
       "formats": [{ "type": "file", "extensions": ["nup"] }, { "type": "folder" }]
     }
   ],
@@ -140,6 +140,16 @@
       "help": "The game's sound, from 0 to 100.",
       "slider": { "min": 0, "max": 100, "step": 5, "format": "%.0f" },
       "args": ["--set=volume={value}"]
+    },
+    {
+      "id": "button_layout", "label": "Button layout", "in": "args", "group": "Controls",
+      "help": "Choose the controller icons and menu buttons for this session. Xbox and PlayStation confirm with the bottom button and go back with the right button.",
+      "choices": [
+        { "label": "Liftoff profile", "args": [] },
+        { "label": "Nintendo", "args": ["--set=button_layout=Nintendo"] },
+        { "label": "Xbox", "args": ["--set=button_layout=Xbox"] },
+        { "label": "PlayStation", "args": ["--set=button_layout=PlayStation"] }
+      ]
     },
     {
       "id": "keyboard", "label": "Keyboard and mouse", "in": "args", "group": "Controls",
