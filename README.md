@@ -8,14 +8,11 @@ Co-op space adventure, split screen, controllers, the game's own rendering — r
 Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
 
 > [!IMPORTANT]
-> **Upgrading to v0.1.7 requires a one-time recompilation, and v0.1.7 supports game update 1.0.5 only.** The generated game code changed
-> (the floating-point maths now matches the console's). Liftoff shows **Quick update** or **Recompilation required** before it starts. To keep
-> playing the base game 1.0.0, stay on v0.1.6.
+> **v0.1.7 requires game update 1.0.5.** To keep playing the base game 1.0.0, use v0.1.6.
 >
-> **Upgrading from v0.1.5 requires a one-time recompilation.** v0.1.5 predates build fingerprints, and v0.1.6 changes the generated game code.
-> In the new Liftoff kit, open **Game Files**, select your existing installation folder if prompted, then choose **Check installed code**.
-> Use the same game files. Liftoff keeps your saves, profiles and shader cache. Allow an estimated 20–60 minutes for a full
-> build, or up to 90 minutes on Steam Deck. If the installed module has a matching build fingerprint, Liftoff can apply a quick update.
+> **Upgrading from v0.1.6 or earlier requires one recompilation.** In the new kit, open **Game Files**, select your existing installation
+> if prompted, and choose **Check installed code**. Liftoff keeps your saves, profiles and compatible shader translations. A compatible
+> module from a v0.1.7 test build can qualify for **Quick update**. A full rebuild usually takes 20–60 minutes, or up to 90 minutes on Steam Deck.
 
 ![Two players in split screen outside the ship, the rainbow curtain behind the bay](docs/images/game-space-coop.jpg)
 
@@ -27,23 +24,20 @@ Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
 
 ## What's new in 0.1.7
 
-- **The Deep Matter Caves door opens.** The glowing cut trail around the door's edge never appeared, so the door could not be opened. A GPU
-  ribbon's triangles were built from a table that the renderer read as zeros; the fix copies such tables into small images.
+- **The Deep Matter Caves door opens.** The laser now draws the cut trail around the door. The fix was checked on the reported checkpoint.
   [Issue #31](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/31)
 - **Faster out of the box.** The Vulkan validation layer, which v0.1.6 shipped enabled, is off by default (it used about three quarters of the
   translation thread's time in a heavy scene). Setup also finds about 66,000 game functions the analysis misses, from your own executable.
   [Issue #45](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45)
-- **The game's floating-point maths matches the console's.** Fused multiply-add is rounded once, as on the ARM cores, and flush-to-zero and
-  NaN handling follow the architecture. This also fixes undefined colours in the reactor cassette mission.
-  [Issue #47](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/47)
-- **Field of view and a real ultrawide camera.** A 70-150 % field of view setting, Hor+ gameplay at 21:9 and 32:9, the title screen, menus and
-  movies shown at 16:9 in the middle, and the TV resolution can change while playing from F10.
-- **Optimize compiled game.** Liftoff > Tools recompiles the game with what your PC actually ran, for your processor (x86-64-v3 where available),
-  and can use **Clang** on Windows and Linux (the Steam Deck included), about 2-3 times faster to compile than GCC. It can be stopped and keeps the old code until the new code passes its checks.
-- **Controllers.** A device that sends nothing gives up its player slot, and a controller that is used takes player 1.
+- **Floating-point accuracy.** Fused multiply-add rounds once as on the console, and the helpers follow the console's flush-to-zero and NaN rules.
+- **Display settings while playing.** F10 lists window, TV and 3D resolutions on Windows and Linux. **Keep** and **Revert** are shown during display
+  previews. The menu works in Steam Deck Desktop Mode. Gameplay supports a 70–150% field of view and a wider view at 21:9 and 32:9.
+- **Choose GCC or Clang before setup.** GCC is the default. Clang also works on Steam Deck with the prebuilt runtime. **Optimize compiled game**
+  in Liftoff's Tools can rebuild using code paths recorded on your PC and target x86-64-v3 where supported.
+- **Controllers.** A silent device gives up its player slot. With the Xbox layout, A confirms and B goes back. With PlayStation, Cross confirms and Circle goes back.
   [Issue #34](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/34)
-- Saves show their real date, AMD proprietary drivers keep command pool memory at reset, NUP archives with metadata between the table of
-  contents and the file data are accepted, and the installation folder picker is fixed. Details and credits: [release notes](docs/RELEASE_NOTES_v0.1.7.md).
+- **Installation and saves.** Liftoff previews NUP contents, accepts metadata between the contents table and the file data, and shows the real save date.
+  [Release notes and credits](docs/RELEASE_NOTES_v0.1.7.md)
 
 ## What was new in 0.1.6
 
@@ -85,11 +79,11 @@ These statuses describe v0.1.7. Follow the linked issues for reports from other 
 
 | Issue | Status in v0.1.7 | Details |
 |---|---|---|
-| [#31 · Deep Matter Caves door](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/31) | Fixed | The cut trail is drawn and the door opens. Awaiting the reporter's confirmation. |
+| [#31 · Deep Matter Caves door](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/31) | Fixed | The door opens on the reporter's checkpoint. |
 | [#45 · Validation layer on by default](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45) | Fixed | Validation is off by default. |
 | [#33 · Low frame rate on RTX 5070 Ti](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/33) | Awaiting confirmation | Frame rates on the reported PC still need to be measured. |
 | [#47 · Reactor cassette glitches](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/47) | Awaiting confirmation | A float colour written into an integer target now keeps its bits. The reactor cassette mission still needs a retest. |
-| [#34 · Controllers do nothing](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/34) | Fixed, awaiting confirmation | A silent device gives up its slot; the log lists every gamepad. |
+| [#34 · Controllers do nothing](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/34) | Detection confirmed | The reporter tested six controllers. The updated Xbox and PlayStation menu buttons still need a retest on their hardware. |
 | [#28 · NUP metadata](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/28) | Fixed | Metadata between the table of contents and the file data is accepted. |
 | [#22 · Shader decoder](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/22) | Awaiting confirmation | Downloads are retried and verified. The reported CachyOS installation still needs a retest. |
 | [#35 · Freeze after the first cutscene (RX 9070 XT)](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/35) | Open | The cause is not found. Reports now record where the GPU stops. |
@@ -204,8 +198,8 @@ To update an installation you already have, open the new kit and follow [Updatin
 
 1. Extract the Windows x64 ZIP for your version into an empty folder. [Public releases](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases)
 2. Double-click **`Orbitals-Launcher.bat`** (it needs Python 3.12+ with Tk and offers to install it with winget if it is missing).
-3. Open **SET UP ORBITALS**, choose your `.nup` containing the base game or the folder with `exefs/` and `romfs/`, then select **INSTALL**. Liftoff
-   downloads the build tools from their official servers, verifies their pinned SHA-256 checksums and recompiles your copy locally.
+3. Open **SET UP ORBITALS** and choose your `.nup` containing the base game and its 1.0.5 update, or your updated `exefs/` and `romfs/` folder.
+   Choose **GCC** or **Clang** under **Game-code compiler**, then select **INSTALL**. Liftoff verifies the build tools and compiles your copy locally.
 4. **Prepare now** on the card about the shaders (recommended), then **PLAY**. Plug in a second controller for co-op.
 
 To install from an extracted game folder without the launcher, run these commands from the kit directory.
@@ -220,25 +214,22 @@ powershell -ExecutionPolicy Bypass -File games\Orbitals\Play-Orbitals.ps1
 Extract the Linux x64 archive for your version and open **`Orbitals-Launcher.sh`**. If your release includes an AppImage, make that
 file executable and open it. The AppImage copies the kit to `~/.local/share/OrbitalsPCRecomp/` on its first start.
 
-Either way, the recompile needs **gcc**, **SPIRV-Tools** and the **.NET 10 runtime** from your distribution, and a Vulkan driver. If one
-is missing, the launcher names the packages for your distribution (apt, dnf, pacman, zypper) and puts the install command in your
-clipboard. Details: [BUILDING.md § On Linux](BUILDING.md#on-linux).
+Choose **GCC** or **Clang** before setup. Clang uses a verified download of Zig. For shader translation, install **SPIRV-Tools** and
+the **.NET 10 runtime**. The launcher shows the package names for your distribution. [Linux build guide](BUILDING.md#on-linux)
 
 ### Steam Deck
 
-Open the Linux kit in Desktop Mode. A quick runtime update works with the existing module. When a rebuild is required, use a Deck
-with the Linux build tools already set up or compile on a PC and copy the result. Follow [the Steam Deck build guide](BUILDING.md#linux--steam-deck),
-then start `orbitals-deck.sh` from Desktop Mode or add it to Steam as a non-Steam game. The **Performance** preset uses 720p internal 3D.
+Open the Linux kit in Desktop Mode. Choose **Clang** to compile your copy on the Deck with the included runtime. You can also reuse a compatible
+module. The **Performance** preset uses 720p internal 3D, and **3D resolution** can be changed in F10. Demanding co-op scenes can run below 30 FPS.
+[Steam Deck build guide](BUILDING.md#linux--steam-deck)
 
 ## RecompLauncher and Quiver
 
-**RecompLauncher.** The kit includes a `recomplauncher.json` manifest with **Easy Setup** and **Play**. When Easy Setup asks for
-your game files, select the `.nup` containing the base game or the extracted folder containing `exefs/` and `romfs/`. It checks whether the installed module can be
-reused and recompiles your copy when needed. Shader preparation is optional. [RecompLauncher setup](launcher/README.md#external-launchers)
+**RecompLauncher.** In **Easy Setup**, choose your game files with update 1.0.5 and optionally enable **Compile with Clang** and
+**Prepare the shaders**. Easy Setup reuses an installed module when it is compatible. [RecompLauncher setup](launcher/README.md#external-launchers)
 
-**Quiver.** With a version that reads the kit's play manifest, **Play** opens Liftoff when setup is needed. After setup, **Play**
-starts the selected installation. You can also add Liftoff as a local program using `Orbitals-Launcher.bat` on Windows or
-`Orbitals-Launcher.sh` or the AppImage on Linux and Steam Deck. Then choose **Play** inside Liftoff.
+**Quiver.** With a version that reads the kit's play manifest, **Play** opens Liftoff when setup is needed. Pick your compiler there.
+After setup, **Play** starts the selected installation. Both frontends can pass a controller layout for that session.
 [Quiver setup](launcher/README.md#external-launchers)
 
 ## Status
@@ -252,14 +243,14 @@ starts the selected installation. You can also add Liftoff as a local program us
 | 60 FPS mode | **experimental** | **experimental** | not recommended |
 | Online / LAN play | no | no | no |
 
-Performance still varies by scene, hardware and settings. In one v0.1.6 preview test on an RTX 3060 with a Ryzen 7 5800X,
-the game ran at roughly 25–30 FPS. We are continuing to work on frame rate and frame pacing, especially in demanding co-op scenes.
+Performance varies by scene, hardware and settings. In a scripted 1080p co-op test on an RTX 5070 Laptop GPU, the median increased from
+54.7 to 58.8 FPS. On Steam Deck, demanding co-op in Desktop Mode can dip below 30 FPS and still have audio gaps.
 
 [Rendering checks by GPU](GRAPHICS_ACCURACY.md)
 
 ## How it works
 
-The game's ARM64 code (ExeFS) is translated to C and compiled with GCC into a native module (`Orbitals_code.dll` / `.so`). A C
+The game's ARM64 code (ExeFS) is translated to C and compiled with GCC or Clang into a native module (`Orbitals_code.dll` / `.so`). A C
 runtime emulates the console's operating system services; the game's graphics API calls (NVN2) are replayed with **Vulkan**, and its
 GPU shaders are translated to SPIR-V (a Ryujinx-derived translator on .NET), ahead of time with **Prepare shaders** or as the game first
 uses them. The game's data (RomFS) is read as it is from your copy. Unreal Engine, its audio (Wwise) and its movies (Bink) run as the
