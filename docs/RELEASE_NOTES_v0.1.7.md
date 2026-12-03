@@ -45,8 +45,9 @@ The recompiled code used to round a few operations differently from the console'
 - **Ultrawide (Hor+).** With a TV resolution wider than 16:9 the gameplay camera keeps its vertical view and shows more at the sides, instead of
   side bars or a cropped split screen. The title screen, the main menu and full-screen movies are shown at 16:9, centred, instead of stretched
   or smeared.
-- **TV resolution while playing.** F10 > Display > TV resolution switches between 1920×1080, 2560×1440, 3840×2160 and the ultrawide sizes, and the
-  setting now works on game update 1.0.5 without recompiling.
+- **TV resolution while playing.** On game update 1.0.5, F10 can change TV resolution during a session. The Linux menu lists window,
+  TV and 3D resolutions. TV includes 2560×1440, 2880×1620 and 3200×1800 alongside 1080p, 4K and ultrawide modes.
+  Window and TV previews show **Keep** and **Revert** buttons and return to the previous setting after 15 seconds.
 - **Optimize compiled game** (Liftoff Tools). Recompiles the game code with the functions this PC actually ran in the interpreter, and with a
   processor level of your choice: "For any processor" or "For this processor" (x86-64-v3, AVX2) where the CPU and the OS allow it. It can be stopped, and the
   old code stays in use until the new code passes its checks.
@@ -71,8 +72,8 @@ Gains depend on the PC and the scene. The measurements, the method and what was 
 - **Function discovery.** Setup finds about 66,000 game functions that the analysis misses, from your own executable, and compiles them: no
   interpreter for them. +8 % FPS on a 4-core test and about 16 % less work on the game thread.
 - **Adaptive compilation.** Liftoff keeps the functions each session still had to interpret, tied to the game's build ID, for the next compile.
-- **NVIDIA:** the snapshot each compute dispatch's write-back is compared with (about 47 MB a frame in co-op) is taken in GPU memory instead of being
-  copied by the CPU: 54.6 → 58.4 FPS in 1080p co-op on an RTX 5070 Laptop. AMD, Intel and the Steam Deck keep the previous path.
+- **NVIDIA on Windows:** the snapshot used to compare each compute dispatch's write-back is taken in GPU memory by default on qualifying discrete cards.
+  That change went from 54.6 to 58.4 FPS in 1080p co-op on an RTX 5070 Laptop. Linux uses host snapshots while the reported Linux slowdown is investigated.
 - **Recompilation:** one compiler job per logical processor that free memory allows (it used half of them, at most 6): 25 to 37 % less compile time.
   `ORBITALS_COMPILE_JOBS=<n>` fixes the count.
 - **Validation off** by default (see #45 above).
@@ -92,6 +93,7 @@ Gains depend on the PC and the scene. The measurements, the method and what was 
 - **Picture freezes after the first cutscene in co-op on an RX 9070 XT** ([#35](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/35)): the cause is not found; this
   version records more where the GPU stops.
 - **AMD and low-frame-rate reports** ([#11](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11), [#33](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/33)) still need testing on the affected PCs. Several original reports already showed Vulkan validation off.
+- **NVIDIA on Linux.** The performance and stutter report on an RTX 5080 with shaders already prepared still needs a same-scene comparison on the RC.
 - **Differences between NUP and folder installations** ([#24](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/24)) are still under investigation.
 - **Steam Deck report on v0.1.6** ([#48](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/48)) needs the reporter's log.
 - The game's online and LAN modes are not part of this project.

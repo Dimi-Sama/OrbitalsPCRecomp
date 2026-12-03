@@ -33,6 +33,7 @@ camera, and cuts the time the game code takes to recompile. Game update 1.0.5 on
 - Field of view setting (70-150 %) in Liftoff and F10, applied while playing.
 - Ultrawide (Hor+): the gameplay camera keeps its vertical view and shows more at the sides. The title screen, the main menu and full-screen movies are shown at 16:9, centred.
 - The TV resolution works on game update 1.0.5 and can change while playing from F10, without recompiling.
+- Linux F10 lists the window, TV and 3D resolutions and shows a timed confirmation for window and TV previews.
 - Liftoff > Tools > **Optimize compiled game**: recompiles with the functions this PC ran in the interpreter and a processor level of your choice (x86-64-v3 where the CPU and OS allow it); it can be stopped and keeps the old code until the new code passes its checks.
 - Optional **Clang** (zig cc) for the game code, on Windows and Linux (also on the Steam Deck, which has no compiler): about 2-3 times faster to compile, the same speed in game. GCC stays the default.
 - **Game update 1.0.5 only.** Setup refuses the base game 1.0.0 and says what to do (install your own 1.0.5 update, or stay on v0.1.6); saves belong to the profile and are kept.
@@ -43,7 +44,7 @@ camera, and cuts the time the game code takes to recompile. Game update 1.0.5 on
 **Faster**
 
 - Function discovery at setup: about 66,000 game functions that the analysis misses are found in your own executable and compiled (+8 % FPS on a 4-core test, about 16 % less work on the game thread). Liftoff keeps the functions each session still had to interpret for the next compile.
-- NVIDIA: each compute dispatch's write-back snapshot is taken in GPU memory (1080p co-op 54.6 → 58.4 FPS on an RTX 5070 Laptop).
+- NVIDIA on Windows: device-memory write-back snapshots are enabled by default on qualifying cards (1080p co-op 54.6 → 58.4 FPS on an RTX 5070 Laptop). Linux uses host snapshots while the slowdown report is investigated.
 - Recompilation uses one compiler job per usable logical processor within free RAM (25-37 % less compile time in constrained runs).
 - Measurements: [docs/PERFORMANCE_v0.1.7.md](docs/PERFORMANCE_v0.1.7.md) · other recompilations: [docs/REFERENCE_PROJECTS_v0.1.7.md](docs/REFERENCE_PROJECTS_v0.1.7.md).
 
