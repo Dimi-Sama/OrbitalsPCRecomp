@@ -165,11 +165,32 @@ class ConvertTests(unittest.TestCase):
     def test_publishes_only_selected_keys(self):
         a, b, c = self.fixture()
         code, lines, text = self.run_tool(keys=f'# local selection\n{a[1].upper()}\n\n{b[1]}\n{"0" * 16}\n{a[1]}\n')
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 0, lines)
         self.assertEqual(lines['selection'], {'phase': 'selection', 'requested': 3, 'selected': 1, 'conflicting': 1, 'absent': 1})
         self.assertEqual(lines['published']['pairs'], 1)
         self.assertEqual(sorted(p.name for p in self.out.iterdir()), [f'{a[1]}.code', f'{a[1]}.ctl', 'report.json'])
         self.assertNotIn(a[1], text)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows directory sharing')
+    def test_retries_locked_output_rename(self):
+        _, key, *_ = self.fixture()[0]
+        rename = os.rename
+        error = PermissionError('temporary directory lock')
+        error.winerror = 32
+        renamed = False
+
+        def lock_once(staging, dest):
+            nonlocal renamed
+            if not renamed:
+                renamed = True
+                raise error
+            rename(staging, dest)
+
+        with patch.object(U.os, 'rename', side_effect=lock_once) as attempt:
+            code, lines, _ = self.run_tool(keys=key + '\n')
+        self.assertEqual(code, 0, lines)
+        self.assertEqual(attempt.call_count, 2)
+        self.assertEqual(lines['published']['pairs'], 1)
 
     def test_rejects_groups_that_list_foreign_or_outside_shaders(self):
         a = program(1)
