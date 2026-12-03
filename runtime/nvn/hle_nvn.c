@@ -1300,13 +1300,18 @@ NVN(nvnVertexAttribStateGetFormat, void, const NVNvertexAttribState *s, NVNforma
 NVN(nvnVertexAttribStateGetStreamIndex, int, const NVNvertexAttribState *s) { return ((const va_st *)s)->stream; }
 
 static _Atomic uint64_t g_nvn_ns;   // host time spent in submit and present (since the last frame statistics)
-// The submitting thread's CPU time inside submit (QueryThreadCycleTime, TSC cycles): submit's wall time minus this is time it waited (locks, slots, GPU, the completion thread)
+// CPU time inside submit. The thread clock counts cycles on Windows and CPU nanoseconds on Linux.
 static _Atomic uint64_t g_nvn_cyc;
 static inline uint64_t thread_cyc(void) { ULONG64 c = 0; QueryThreadCycleTime(GetCurrentThread(), &c); return c; }
-static double tsc_per_ns(void) {   // the TSC rate, from two points far apart (the first call and now)
+static double thread_ticks_per_ns(void) {
+#ifdef _WIN32
     static uint64_t c0, n0; uint64_t c = __builtin_ia32_rdtsc(), n = now_ns();
     if (!n0) { c0 = c; n0 = n; return 0; }
     return n > n0 + 100000000ull ? (double)(c - c0) / (double)(n - n0) : 0;
+#else
+    // The Linux host shim reads CLOCK_THREAD_CPUTIME_ID.
+    return 1.0;
+#endif
 }
 
 // ---------- Lifecycle: dm_gfx_suspend (nxnative: before iOS goes to the background; for a minimised window later) ----------
@@ -1640,7 +1645,7 @@ enum { STAT_N = 300 };
 static double g_st_int[STAT_N]; static int g_st_n; static uint64_t g_st_t0, g_st_skip0, g_st_wait0, g_st_nvn0, g_st_cyc0, g_st_sync0;
 static int dcmp(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return x < y ? -1 : x > y; }
 static void frame_stats(uint64_t n, double interval_ms, uint64_t now, double queued_ms) {
-    if (!g_st_n) { g_st_t0 = now; g_st_skip0 = g_vs_skipped; g_st_wait0 = atomic_load(&g_acq_wait_ns); g_st_nvn0 = atomic_load(&g_nvn_ns); g_st_cyc0 = atomic_load(&g_nvn_cyc); g_st_sync0 = atomic_load(&g_sync_ns); tsc_per_ns(); }
+    if (!g_st_n) { g_st_t0 = now; g_st_skip0 = g_vs_skipped; g_st_wait0 = atomic_load(&g_acq_wait_ns); g_st_nvn0 = atomic_load(&g_nvn_ns); g_st_cyc0 = atomic_load(&g_nvn_cyc); g_st_sync0 = atomic_load(&g_sync_ns); thread_ticks_per_ns(); }
     g_st_int[g_st_n] = interval_ms;
     if (++g_st_n < STAT_N) return;
     double secs = (now - g_st_t0) / 1e9, *v = g_st_int;
@@ -1649,9 +1654,10 @@ static void frame_stats(uint64_t n, double interval_ms, uint64_t now, double que
         "shown %.1f ms after the present; acquire waited %.1f ms in all; submit+present %.2f ms a frame", (unsigned long long)n, (STAT_N - 1) / (secs > 0 ? secs : 1), v[STAT_N / 2], v[STAT_N * 95 / 100],
         v[STAT_N * 99 / 100], v[STAT_N - 1], (unsigned long long)(g_vs_skipped - g_st_skip0), queued_ms, (atomic_load(&g_acq_wait_ns) - g_st_wait0) / 1e6,
         (atomic_load(&g_nvn_ns) - g_st_nvn0) / 1e6 / STAT_N);
-    { double r = tsc_per_ns(); if (r > 0) LOG("[nvn] submit CPU time up to frame %llu: %.2f ms a frame on the submitting thread (the rest of submit's time waited); game threads blocked in SyncWait %.2f ms a frame",
-                                              (unsigned long long)n, (atomic_load(&g_nvn_cyc) - g_st_cyc0) / r / 1e6 / STAT_N, (atomic_load(&g_sync_ns) - g_st_sync0) / 1e6 / STAT_N); }
-    if (aq_on()) { static uint64_t pns, pcyc; double r = tsc_per_ns(); uint64_t a = atomic_load(&g_aq_ns), c = atomic_load(&g_aq_cyc);
+    double r = thread_ticks_per_ns();
+    if (r > 0) LOG("[nvn] submit CPU time up to frame %llu: %.2f ms a frame on the submitting thread (the rest of submit's time waited); game threads blocked in SyncWait %.2f ms a frame",
+                   (unsigned long long)n, (atomic_load(&g_nvn_cyc) - g_st_cyc0) / r / 1e6 / STAT_N, (atomic_load(&g_sync_ns) - g_st_sync0) / 1e6 / STAT_N);
+    if (aq_on()) { static uint64_t pns, pcyc; uint64_t a = atomic_load(&g_aq_ns), c = atomic_load(&g_aq_cyc);
         if (r > 0) LOG("[nvn] translation thread up to frame %llu: %.2f ms a frame translating (CPU %.2f ms)", (unsigned long long)n, (a - pns) / 1e6 / STAT_N, (c - pcyc) / r / 1e6 / STAT_N);
         pns = a; pcyc = c; }
     g_st_n = 0;
