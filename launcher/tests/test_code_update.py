@@ -106,6 +106,21 @@ class CodeUpdateTest(unittest.TestCase):
         self.stamp(contract="e" * 64)
         self.assertEqual(update.plan(self.game), update.RECOMPILE)
 
+    @unittest.skipIf(core.WINDOWS, "Linux Clang builds")
+    def test_native_clang_module_can_be_reused(self):
+        self.stamp(compiler={"driver": "zig-cc", "version": "Clang test"}, compiler_environment="test")
+        self.assertEqual(update.plan(self.game), update.FAST)
+
+    @unittest.skipIf(core.WINDOWS, "Linux cross builds")
+    def test_cross_build_still_checks_the_cross_recipe(self):
+        recipe = build.source_hash(("tools/steamdeck/cross/build.py",))
+        options = sw.module_options("gcc", sw.DEFAULT_OPT, False, ())
+        compiler = {"driver": "zig-cc", "version": "cross test"}
+        self.stamp(compiler=compiler, options=options | {"cross_recipe": recipe})
+        self.assertEqual(update.plan(self.game), update.FAST)
+        self.stamp(compiler=compiler, options=options | {"cross_recipe": "old recipe"})
+        self.assertEqual(update.plan(self.game), update.RECOMPILE)
+
     def test_tools_can_be_updated_with_the_same_runtime_binary(self):
         self.stamp()
         self.runtime.write_bytes(self.game.exe.read_bytes())

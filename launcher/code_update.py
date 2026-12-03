@@ -98,7 +98,7 @@ def plan(game, source=None):
         if not cpu_level.module_runs_here(saved):
             return RECOMPILE
         installed_compiler = saved["inputs"]["compiler"]
-        cross = not core.WINDOWS and installed_compiler.get("driver") == "zig-cc"
+        cross = not core.WINDOWS and module_clang(saved) and "cross_recipe" in saved["inputs"]["options"]
         if cc and Path(cc).is_file() and not cross:
             compiler = sw.compiler_identity(str(cc))
             environment = sw.module_compiler_environment(str(cc), sw.DEFAULT_OPT, core.WINDOWS, flags, compiler)
