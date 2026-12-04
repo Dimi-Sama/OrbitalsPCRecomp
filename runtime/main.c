@@ -151,6 +151,13 @@ void vt_set(int on){
   g_vt_on= on && g_opt_rec_smooth; }
 
 /* vsync ticks on guest time */
+/* fps_unlocked (SWR_DISPLAY_UNLOCKED): the display's vsync event every millisecond instead of at 60 Hz, from a thread of its own, so a game that
+   waits for the next vsync before a frame is not held to 60. The frontend loop's own tick stays as it is */
+static void vsync_fast_thread(void* arg){ (void)arg; for(;;){ vi_vsync_tick(); plat_sleep_ns(1000000); } }
+static void vsync_fast_start(void){
+  static int started; const char* e=getenv("SWR_DISPLAY_UNLOCKED");
+  if(started || !e || *e!='1') return;
+  started=1; if(!plat_thread(vsync_fast_thread,NULL,256*1024)) LOG("display: vsync event every millisecond (fps_unlocked)\n"); }
 static void vsync_tick_vt(void){
   static u64 next; if(!g_vt_on){ next=0; vi_vsync_tick(); return; }
   u64 v=guest_ns(); if(!next) next=v;
@@ -246,6 +253,8 @@ static void ini_apply(const char* k, const char* v){
       if(!strcmp(v,"3840x1080")){ g_opt_display_w=3840; g_opt_display_h=1080; }
       if(!strcmp(v,"5120x1440")){ g_opt_display_w=5120; g_opt_display_h=1440; }
     }
+    else if(!strcmp(k,"fov")){ extern void orbitals_camera_fov_ini(int); orbitals_camera_fov_ini(atoi(v)); }
+    else if(!strcmp(k,"ultrawide_fov")){ extern int g_opt_ultrawide_fov; g_opt_ultrawide_fov=atoi(v)!=0; }
     else if(!strncmp(k,"gyro",4)){ extern void orbitals_input_ini(const char*, const char*); orbitals_input_ini(k,v); }
     else if(!strcmp(k,"language")) g_opt_lang=atoi(v);
     else if(!strcmp(k,"keyboard_text")){ extern char g_opt_swkbd[64]; snprintf(g_opt_swkbd,sizeof g_opt_swkbd,"%s",v); }
@@ -288,6 +297,17 @@ static void ini_apply(const char* k, const char* v){
         setenv("SWR_ASYNC_SUBMIT","1",0);
 #endif
         LOG("settings: ue_fps=30, the game's own frame rate with the NVN translation on its own thread\n"); } }
+    /* fps_unlocked=1 (experimental benchmark): no frame cap at all, to measure how much headroom a PC has. The emulated display has no 60 Hz
+       grid (hle_nvn.c), the present is not paced to vblanks, the translation runs on its own thread and the window presents immediately.
+       Unreal takes its time step from the clock, so the game's speed stays right. Frame generation is not involved */
+    else if(!strcmp(k,"fps_unlocked") && atoi(v)==1){
+#ifdef _WIN32
+      _putenv("SWR_DISPLAY_UNLOCKED=1"); _putenv("SWR_PACE=0"); if(!getenv("SWR_PRESENT_INTERVAL")) _putenv("SWR_PRESENT_INTERVAL=1");
+      if(!getenv("SWR_ASYNC_SUBMIT")) _putenv("SWR_ASYNC_SUBMIT=1"); if(!getenv("NXRT_VK_PRESENT")) _putenv("NXRT_VK_PRESENT=immediate");
+#else
+      setenv("SWR_DISPLAY_UNLOCKED","1",1); setenv("SWR_PACE","0",1); setenv("SWR_PRESENT_INTERVAL","1",0); setenv("SWR_ASYNC_SUBMIT","1",0); setenv("NXRT_VK_PRESENT","immediate",0);
+#endif
+      g_opt_fps=0; LOG("settings: fps_unlocked=1, no frame cap (experimental benchmark mode)\n"); }
     else if(!strcmp(k,"low_priority_shader_compiler")) g_opt_cmp_low=atoi(v);
     else if(!strcmp(k,"dynamic_resolution")) g_opt_resdyn=atoi(v);
     else if(!strcmp(k,"dynamic_resolution_min")){ g_opt_resmin=(float)atof(v); if(g_opt_resmin<0.25f) g_opt_resmin=0.25f; if(g_opt_resmin>1) g_opt_resmin=1; }
@@ -324,6 +344,8 @@ typedef struct { const char* title; const IniOpt* o; } IniSec;
 static const IniOpt INI_DISPLAY[]={
   {"docked","0","1 = TV mode (1920x1080 / 1600x900 games), 0 = handheld mode (1280x720)"},
   {"display_resolution","0","TV resolution: 0 = default, 1440 / 1620 / 1800 / 2160 = 16:9, 2560x1080 / 3440x1440 / 3840x1080 / 5120x1440 = experimental ultrawide"},
+  {"fov","100","Gameplay field of view in percent of the game's own: 70 to 150 (also in the F10 menu)"},
+  {"ultrawide_fov","1","Wider than 16:9 (display_resolution): 1 = keep the vertical view and show more at the sides, 0 = the game's own (crops top and bottom)"},
   {"fullscreen","1","1 = start in fullscreen (F11 or Alt+Enter toggles it in game)"},
   {"language","1","Game language: 0 Japanese, 1 English (US), 2 French, 3 German, 4 Italian, 5 Spanish,\n;   6 Chinese, 7 Korean, 8 Dutch, 9 Portuguese, 10 Russian, 11 Taiwanese, 12 English (UK),\n;   13 French (Canada), 14 Spanish (Latin America)"},
   {"keyboard_text","Player","What the on-screen keyboard answers when a game asks you to type something (names...)"},
@@ -365,6 +387,7 @@ static const IniOpt INI_PERF[]={
   {"driver_exclusive","auto","auto = on for intel on windows (its driver crashes when compiling and drawing at the same time),\n;   1 = always, 0 = never"},
   {"shader_thread","1","1 = compile shaders on a separate thread (no freezes), 0 = on the GPU thread (short freezes;\n;   try it if the game crashes inside the video driver)"},
   {"low_priority_shader_compiler","1","1 = compile shaders at low priority (less stutter on weak CPUs)"},
+  {"fps_unlocked","0","1 = experimental benchmark mode: no frame cap (no 60 Hz display grid, no vblank pacing, immediate present), to measure headroom"},
   {"ue_fps","0","Unreal Engine games (applies on restart): 0 = the game's own frame rate (reference; Orbitals runs at 30),\n;   60 = experimental: present every vblank, NVN translation on its own thread;\n;   30 = the game's own 30 FPS with the NVN translation on its own thread (Steam Deck profile). Unreal times its frames with the\n;   clock, so the speed of play stays the same; Orbitals reaches 60 in menus and cutscenes, about 40-46 in co-op"},
   {"ue_args","","Unreal Engine games: extra command line arguments added to UECommandLine.txt (applies on restart)"},
   {NULL,NULL,NULL}};
@@ -535,7 +558,7 @@ static int load_code(void){
     const u8* b=(const u8*)h; u32 lf; memcpy(&lf,b+0x3C,4); u8 mj=b[lf+24+2], mn=b[lf+24+3];
     g_code_tcc= mj==6 && mn==0;
     if(g_code_tcc) LOG("code: %s_code.dll was compiled with TCC. It runs several times slower than with GCC: recompile with GCC (SwitchRecomp, compiler GCC) for much better performance\n",g_exename);
-    else LOG("code: %s_code.dll compiled with GCC (linker %u.%u)\n",g_exename,mj,mn); }
+    else LOG("code: %s_code.dll linked by %s (linker %u.%u)\n",g_exename,mj>=10? "LLVM lld (Clang, zig cc)" : "GNU ld (GCC)",mj,mn); }
 #endif
   g_mod=f(); return g_mod? 0 : -1; }
 
@@ -585,7 +608,27 @@ int swr_main(int argc, char** argv){
   }
   char ini[1400];
   snprintf(ini,sizeof ini,"%s%s.ini",g_exedir,g_exename); ini_open(ini);
-  for(int i=1;i<argc;i++){ if(!strcmp(argv[i],"-v")) g_verbose=2; else if(!strncmp(argv[i],"--",2) && strchr(argv[i],'=')){ char k[256]; snprintf(k,sizeof k,"%s",argv[i]+2); char* e=strchr(k,'='); if(!e) continue; *e=0; backend_ini(k,e+1); if(!strcmp(k,"docked")) g_opt_docked=atoi(e+1); if(!strcmp(k,"fps_limit")){ g_opt_fps=atoi(e+1); if(g_opt_fps!=30 && g_opt_fps<60 && g_opt_fps!=0) g_opt_fps=60; } } }
+  for(int i=1;i<argc;i++){
+    if(!strcmp(argv[i],"-v")){
+      g_verbose=2;
+      continue;
+    }
+    if(strncmp(argv[i],"--",2)) continue;
+    const char* name=argv[i]+2;
+    const char* separator=strchr(name,'=');
+    char key[256];
+    if(!separator || (size_t)(separator-name)>=sizeof key) continue;
+    size_t length=(size_t)(separator-name);
+    memcpy(key,name,length);
+    key[length]=0;
+    const char* value=separator+1;
+    backend_ini(key,value);
+    if(!strcmp(key,"docked")) g_opt_docked=atoi(value);
+    if(!strcmp(key,"fps_limit")){
+      g_opt_fps=atoi(value);
+      if(g_opt_fps!=30 && g_opt_fps<60 && g_opt_fps!=0) g_opt_fps=60;
+    }
+  }
   { extern int plat_identity_early(void); plat_identity_early(); }   /* before anything can land in the game's address range */
   snprintf(g_datadir,sizeof g_datadir,"%s%s_data/",g_exedir,g_exename);
   snprintf(g_hints_path,sizeof g_hints_path,"%s%s.hints",g_exedir,g_exename);
@@ -617,9 +660,11 @@ int swr_main(int argc, char** argv){
   for(u32 i=0;i<g_mod->nmods;i++) orbitals_buttons_install(&g_mod->mods[i]);
   gpu_init();
   { extern void hle_install(void); hle_install(); }
+  { extern void orbitals_camera_install(void); orbitals_camera_install(); }
   video_init(g_mod->title? g_mod->title : g_exename);
   { extern void plat_prof_start(int); if(g_opt_prof){ plat_prof_start(0); LOG("profile: active (profile.txt every 10 s)\n"); } }
   kernel_run_main(g_mod->mods[0].base+g_mod->mods[0].text_off,g_mod->main_stack?g_mod->main_stack:0x100000,(int)g_mod->main_prio,(int)g_mod->main_core);
+  vsync_fast_start();
   /* 60Hz frontend loop */
   u64 next=plat_ns(); int tick=0;
   while(!g_quit){
@@ -646,7 +691,8 @@ int swr_main(int argc, char** argv){
     { static int last_frames=-1, still=0, dumps=0; if(g_frames!=last_frames){ last_frames=g_frames; still=0; }
       /* the first dump after 6 s: people close a frozen game before 15 */
       else if(++still==60*(dumps? 15 : 6) && dumps<4){ int sec= dumps? 15 : 6; dumps++; still=0; extern void kernel_dump_threads_stall(void);
-        LOG("warning: %d s without a new image (frames=%d, GPU submits=%llu)\n",sec,g_frames,(unsigned long long)g_gpu_submits); kernel_dump_threads_stall(); } }
+        extern void gpu_report_no_image(int);
+        gpu_report_no_image(sec); kernel_dump_threads_stall(); } }
     next+=16666667ull; u64 now=plat_ns(); if(next>now) plat_sleep_ns((i64)(next-now)); else if(now-next>100000000ull) next=now;
   }
   hid_rumble_stop();

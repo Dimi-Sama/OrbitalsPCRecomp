@@ -4,7 +4,7 @@
 import re
 
 from . import dialogs, graphics, navigation
-from .core import (BUTTON_LAYOUTS, DEFAULT_SETTINGS, GYRO_BUTTONS, GYRO_BUTTON_MODES, GYRO_MODES, GYRO_SENSITIVITIES,
+from .core import (BUTTON_LAYOUTS, DEFAULT_SETTINGS, FOV_CHOICES, FPS_COUNTER_CORNERS, GYRO_BUTTONS, GYRO_BUTTON_MODES, GYRO_MODES, GYRO_SENSITIVITIES,
                    LOG, WINDOWS, LauncherError, gamepad_inventory, gpu_writeback_mode, graphics_settings)
 from .look import native_size
 from .neo import motion_allowed
@@ -12,7 +12,8 @@ from .rows import Rows
 
 PRESET_OF_MODE_LABELS = {"TV": "1920×1080 (TV)", "Portable": "1600×900 (handheld)"}
 REMOVED = object()   # a setting taken out of the profile: its default again
-DISPLAY_KEYS = ("fps", "mode", "display", "size", "upscale", "vsync", "tv_resolution", "stretch_wide")
+DISPLAY_KEYS = ("fps", "mode", "display", "size", "upscale", "vsync", "tv_resolution", "stretch_wide", "fps_counter",
+                "fps_counter_corner", "fov")
 
 
 def mode_label(mode):
@@ -76,6 +77,10 @@ class GraphicsPage(SettingsPage):
         rows.choice("Frame rate", graphics.FPS_CHOICES, describe=self.fps_text, enabled=free, **setting("fps"))
         rows.switch("VSync", describe="The picture waits for the monitor, so it does not tear. Off: the lowest delay.",
                     enabled=free, **setting("vsync"))
+        rows.switch("FPS counter", describe="Shows the frames per second in a corner of the game window. "
+                    "F10 in the game turns it on or off too.", enabled=free, **setting("fps_counter"))
+        rows.choice("Counter position", FPS_COUNTER_CORNERS, describe="The corner of the game window the FPS counter sits in.",
+                    indent=True, enabled=lambda: free() and self.app.settings()["fps_counter"], **setting("fps_counter_corner"))
         rows.group("Display")
         tv_resolution = self.get("tv_resolution")
         aspect = lambda: graphics.tv_aspect_ratio(tv_resolution())
@@ -87,6 +92,10 @@ class GraphicsPage(SettingsPage):
                     describe="Resolution of the final picture in TV mode. Ultrawide is experimental. "
                              "Some menus and videos retain their original framing. Internal 3D resolution is set separately.",
                     enabled=tv_enabled, **setting("tv_resolution"))
+        rows.choice("Field of view", FOV_CHOICES, show=lambda n: "100% (game)" if n == 100 else f"{n}%",
+                    describe="Widens or narrows the camera in percent of the game's own. F10 in the game changes it while you play. "
+                             "With an ultrawide TV resolution the sides widen and the top and bottom stay.",
+                    enabled=free, **setting("fov"))
         rows.choice("Display", ("Windowed", "Borderless"), describe="Borderless fills the monitor at the desktop's resolution.",
                     enabled=free, **setting("display"))
         rows.choice("Window size", lambda: graphics.output_sizes(native_size(self.app.root)), describe=self.size_text,
@@ -235,6 +244,16 @@ class GeneralPage(SettingsPage):
         rows.switch("GPU write-back comparison", lambda: gpu_writeback_mode(app.settings()) != "0", self.keep("wb_gpu"),
                     "Compare dispatch write-backs on the GPU (wb_gpu). Turn this off to compare on the CPU. "
                     "Applies the next time you start the game.", enabled=self.free)
+        rows.switch("Wait on the GPU target fence", describe="A/B test for slow GPU synchronization (sync_target_fence). With 60 FPS "
+                    "(experimental), the game waits on the exact GPU work it needs instead of the whole queue. Off by default. "
+                    "Applies the next time you start the game.", enabled=self.free, **self.setting("sync_target_fence"))
+        rows.switch("Wake the completion thread", describe="A/B test for slow GPU synchronization (completion_wake): the thread that "
+                    "notices finished GPU work is woken as soon as there is some. Off by default. "
+                    "Applies the next time you start the game.", enabled=self.free, **self.setting("completion_wake"))
+        rows.switch("Unlocked frame rate (benchmark)", describe="Measures how many frames your PC can make: no 60 FPS cap from the "
+                    "runtime's display or the game's frame limit (fps_unlocked). The game's speed stays right, the picture can tear and the "
+                    "frame rate varies. Not frame generation. Off by default; applies the next time you start the game.",
+                    enabled=self.free, **self.setting("fps_unlocked"))
         rows.group("Launcher")
         rows.switch("Title screen animation", lambda: bool(app.profiles.data.get("animate", True)), lambda v: app.profiles.update(animate=v),
                     lambda: "The stars of the title screen. They never move while the game runs."

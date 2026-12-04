@@ -36,7 +36,7 @@ from collections import Counter
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
-import nxs_iostore as S, nxs_live as L
+import nxs_cache as C, nxs_iostore as S, nxs_live as L
 
 ARCHIVE_VERSION = 1
 STRIDES = (S.HASH_SIZE, S.HASH_SIZE, S.ID_SIZE, 8, 8, 16, 4)
@@ -311,7 +311,8 @@ def publish(pairs, chosen, out, report):
             with open(os.path.join(staging, key + '.code'), 'xb') as f: f.write(code)
         with open(os.path.join(staging, REPORT), 'x', encoding='utf-8') as f:
             json.dump({'format': REPORT_FORMAT, 'version': 1, **report}, f, indent=1)
-        os.rename(staging, out)   # fails rather than replace an output that appeared meanwhile
+        # Rename rather than replace any output that appeared meanwhile.
+        C.retry_shared_file(lambda: os.rename(staging, out))
         staging = None
     finally:
         if staging: shutil.rmtree(staging, ignore_errors=True)

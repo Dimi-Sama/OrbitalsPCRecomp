@@ -1300,13 +1300,18 @@ NVN(nvnVertexAttribStateGetFormat, void, const NVNvertexAttribState *s, NVNforma
 NVN(nvnVertexAttribStateGetStreamIndex, int, const NVNvertexAttribState *s) { return ((const va_st *)s)->stream; }
 
 static _Atomic uint64_t g_nvn_ns;   // host time spent in submit and present (since the last frame statistics)
-// The submitting thread's CPU time inside submit (QueryThreadCycleTime, TSC cycles): submit's wall time minus this is time it waited (locks, slots, GPU, the completion thread)
+// CPU time inside submit. The thread clock counts cycles on Windows and CPU nanoseconds on Linux.
 static _Atomic uint64_t g_nvn_cyc;
 static inline uint64_t thread_cyc(void) { ULONG64 c = 0; QueryThreadCycleTime(GetCurrentThread(), &c); return c; }
-static double tsc_per_ns(void) {   // the TSC rate, from two points far apart (the first call and now)
+static double thread_ticks_per_ns(void) {
+#ifdef _WIN32
     static uint64_t c0, n0; uint64_t c = __builtin_ia32_rdtsc(), n = now_ns();
     if (!n0) { c0 = c; n0 = n; return 0; }
     return n > n0 + 100000000ull ? (double)(c - c0) / (double)(n - n0) : 0;
+#else
+    // The Linux host shim reads CLOCK_THREAD_CPUTIME_ID.
+    return 1.0;
+#endif
 }
 
 // ---------- Lifecycle: dm_gfx_suspend (nxnative: before iOS goes to the background; for a minimised window later) ----------
@@ -1439,6 +1444,7 @@ static void aq_translate_sync(const sync_t *sync, uint64_t timeout) {
     if (enabled < 0) {
         const char *option = getenv("SWR_SYNC_TARGET_FENCE");
         enabled = option && !strcmp(option, "1");
+        if (enabled) LOG("[nvn] sync waits on the target fence (SWR_SYNC_TARGET_FENCE)");
         __atomic_store_n(&target_fence, enabled, __ATOMIC_RELAXED);
     }
     if (!enabled || timeout != UINT64_MAX) { aq_drain(); return; }
@@ -1566,7 +1572,20 @@ static SRWLOCK g_disp_lk = SRWLOCK_INIT;
 static uint64_t g_vs_t0, g_vs_k, g_free_at[4], g_vs_skipped; static _Atomic uint64_t g_acq_wait_ns; static int g_shown = -1;
 static uint64_t vsync_at(uint64_t k) { return g_vs_t0 + k * 1000000000ull / 60; }
 // Schedules the present of texture idx made at `now`: returns the time it is shown; *skipped = vsyncs before it that showed nothing new (tests drive it with their own clock)
+// SWR_DISPLAY_UNLOCKED=1 (the ini's fps_unlocked, an experimental benchmark mode): a display with no vsync grid. A present is shown at once and
+// frees the texture it replaces, so acquiring only waits for the GPU to be done with a texture: the game's frame rate is no longer held to 60
+// (Unreal takes its time step from the clock, so the game's speed does not change). Off: the 60 Hz grid below, as on the console
+static int display_unlocked(void) { static int v = -1; if (v < 0) { const char *e = getenv("SWR_DISPLAY_UNLOCKED"); v = e && *e == '1'; } return v; }
 uint64_t nxrt_nvn_display(uint64_t now, int interval, int idx, unsigned *skipped) {
+    if (display_unlocked()) {
+        AcquireSRWLockExclusive(&g_disp_lk);
+        *skipped = 0;
+        if (g_shown >= 0 && g_shown != idx && g_shown < 4) g_free_at[g_shown] = now;
+        if (idx >= 0 && idx < 4) g_free_at[idx] = UINT64_MAX;
+        g_shown = idx;
+        ReleaseSRWLockExclusive(&g_disp_lk);
+        return now;
+    }
     AcquireSRWLockExclusive(&g_disp_lk);
     uint64_t k = 0; *skipped = 0;
     if (!g_vs_t0) g_vs_t0 = now;
@@ -1591,7 +1610,9 @@ uint64_t nxrt_nvn_texture_busy_until(int idx) {
 }
 extern int vdec_playing(void);
 static int present_itv(const win_t *o) { return o->interval > 0 && !vdec_playing() ? o->interval : 1; }   // vsyncs per frame (the game's present interval)
-static uint64_t present_period(const win_t *o) { return (uint64_t)present_itv(o) * 1000000000ull / 60; }
+static int display_unlocked(void);
+// fps_unlocked: no period, so the present thread's cadence (vk_present.c) does not hold presents to 60 Hz either
+static uint64_t present_period(const win_t *o) { return display_unlocked() ? 0 : (uint64_t)present_itv(o) * 1000000000ull / 60; }
 NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsync *s, int *idx) {
     win_t *o = (win_t *)w; TRS0();
     *idx = o->ntex ? o->next++ % o->ntex : 0;
@@ -1600,7 +1621,7 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
     if (gfx_link_active()) gfx_link_wait_tick(present_itv(o), 2 * present_period(o));
     else {
         uint64_t until = nxrt_nvn_texture_busy_until(*idx);
-        if (until == UINT64_MAX) until = t0 + 1000000000ull / 60;   // the one texture on screen with no frame after it (a swap chain of one): a vsync
+        if (until == UINT64_MAX) until = display_unlocked() ? t0 : t0 + 1000000000ull / 60;   // the one texture on screen with no frame after it (a swap chain of one): a vsync
         if (until > t0) { uint64_t d = until - t0; plat_sleep_ns(d < 100000000ull ? d : 100000000ull); }
     }
     // The previous present of this texture has not been handed to the GPU yet (the backend's present queue is a whole swap chain behind): wait for it
@@ -1624,7 +1645,7 @@ enum { STAT_N = 300 };
 static double g_st_int[STAT_N]; static int g_st_n; static uint64_t g_st_t0, g_st_skip0, g_st_wait0, g_st_nvn0, g_st_cyc0, g_st_sync0;
 static int dcmp(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return x < y ? -1 : x > y; }
 static void frame_stats(uint64_t n, double interval_ms, uint64_t now, double queued_ms) {
-    if (!g_st_n) { g_st_t0 = now; g_st_skip0 = g_vs_skipped; g_st_wait0 = atomic_load(&g_acq_wait_ns); g_st_nvn0 = atomic_load(&g_nvn_ns); g_st_cyc0 = atomic_load(&g_nvn_cyc); g_st_sync0 = atomic_load(&g_sync_ns); tsc_per_ns(); }
+    if (!g_st_n) { g_st_t0 = now; g_st_skip0 = g_vs_skipped; g_st_wait0 = atomic_load(&g_acq_wait_ns); g_st_nvn0 = atomic_load(&g_nvn_ns); g_st_cyc0 = atomic_load(&g_nvn_cyc); g_st_sync0 = atomic_load(&g_sync_ns); thread_ticks_per_ns(); }
     g_st_int[g_st_n] = interval_ms;
     if (++g_st_n < STAT_N) return;
     double secs = (now - g_st_t0) / 1e9, *v = g_st_int;
@@ -1633,9 +1654,10 @@ static void frame_stats(uint64_t n, double interval_ms, uint64_t now, double que
         "shown %.1f ms after the present; acquire waited %.1f ms in all; submit+present %.2f ms a frame", (unsigned long long)n, (STAT_N - 1) / (secs > 0 ? secs : 1), v[STAT_N / 2], v[STAT_N * 95 / 100],
         v[STAT_N * 99 / 100], v[STAT_N - 1], (unsigned long long)(g_vs_skipped - g_st_skip0), queued_ms, (atomic_load(&g_acq_wait_ns) - g_st_wait0) / 1e6,
         (atomic_load(&g_nvn_ns) - g_st_nvn0) / 1e6 / STAT_N);
-    { double r = tsc_per_ns(); if (r > 0) LOG("[nvn] submit CPU time up to frame %llu: %.2f ms a frame on the submitting thread (the rest of submit's time waited); game threads blocked in SyncWait %.2f ms a frame",
-                                              (unsigned long long)n, (atomic_load(&g_nvn_cyc) - g_st_cyc0) / r / 1e6 / STAT_N, (atomic_load(&g_sync_ns) - g_st_sync0) / 1e6 / STAT_N); }
-    if (aq_on()) { static uint64_t pns, pcyc; double r = tsc_per_ns(); uint64_t a = atomic_load(&g_aq_ns), c = atomic_load(&g_aq_cyc);
+    double r = thread_ticks_per_ns();
+    if (r > 0) LOG("[nvn] submit CPU time up to frame %llu: %.2f ms a frame on the submitting thread (the rest of submit's time waited); game threads blocked in SyncWait %.2f ms a frame",
+                   (unsigned long long)n, (atomic_load(&g_nvn_cyc) - g_st_cyc0) / r / 1e6 / STAT_N, (atomic_load(&g_sync_ns) - g_st_sync0) / 1e6 / STAT_N);
+    if (aq_on()) { static uint64_t pns, pcyc; uint64_t a = atomic_load(&g_aq_ns), c = atomic_load(&g_aq_cyc);
         if (r > 0) LOG("[nvn] translation thread up to frame %llu: %.2f ms a frame translating (CPU %.2f ms)", (unsigned long long)n, (a - pns) / 1e6 / STAT_N, (c - pcyc) / r / 1e6 / STAT_N);
         pns = a; pcyc = c; }
     g_st_n = 0;

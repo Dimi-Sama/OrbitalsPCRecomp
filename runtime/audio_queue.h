@@ -17,6 +17,7 @@ typedef struct {
   int primed;
   unsigned reserve,prime;   /* adaptive reserve and start threshold, frames (4800/2400 by default) */
   uint64_t skipped;         /* digital silence dropped above twice the reserve */
+  uint64_t underrun_frames, producer_waits;
 } SwrAudioQueue;
 
 static int swr_aq_init(SwrAudioQueue* q,unsigned capacity){
@@ -26,6 +27,7 @@ static int swr_aq_init(SwrAudioQueue* q,unsigned capacity){
 static void swr_aq_free(SwrAudioQueue* q){ free(q->pcm); memset(q,0,sizeof *q); }
 static unsigned swr_aq_push(SwrAudioQueue* q,const float* pcm,unsigned frames){
   unsigned take=q->capacity-q->count; if(take>frames) take=frames;
+  if(take<frames) q->producer_waits++;
   for(unsigned i=0;i<take;i++){
     unsigned at=(q->head+q->count+i)%q->capacity;
     for(unsigned ch=0;ch<2;ch++){ float x=pcm[i*2+ch]; q->pcm[at*2+ch]=isfinite(x)?x:0; }
@@ -53,6 +55,7 @@ static void swr_aq_render(SwrAudioQueue* q,float* out,unsigned frames,int smooth
       } else { out[i*2]=out[i*2+1]=0; continue; }
     }
     if(!q->count){
+      q->underrun_frames++;
       /* a real stall can't give future samples, so fade the held end to silence without moving the source cursor
          and pick that cursor back up after */
       out[i*2]=q->previous[0]*q->envelope;

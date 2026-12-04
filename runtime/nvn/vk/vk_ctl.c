@@ -88,8 +88,8 @@ static int replyf(char *o, size_t cap, size_t *n, const char *fmt, ...) {
 #define R(...) replyf(o, cap, &n, __VA_ARGS__)
 static void command(char *line, char *o, size_t cap) {
     size_t n = 0; o[0] = 0;
-    char *av[8]; int ac = 0;
-    for (char *t = strtok(line, " \t\r\n"); t && ac < 8; t = strtok(NULL, " \t\r\n")) av[ac++] = t;
+    char *av[9]; int ac = 0;
+    for (char *t = strtok(line, " \t\r\n"); t && ac < 9; t = strtok(NULL, " \t\r\n")) av[ac++] = t;
     if (!ac) { R("no command\n"); return; }
     const char *c = av[0];
     if (!strcmp(c, "status")) {
@@ -119,9 +119,27 @@ static void command(char *line, char *o, size_t cap) {
     else if (!strcmp(c, "set") && ac > 2) { sw_set(av[1], atoi(av[2])); R("%s = %d\n", av[1], vkc_int(av[1], 0)); }
     else if (!strcmp(c, "get") && ac > 1) { sw_t *s = sw_find(av[1]); if (s) R("%s = %d\n", s->name, s->v); else R("%s has not been used yet\n", av[1]); }
     else if (!strcmp(c, "switches")) { for (LONG i = 0; i < g_nsw; i++) R("%s = %d\n", g_sw[i].name, g_sw[i].v); }
+    else if (!strcmp(c, "display") && ac > 1) {   // display WxH: the TV resolution while playing (orbitals_display_request)
+        extern void orbitals_display_request(int, int); int w = 0, h = 0;
+        if (sscanf(av[1], "%dx%d", &w, &h) == 2) { orbitals_display_request(w, h); R("requested %dx%d\n", w, h); } else R("display WxH\n");
+    }
     else if (!strcmp(c, "shot")) { vks_shot_request(ac > 1 ? av[1] : ""); R("the next present\n"); }
     else if (!strcmp(c, "gputime")) { vkr_gputime_next(); R("in the log\n"); }
     else if (!strcmp(c, "passdump")) { vkr_passdump_next(ac > 1 ? atol(av[1]) : 1); R("in the log\n"); }
+    else if (!strcmp(c, "temporalcap")) {
+        if (ac != 9) { R("temporalcap <frames> <resolve key> <ubo bytes> <rect> <projection> <reprojection> <view to world> <position>\n"); return; }
+        uint32_t values[7];
+        for (int i = 0; i < 7; i++) {
+            const char *arg = av[i ? i + 2 : 1];
+            char *end;
+            unsigned long long value = strtoull(arg, &end, 0);
+            if (*end || end == arg || value > UINT32_MAX) { R("invalid capture argument\n"); return; }
+            values[i] = (uint32_t)value;
+        }
+        const vkr_temporal_layout layout = {vkf_key(av[2]), values[0], values[1], values[2], values[3],
+                                            values[4], values[5], values[6]};
+        R("%s\n", vkr_temporal_capture_next(&layout) ? "temporal capture armed" : "invalid capture layout");
+    }
     else if (!strcmp(c, "rawdump") && ac > 2) { uint64_t ser[6]; int k = 0; for (int i = 2; i < ac && k < 6; i++) ser[k++] = strtoull(av[i], NULL, 0); vkr_rawdump(ser, k, atol(av[1])); R("%d images for %s frames\n", k, av[1]); }
     else if (!strcmp(c, "passview")) {
         uint64_t s0; vkf_last(&s0); vkv_request(ac > 1 ? atol(av[1]) : 16);

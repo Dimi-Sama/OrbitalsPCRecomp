@@ -406,6 +406,7 @@ static void win_thread(void* arg){ (void)arg;
   HMENU system=GetSystemMenu(g_hwnd,FALSE);
   if(system) InsertMenuA(system,SC_CLOSE,MF_BYCOMMAND|MF_STRING,SETTINGS_MENU,"PC settings\tF10");
   RAWINPUTDEVICE rid={1,2,0,g_hwnd}; RegisterRawInputDevices(&rid,1,sizeof rid);
+  fps_counter_apply();
   g_hdc=GetDC(g_hwnd);
   PIXELFORMATDESCRIPTOR pfd={sizeof pfd,1,PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,PFD_TYPE_RGBA,32};
   pfd.cDepthBits=24; pfd.cStencilBits=8; pfd.iLayerType=PFD_MAIN_PLANE;

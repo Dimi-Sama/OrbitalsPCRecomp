@@ -16,13 +16,12 @@ not controller artwork. Keyboard prompts are preserved.
 
 ## Build and integration
 
-Rebuild the runtime **and regenerate the game code module** with this checkout's
-`switchrecomp.py`. A runtime-only update cannot redirect the game's direct calls.
-The two prompt targets (main+0x40c5020 and main+0x40c5ce0) use `CALLDYN`, including
-tail calls; the module exports `swr_dynamic_calls`. An older module without that
-capability logs that prompts were not applied and need regeneration. Static code
-modules without a dynamically loaded capability export also fail closed.
-Hooks require the supported Orbitals build ID and checked instruction words.
+The hooks target game update 1.0.5. Rebuild the runtime **and regenerate the game
+code module** with this checkout's `switchrecomp.py`. Both icon lookups use
+`CALLDYN`, including tail calls. Before installing the hooks, the runtime verifies
+the game build and instruction signatures. The icon hooks also check the module's
+`swr_dynamic_calls` export. Liftoff requires a matching module at startup, so
+existing installations need a one-time recompilation.
 
 The dedicated `runtime/orbitals_buttons.c` API is independent of gyro. Its private
 helper header is compiled by the real-C regression fixtures. The action wrapper
@@ -63,13 +62,13 @@ co-op runs: mean FPS differences of approximately +0.14% at 1800p and -0.21% at 
 within repeated-run variation. These are historical results for the original full
 runtime, not performance measurements of this branch or evidence of stable 60 FPS.
 
-**This extracted branch has not been live-tested.** Asset-free tests exercise real C
-wrappers and generated A64 caller fixtures, including fallback, malformed maps,
-object retirement, preserved registers/output bytes and bounded trace logging.
+Asset-free tests exercise real C wrappers and generated A64 caller fixtures,
+including fallback, malformed maps, object retirement, preserved registers and
+outputs, and bounded trace logging.
 Run `python3 -m unittest discover -s tests -p test_button_layout.py -v`.
-Set `ORBITALS_MAIN_BIN` to your own main.bin to additionally verify instruction
-signatures against the game image; otherwise that test reports a skip. No game
-assets are included. `SWR_ICON_TRACE=1` enables bounded prompt diagnostics.
+Set `ORBITALS_MAIN_BIN` to your own decompressed 1.0.5 main.bin to verify the icon
+and menu key signatures against the game image. That check skips when the local
+file is unavailable. `SWR_ICON_TRACE=1` enables bounded prompt diagnostics.
 
 Review confirmed the default/build-ID guards, capability refusal and destructor
 exclusion by inspection (and destructor addresses against the binary). The current

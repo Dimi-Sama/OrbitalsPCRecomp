@@ -8,6 +8,8 @@
 #include "../host/nvn_present_history.h"
 #include "present_vert.h"
 #include "present_frag.h"
+#include "fps_glyphs.h"
+#include "../../settings_choices.h"
 #include <math.h>
 #include <process.h>
 #include <stdio.h>
@@ -16,7 +18,9 @@
 
 enum { PQ = 4, NFR = 3, TRING = 256, STAT_N = 300 };
 typedef struct { uint64_t serial, wait_value; double period; int crop[4], has_crop, flip; uint64_t t_enq, frame; const void *native; uint64_t frame_number, submitted_tick; char *capture_path; } pq_item;
-typedef struct { VkCommandPool pool; VkCommandBuffer cb; VkSemaphore acq; VkFence fence; VkDescriptorSet ds; int used; } frame_t;
+typedef struct { VkCommandPool pool; VkCommandBuffer cb; VkSemaphore acq; VkFence fence; VkDescriptorSet ds, ov_ds; VkBuffer ov_buf; vk_alloc ov_mem; int used; } frame_t;
+// The FPS counter is blended into the present pass, including borderless fullscreen.
+enum { OVW = 512, OVH = 128 };
 typedef struct { VkImage image; VkImageView view; VkSemaphore ready; } present_image;
 
 static struct {
@@ -34,10 +38,123 @@ static struct {
     double st_iv[STAT_N]; int st_n; uint64_t st_t0, last_t, acq_ns, src_frames, pattern_frames;
     // capture
     _Atomic int cap_want; int cap_ok, cap_w, cap_h; VkBuffer cap_buf; vk_alloc cap_mem; size_t cap_size; HANDLE cap_ev; uint32_t *cap_px;
-    int upscale; float sharpness;   // presentation shader modes: standard (0), sharp (2), EASU (3)
+    int upscale; float sharpness;
     int upscale_logged;
     int stretch_wide;
+    int movie_box;   // the last present was a movie shown at 16:9 (logged on change)
+    int ui_box;      // the last present was a menu or title on a wide picture, shown at 16:9 (logged on change)
+    VkPipeline ov_pipe; VkImage ov_img; VkImageView ov_view; vk_alloc ov_mem; int ov_ready;
 } g_p;
+static _Atomic int g_vsync_request = -1;
+static _Atomic int g_upscale_request = -1;
+static _Atomic unsigned g_fps_config;   // bit 2 enables the counter, bits 0 and 1 select its corner
+static struct {
+    uint32_t pixels[OVW * OVH];
+    uint64_t sample_ns, sample_count;
+    int width, height, font_size, fps, dirty;
+} g_fps;   // accessed by the present thread
+
+void nvn_vsync_set(int enabled) {
+    atomic_store(&g_vsync_request, enabled ? VKP_FIFO : VKP_IMMEDIATE);
+}
+
+int nvn_upscale_get(void) {
+    int mode = atomic_load_explicit(&g_upscale_request, memory_order_relaxed);
+    if (mode >= 0) return mode;
+    const char *setting = getenv("NXRT_VK_UPSCALE");
+    if (setting && !strcmp(setting, "fsr1")) return UPSCALE_FSR1;
+    if (setting && !strcmp(setting, "standard")) return UPSCALE_STANDARD;
+    return UPSCALE_SHARP;
+}
+
+void nvn_upscale_set(int mode) {
+    if (settings_upscale_valid(mode))
+        atomic_store_explicit(&g_upscale_request, mode, memory_order_relaxed);
+}
+
+void nvn_fps_counter_set(int enabled, int corner) {
+    atomic_store(&g_fps_config, (enabled ? 4u : 0u) | ((unsigned)corner & 3));
+}
+
+static void fps_text(int fps, int size) {
+    static const char chars[] = "0123456789FPS-";
+    char text[24];
+    if (fps < 0) snprintf(text, sizeof text, "-- FPS");
+    else snprintf(text, sizeof text, "%d FPS", fps);
+    int units = 1;
+    for (const char *c = text; *c; c++) {
+        const char *glyph = strchr(chars, *c);
+        units += glyph ? fps_glyphs[glyph - chars].advance : 6;
+    }
+    int width = (units * size + 23) / 24 + 2, height = size + 2;
+    if (width > OVW || height > OVH) { g_fps.width = 0; return; }
+
+    static uint8_t coverage[OVW * OVH];
+    memset(coverage, 0, (size_t)width * height);
+    int advance = 0;
+    for (const char *c = text; *c; c++) {
+        const char *symbol = strchr(chars, *c);
+        if (symbol) {
+            unsigned glyph = (unsigned)(symbol - chars);
+            int x = advance * size / 24 + 1;
+            int glyph_width = (16 * size + 23) / 24;
+            for (int y = 0; y < size; y++) {
+                uint64_t row = fps_glyphs[glyph].rows[y * 24 / size];
+                for (int col = 0; col < glyph_width && x + col < width - 1; col++) {
+                    unsigned alpha = (unsigned)((row >> ((col * 24 / size) * 4)) & 15) * 17;
+                    uint8_t *pixel = &coverage[(y + 1) * width + x + col];
+                    if (alpha > *pixel) *pixel = (uint8_t)alpha;
+                }
+            }
+            advance += fps_glyphs[glyph].advance;
+        } else advance += 6;
+    }
+    for (int y = 0; y < height; y++) {
+        for (int x = 0; x < width; x++) {
+            unsigned ink = coverage[y * width + x], outline = 0;
+            for (int dy = y > 0 ? -1 : 0; dy <= (y < height - 1); dy++) {
+                for (int dx = x > 0 ? -1 : 0; dx <= (x < width - 1); dx++) {
+                    unsigned neighbor = coverage[(y + dy) * width + x + dx];
+                    if (neighbor > outline) outline = neighbor;
+                }
+            }
+            unsigned alpha = ink + (outline * 140 / 255) * (255 - ink) / 255;
+            g_fps.pixels[y * width + x] = alpha << 24 | ink << 16 | ink << 8 | ink;
+        }
+    }
+    g_fps.width = width;
+    g_fps.height = height;
+    g_fps.dirty = 1;
+}
+
+static int fps_overlay(void) {
+    unsigned config = atomic_load(&g_fps_config);
+    if (!(config & 4)) {
+        g_fps.sample_ns = 0;
+        g_fps.width = 0;
+        return -1;
+    }
+    uint64_t now = now_ns(), count = atomic_load(&g_p.count);
+    int fps = g_fps.fps;
+    if (!g_fps.sample_ns) {
+        fps = -1;
+        g_fps.sample_ns = now;
+        g_fps.sample_count = count;
+    } else if (now - g_fps.sample_ns >= 500000000) {
+        double rate = (count - g_fps.sample_count) * 1e9 / (double)(now - g_fps.sample_ns);
+        fps = rate > 9999 ? 9999 : (int)(rate + 0.5);
+        g_fps.sample_ns = now;
+        g_fps.sample_count = count;
+    }
+    int size = (int)g_p.ext.height / 40;
+    size = size < 13 ? 13 : size > 54 ? 54 : size;
+    if (!g_fps.width || fps != g_fps.fps || size != g_fps.font_size) {
+        fps_text(fps, size);
+        g_fps.fps = fps;
+        g_fps.font_size = size;
+    }
+    return (int)(config & 3);
+}
 
 static uint64_t t0_ns;
 
@@ -61,13 +178,21 @@ static int make_pipeline(VkFormat fmt) {
     VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, NULL, 0, VK_SAMPLE_COUNT_1_BIT};
     VkPipelineColorBlendAttachmentState ba = {VK_FALSE, 0, 0, 0, 0, 0, 0, 0xf};
     VkPipelineColorBlendStateCreateInfo cb = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, NULL, 0, VK_FALSE, 0, 1, &ba};
+    VkPipelineColorBlendAttachmentState oba = {VK_TRUE, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD,
+                                               VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE, VK_BLEND_OP_ADD, 0xf};
+    VkPipelineColorBlendStateCreateInfo ocb = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, NULL, 0, VK_FALSE, 0, 1, &oba};
     VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
     VkPipelineDynamicStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0, 2, dyn};
     VkPipelineRenderingCreateInfo ri = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, 0, 1, &fmt, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED};
     VkGraphicsPipelineCreateInfo pci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &ri, 0, 2, st, &vi, &ia, NULL, &vp, &rs, &ms, NULL, &cb, &ds, g_p.pl,
                                         VK_NULL_HANDLE, 0, VK_NULL_HANDLE, -1};
     VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pci, NULL, &g_p.pipe);
-    void vkpc_note_created(int n); vkpc_note_created(1);
+    if (g_p.ov_pipe) { vkDestroyPipeline(g_vk.dev, g_p.ov_pipe, NULL); g_p.ov_pipe = VK_NULL_HANDLE; }
+    if (r == VK_SUCCESS) {
+        pci.pColorBlendState = &ocb;
+        if (vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pci, NULL, &g_p.ov_pipe) != VK_SUCCESS) { g_p.ov_pipe = VK_NULL_HANDLE; VKLOG("present: no overlay pipeline (the FPS counter stays hidden)"); }
+    }
+    void vkpc_note_created(int n); vkpc_note_created(g_p.ov_pipe ? 2 : 1);
     vkDestroyShaderModule(g_vk.dev, vs, NULL); vkDestroyShaderModule(g_vk.dev, fs, NULL);
     if (r != VK_SUCCESS) { VKRED("cannot create the present pipeline (%d)", r); return -1; }
     g_p.pipe_fmt = fmt;
@@ -112,9 +237,14 @@ static int make_swapchain(void) {
         if (!format.format) format = f[0];
         free(f);
     }
-    if (!g_p.sc) {
-        uint32_t nm = 0; vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.pd, g_p.surf, &nm, NULL);
-        VkPresentModeKHR *m = calloc(nm + 1, sizeof *m); vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.pd, g_p.surf, &nm, m);
+    {
+        uint32_t nm = 0;
+        VkResult modes = vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.pd, g_p.surf, &nm, NULL);
+        if (modes != VK_SUCCESS || !nm) return 1;
+        VkPresentModeKHR *m = calloc(nm, sizeof *m);
+        if (!m) return -1;
+        modes = vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.pd, g_p.surf, &nm, m);
+        if (modes != VK_SUCCESS) { free(m); return 1; }
         VkPresentModeKHR want = g_p.want_mode == VKP_MAILBOX ? VK_PRESENT_MODE_MAILBOX_KHR : g_p.want_mode == VKP_IMMEDIATE ? VK_PRESENT_MODE_IMMEDIATE_KHR : VK_PRESENT_MODE_FIFO_KHR;
         g_p.mode = VK_PRESENT_MODE_FIFO_KHR;
         for (uint32_t i = 0; i < nm; i++) if (m[i] == want) g_p.mode = want;
@@ -338,6 +468,11 @@ static int splash_make(void) {
 }
 
 static int present_one(const pq_item *it) {
+    int requested_mode = atomic_load(&g_vsync_request);
+    if (requested_mode >= 0 && requested_mode != g_p.want_mode) {
+        g_p.want_mode = requested_mode;
+        g_p.stale = 1;
+    }
     if (g_p.stale || vkw_resize_serial() != g_p.resize_seen) { g_p.resize_seen = vkw_resize_serial(); int r = make_swapchain(); if (r) return r; }
     if (!g_p.sc) return 1;
     vkf_poll();
@@ -366,6 +501,37 @@ static int present_one(const pq_item *it) {
     float W = (float)g_p.ext.width, H = (float)g_p.ext.height, s = fminf(W / pw, H / ph), vw = floorf(pw * s + 0.5f), vh = floorf(ph * s + 0.5f);
     int stretch = have && it->serial && g_p.stretch_wide && W * ph > H * pw;
     if (stretch) { vw = W; vh = H; }
+    // A full-screen movie (svc_fs.c swr_movie_playing): the game stretches it over a picture wider than 16:9; shown at 16:9, centred,
+    // with black bars (NXRT_VK_MOVIE_PILLARBOX=0: as the game draws it)
+    { extern int swr_movie_playing(void); static int on = -1; if (on < 0) { const char *e = getenv("NXRT_VK_MOVIE_PILLARBOX"); on = !(e && *e == '0'); }
+      int movie = on && have && it->serial && pw * 9.0f > ph * 16.0f * 1.01f && swr_movie_playing();
+      if (movie != g_p.movie_box) { g_p.movie_box = movie; VKLOG("present: %s", movie ? "movie shown at 16:9 (ultrawide)" : "movie over, full width again"); }
+      if (movie) { float mw = floorf(vh * 16.0f / 9.0f + 0.5f); if (mw < vw) vw = mw; }
+      // A menu or title on a picture wider than 16:9 (orbitals_settings.c swr_ultrawide_ui_only: no scene camera lately): the game draws it at 16:9 in the
+      // middle and smears the edge pixels over the sides; the middle 16:9 is shown, centred, with black bars (NXRT_VK_UI_PILLARBOX=0: as the game draws it)
+      static int ui_on = -1; if (ui_on < 0) { const char *e = getenv("NXRT_VK_UI_PILLARBOX"); ui_on = !(e && *e == '0'); }
+      extern int swr_ultrawide_ui_only(void);
+      int ui = ui_on && !movie && have && it->serial && !stretch && pw * 9.0f > ph * 16.0f * 1.01f && swr_ultrawide_ui_only();
+      if (ui != g_p.ui_box) { g_p.ui_box = ui; VKLOG("present %llu: %s", (unsigned long long)atomic_load(&g_p.count), ui ? "menu or title on a wide picture: the middle 16:9 is shown" : "scene again: full width"); }
+      if (ui) {
+          float keep = ph * 16.0f / 9.0f / pw, um = u1 - u0;   // the fraction of the width that is 16:9
+          float c0 = u0 + um * (1.0f - keep) * 0.5f; u1 = c0 + um * keep; u0 = c0; pw = ph * 16.0f / 9.0f;
+          s = fminf(W / pw, H / ph); vw = floorf(pw * s + 0.5f); vh = floorf(ph * s + 0.5f);
+      } }
+    if (have && it->serial) {
+        static uint32_t last_source_w, last_source_h, last_output_w, last_output_h;
+        static uint64_t last_geometry_ns;
+        uint64_t now = now_ns();
+        if ((!last_geometry_ns || now - last_geometry_ns >= 1000000000ull) &&
+            ((uint32_t)pw != last_source_w || (uint32_t)ph != last_source_h ||
+             g_p.ext.width != last_output_w || g_p.ext.height != last_output_h)) {
+            last_source_w = (uint32_t)pw; last_source_h = (uint32_t)ph;
+            last_output_w = g_p.ext.width; last_output_h = g_p.ext.height;
+            last_geometry_ns = now;
+            VKLOG("present geometry: source %ux%u, viewport %.0fx%.0f, window %ux%u%s",
+                  last_source_w, last_source_h, vw, vh, last_output_w, last_output_h, stretch ? " (stretched)" : "");
+        }
+    }
     VkViewport vp = {floorf((W - vw) / 2), floorf((H - vh) / 2), vw, vh, 0, 1};
     VkRect2D sc = {{(int32_t)vp.x, (int32_t)vp.y}, {(uint32_t)vw, (uint32_t)vh}};
     VkDescriptorImageInfo dii = {g_p.samp, have ? src.view : g_p.dummy_view, have ? src.layout : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -376,6 +542,29 @@ static int present_one(const pq_item *it) {
     vkResetCommandPool(g_vk.dev, f->pool, 0);
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL};
     vkBeginCommandBuffer(f->cb, &bi);
+    int ow = 0, oh = 0, ox = 0, oy = 0;
+    int corner = it->serial && g_p.ov_pipe && g_p.ov_view && f->ov_ds && f->ov_buf ? fps_overlay() : -1;
+    if (corner >= 0) {
+        int margin = g_fps.font_size / 2;
+        if ((uint32_t)(g_fps.width + 2 * margin) <= g_p.ext.width &&
+            (uint32_t)(g_fps.height + 2 * margin) <= g_p.ext.height) {
+            ow = g_fps.width; oh = g_fps.height;
+            ox = corner & 1 ? (int)g_p.ext.width - ow - margin : margin;
+            oy = corner & 2 ? (int)g_p.ext.height - oh - margin : margin;
+        }
+    }
+    if (ow && (g_fps.dirty || !g_p.ov_ready)) {
+        memcpy(f->ov_mem.map, g_fps.pixels, (size_t)ow * oh * 4);
+        g_fps.dirty = 0;
+        vk_image_barrier(f->cb, g_p.ov_img, VK_IMAGE_ASPECT_COLOR_BIT, g_p.ov_ready ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                         VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        VkBufferImageCopy oc = {0, (uint32_t)ow, (uint32_t)oh, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {(uint32_t)ow, (uint32_t)oh, 1}};
+        vkCmdCopyBufferToImage(f->cb, f->ov_buf, g_p.ov_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &oc);
+        vk_image_barrier(f->cb, g_p.ov_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                         VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        g_p.ov_ready = 1;
+    }
     vk_image_barrier(f->cb, img->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
     VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, img->view, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0, VK_NULL_HANDLE,
@@ -385,7 +574,15 @@ static int present_one(const pq_item *it) {
     vkCmdBindPipeline(f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pipe);
     vkCmdSetViewport(f->cb, 0, 1, &vp); vkCmdSetScissor(f->cb, 0, 1, &sc);
     vkCmdBindDescriptorSets(f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pl, 0, 1, &f->ds, 0, NULL);
-    float mode = !have ? 1.0f : s > 1.01f && !stretch ? (float)g_p.upscale : 0.0f;
+    int upscale = atomic_load_explicit(&g_upscale_request, memory_order_relaxed);
+    if (upscale >= 0 && upscale != g_p.upscale) {
+        g_p.upscale = upscale;
+        g_p.upscale_logged = 0;
+        VKLOG("present: upscaling filter set to %s", settings_upscale_names[upscale]);
+    }
+    // The test pattern is mode 1 in the shader. The three filters use 0, 2 and 3.
+    static const float shader_mode[UPSCALE_COUNT] = {0.0f, 2.0f, 3.0f};
+    float mode = !have ? 1.0f : s > 1.01f && !stretch ? shader_mode[g_p.upscale] : 0.0f;
     if (mode == 3.0f && !g_p.upscale_logged) {
         g_p.upscale_logged = 1;
         VKLOG("present: FSR 1 EASU active, %.0fx%.0f -> %.0fx%.0f", pw, ph, vw, vh);
@@ -393,6 +590,19 @@ static int present_one(const pq_item *it) {
     float pc[12] = {u0, v0, u1, v1, mode, (float)(atomic_load(&g_p.count) + 1), pw, ph, g_p.sharpness, vw, vh, 0};
     vkCmdPushConstants(f->cb, g_p.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, pc);
     vkCmdDraw(f->cb, 3, 1, 0, 0);
+    if (ow) {
+        VkViewport ovp = {(float)ox, (float)oy, (float)ow, (float)oh, 0, 1};
+        VkRect2D osc = {{ox, oy}, {(uint32_t)ow, (uint32_t)oh}};
+        VkDescriptorImageInfo odi = {g_p.samp, g_p.ov_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet ow_ = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, f->ov_ds, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &odi, NULL, NULL};
+        vkUpdateDescriptorSets(g_vk.dev, 1, &ow_, 0, NULL);
+        vkCmdBindPipeline(f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.ov_pipe);
+        vkCmdSetViewport(f->cb, 0, 1, &ovp); vkCmdSetScissor(f->cb, 0, 1, &osc);
+        vkCmdBindDescriptorSets(f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_p.pl, 0, 1, &f->ov_ds, 0, NULL);
+        float opc[12] = {0, 0, (float)ow / OVW, (float)oh / OVH, 4.0f, 0, (float)ow, (float)oh, 0, (float)ow, (float)oh, 0};
+        vkCmdPushConstants(f->cb, g_p.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof opc, opc);
+        vkCmdDraw(f->cb, 3, 1, 0, 0);
+    }
     vkCmdEndRendering(f->cb);
     int sync_capture = atomic_load(&g_p.cap_want);
     int cap = (it->capture_path || sync_capture) && g_p.cap_ok && capture_buffer((size_t)g_p.ext.width * g_p.ext.height * 4);
@@ -519,18 +729,16 @@ int vkp_init(int mode) {
     VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, 1, &b};
     vkCreateDescriptorSetLayout(g_vk.dev, &dl, NULL, &g_p.dsl);
     VkPushConstantRange pcr = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48};
-    const char *e = getenv("NXRT_VK_UPSCALE");
-    g_p.upscale = e && !strcmp(e, "fsr1") ? 3 : e && !strcmp(e, "standard") ? 0 : 2;
-    e = getenv("NXRT_VK_STRETCH_WIDE"); g_p.stretch_wide = e && !strcmp(e, "1");
+    g_p.upscale = nvn_upscale_get();
+    const char *e = getenv("NXRT_VK_STRETCH_WIDE"); g_p.stretch_wide = e && !strcmp(e, "1");
     e = getenv("NXRT_VK_SHARPNESS"); g_p.sharpness = e && *e ? (float)atof(e) : 0.5f;
     if (g_p.sharpness < 0) g_p.sharpness = 0; else if (g_p.sharpness > 1) g_p.sharpness = 1;
-    VKLOG("present: upscaling to a window larger than the picture %s",
-          g_p.upscale == 3 ? "FSR 1 EASU" : g_p.upscale == 2 ? "sharp (contrast-adaptive)" : "standard (bilinear)");
-    if (g_p.upscale == 2) VKLOG("present: sharpness %.2f (NXRT_VK_SHARPNESS 0..1)", g_p.sharpness);
+    VKLOG("present: upscaling to a window larger than the picture %s", settings_upscale_names[g_p.upscale]);
+    if (g_p.upscale == UPSCALE_SHARP) VKLOG("present: sharpness %.2f (NXRT_VK_SHARPNESS 0..1)", g_p.sharpness);
     VkPipelineLayoutCreateInfo pl = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &g_p.dsl, 1, &pcr};
     vkCreatePipelineLayout(g_vk.dev, &pl, NULL, &g_p.pl);
-    VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, NFR};
-    VkDescriptorPoolCreateInfo dp = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, NFR, 1, &ps};
+    VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * NFR};
+    VkDescriptorPoolCreateInfo dp = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, 2 * NFR, 1, &ps};
     vkCreateDescriptorPool(g_vk.dev, &dp, NULL, &g_p.dp);
     VkSamplerCreateInfo sci = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, NULL, 0, VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST,
                                VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, 0, VK_FALSE, 1, VK_FALSE,
@@ -562,6 +770,29 @@ int vkp_init(int mode) {
         VkFenceCreateInfo fc = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}; vkCreateFence(g_vk.dev, &fc, NULL, &f->fence);
         VkDescriptorSetAllocateInfo da = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, g_p.dp, 1, &g_p.dsl};
         vkAllocateDescriptorSets(g_vk.dev, &da, &f->ds);
+        if (vkAllocateDescriptorSets(g_vk.dev, &da, &f->ov_ds) != VK_SUCCESS) continue;
+        VkBufferCreateInfo obi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, (VkDeviceSize)OVW * OVH * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL};
+        if (vkCreateBuffer(g_vk.dev, &obi, NULL, &f->ov_buf) == VK_SUCCESS) {
+            VkMemoryRequirements obr; vkGetBufferMemoryRequirements(g_vk.dev, f->ov_buf, &obr);
+            if (vk_alloc_mem(&obr, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0, &f->ov_mem) || !f->ov_mem.map ||
+                vkBindBufferMemory(g_vk.dev, f->ov_buf, f->ov_mem.mem, f->ov_mem.off) != VK_SUCCESS) {
+                vkDestroyBuffer(g_vk.dev, f->ov_buf, NULL); f->ov_buf = VK_NULL_HANDLE;
+                if (f->ov_mem.mem) vk_free_mem(&f->ov_mem);
+            }
+        }
+    }
+    {   // the overlay image (uploaded when the counter text changes)
+        VkImageCreateInfo oic = ic; oic.format = VK_FORMAT_B8G8R8A8_UNORM; oic.extent = (VkExtent3D){OVW, OVH, 1};
+        VkMemoryRequirements omr;
+        if (vkCreateImage(g_vk.dev, &oic, NULL, &g_p.ov_img) == VK_SUCCESS) {
+            vkGetImageMemoryRequirements(g_vk.dev, g_p.ov_img, &omr);
+            VkImageViewCreateInfo ovci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, g_p.ov_img, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_B8G8R8A8_UNORM, {0},
+                                          {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+            if (vk_alloc_mem(&omr, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, &g_p.ov_mem) ||
+                vkBindImageMemory(g_vk.dev, g_p.ov_img, g_p.ov_mem.mem, g_p.ov_mem.off) != VK_SUCCESS ||
+                vkCreateImageView(g_vk.dev, &ovci, NULL, &g_p.ov_view) != VK_SUCCESS) g_p.ov_view = VK_NULL_HANDLE;
+        }
+        if (!g_p.ov_view) VKLOG("present: no overlay image (the FPS counter stays hidden)");
     }
     g_p.resize_seen = vkw_resize_serial();
     if (make_swapchain() < 0) return -1;
@@ -579,7 +810,11 @@ void vkp_shutdown(void) {
     AcquireSRWLockExclusive(&g_p.lk); WakeAllConditionVariable(&g_p.cv); ReleaseSRWLockExclusive(&g_p.lk);
     WaitForSingleObject(g_p.thread, 5000); CloseHandle(g_p.thread); g_p.thread = NULL; atomic_store(&g_vk.presenting, 0);
     AcquireSRWLockExclusive(&g_vk.qlock); vkQueueWaitIdle(g_vk.q); ReleaseSRWLockExclusive(&g_vk.qlock);
-    for (int i = 0; i < NFR; i++) { frame_t *f = &g_p.fr[i]; vkDestroyCommandPool(g_vk.dev, f->pool, NULL); vkDestroySemaphore(g_vk.dev, f->acq, NULL); vkDestroyFence(g_vk.dev, f->fence, NULL); }
+    for (int i = 0; i < NFR; i++) { frame_t *f = &g_p.fr[i]; vkDestroyCommandPool(g_vk.dev, f->pool, NULL); vkDestroySemaphore(g_vk.dev, f->acq, NULL); vkDestroyFence(g_vk.dev, f->fence, NULL);
+                                    if (f->ov_buf) { vkDestroyBuffer(g_vk.dev, f->ov_buf, NULL); vk_free_mem(&f->ov_mem); } }
+    if (g_p.ov_pipe) vkDestroyPipeline(g_vk.dev, g_p.ov_pipe, NULL);
+    if (g_p.ov_view) vkDestroyImageView(g_vk.dev, g_p.ov_view, NULL);
+    if (g_p.ov_img) { vkDestroyImage(g_vk.dev, g_p.ov_img, NULL); vk_free_mem(&g_p.ov_mem); }
     destroy_swapchain_views();
     if (g_p.sc) vkDestroySwapchainKHR(g_vk.dev, g_p.sc, NULL);
     if (g_p.pipe) vkDestroyPipeline(g_vk.dev, g_p.pipe, NULL);
@@ -592,6 +827,7 @@ void vkp_shutdown(void) {
 }
 
 void vkp_set_resolver(vkp_resolve_fn fn) { g_p.resolve = fn; }
+
 
 uint64_t vkp_enqueue(uint64_t serial, double period, uint64_t wait_value, const int crop[4], int flip,
                      const void *native, uint64_t frame_number, uint64_t submitted_tick, char *capture_path) {

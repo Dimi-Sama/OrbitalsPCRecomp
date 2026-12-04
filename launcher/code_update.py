@@ -12,11 +12,26 @@ from pathlib import Path
 
 import module_build as build
 
-from . import core
+from . import core, cpu_level
 
 FAST = "Quick update"
 RECOMPILE = "Recompilation required (estimated 20–60 minutes; up to 90 on Steam Deck)"
 READY = "Already built"
+# Why a recompilation is needed when the kit's game-code contract changed (module_build.runtime_contract). Keep it to the latest change.
+CONTRACT_CHANGE = ("This version corrects how the game's multiply-add math is rounded: the console rounds a fused multiply-add "
+                   "once and a separate multiply and add twice, and the previous game code sometimes did the other. The game code "
+                   "has to be compiled again, once.")
+KEPT = "Saves, settings and shader caches are kept, and the current game code stays until the new one passes its checks."
+
+
+def recompile_reason(game):
+    """The sentence a recompilation offer starts with: the contract change, or the generic one."""
+    saved = build.read_manifest(game.root / core.MODULE)
+    recipe = build.functions_hash({"module_cflags", "module_ldflags", "extra_cflags", "compile_all", "link_module", "gen_module"})
+    if saved and (saved["inputs"].get("contract") not in (None, build.runtime_contract())
+                  or saved["inputs"].get("options", {}).get("recipe") not in (None, recipe)):
+        return CONTRACT_CHANGE
+    return "This kit needs to build compatible game code before it can launch."
 JOURNAL = ".orbitals-update.json"
 LOCK = ".orbitals-update-lock"
 BUILD_INFO = ".recomplauncher-build.json"
@@ -73,12 +88,17 @@ def plan(game, source=None):
         return RECOMPILE
     cc = (core.REPO / "gcc/Library/bin/x86_64-w64-mingw32-gcc.exe" if core.WINDOWS
           else shutil.which("gcc"))
+    if module_clang(saved):   # compiled by Clang (Optimize compiled game): compared with the same compiler, else with what it recorded
+        cc = zig_path() if zig_path().is_file() else None
     try:
         flags = sw.extra_cflags("gcc")
         if flags:
             return RECOMPILE
+        flags = cpu_level.module_flags(saved)   # a module built for this processor (Tools > Performance) stays one
+        if not cpu_level.module_runs_here(saved):
+            return RECOMPILE
         installed_compiler = saved["inputs"]["compiler"]
-        cross = not core.WINDOWS and installed_compiler.get("driver") == "zig-cc"
+        cross = not core.WINDOWS and module_clang(saved) and "cross_recipe" in saved["inputs"]["options"]
         if cc and Path(cc).is_file() and not cross:
             compiler = sw.compiler_identity(str(cc))
             environment = sw.module_compiler_environment(str(cc), sw.DEFAULT_OPT, core.WINDOWS, flags, compiler)
@@ -88,7 +108,9 @@ def plan(game, source=None):
         exefs, romfs = (source / "exefs", source / "romfs") if source else (game.exefs, game.romfs)
         if source and (exefs.resolve() != game.exefs or romfs.resolve() != game.romfs):
             return RECOMPILE
-        expected = sw.orbitals_inputs(exefs, romfs, sw.read_hints(game.root / "Orbitals.hints"),
+        # Playback records more optimization hints. An existing module was built with the
+        # hints in its verified manifest. A full rebuild can use newly collected hints.
+        expected = sw.orbitals_inputs(exefs, romfs, saved["inputs"]["hints"],
                                       core.WINDOWS, compiler, flags, compiler_environment=environment)
         if cross:
             expected["options"]["cross_recipe"] = build.source_hash(("tools/steamdeck/cross/build.py",))
@@ -99,13 +121,17 @@ def plan(game, source=None):
     return READY if build.file_hash(game.exe) == build.file_hash(runtime) and not tools_differ(game) else FAST
 
 
-def assert_launchable(game, *, require_identity=False):
+def assert_launchable(game, *, require_identity=False, runtime=None):
     module = game.root / core.MODULE
-    contract = build.marker_value(game.exe, build.RUNTIME_MARKER)
+    contract = build.marker_value(runtime or game.exe, build.RUNTIME_MARKER)
+    require_identity = require_identity or runtime is not None
     manifest = build.read_manifest(module)
     if not require_identity and contract is None and not build.manifest_path(module).exists():
         if build.marker_value(module, build.MODULE_MARKER) is None:
             return  # the previous, pre-fingerprint installation
+    if manifest is not None and not cpu_level.module_runs_here(manifest):
+        raise core.LauncherError("The game code was compiled for a processor with AVX2 and this PC lacks it. Recompile the game in "
+                                 "Tools (Optimize compiled game) with the processor setting off.")
     if (contract is None or not build.verified_module(module, manifest, contract)
             or build.manifest_ids(manifest) != game.ids
             or manifest["inputs"]["game"] != build.game_inputs(game.exefs, game.romfs)):
@@ -219,8 +245,24 @@ def _check_native_pair(stage):
         raise core.LauncherError("The staged runtime refused the recompiled code. The current version can still be used.")
 
 
-def apply(game, choice, *, install_dir=None, on_progress=lambda *args: None, managed=None):
-    """Stage everything on the selected volume before replacing individual program files."""
+def module_clang(saved):
+    """Whether a compiled module was built by Clang (zig cc) (switchrecomp compiler_identity's driver)."""
+    try:
+        return saved["inputs"]["compiler"].get("driver") == "zig-cc"
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
+def zig_path():
+    if core.WINDOWS:
+        return core.REPO / "tools/linux-cross/zig-x86_64-windows-0.15.2/zig.exe"
+    return core.REPO / "tools/linux-cross/zig-x86_64-linux-0.15.2/zig"
+
+
+def apply(game, choice, *, install_dir=None, on_progress=lambda *args: None, managed=None, cpu_flags=None, task=None, clang=None):
+    """Stage everything on the selected volume before replacing individual program files.
+    cpu_flags: the processor level of a recompilation ([] portable, [cpu_level.LEVEL_FLAG]); None keeps the installed module's
+    where this PC runs it."""
     root = game.root
     install_dir = Path(install_dir or core.REPO / "games").resolve()
     started = time.monotonic()
@@ -243,11 +285,20 @@ def apply(game, choice, *, install_dir=None, on_progress=lambda *args: None, man
                 data.mkdir()
                 core.link_directory(data / "exefs", game.exefs)
                 core.link_directory(data / "romfs", game.romfs)
-                hints = root / "Orbitals.hints"
-                if hints.is_file():
-                    shutil.copy2(hints, stage / hints.name)
+                for name in (core.HINTS, core.HINTS_BUILD, core.DISCOVERED):   # recorded entries and the discovery cache: no second analysis
+                    if (root / name).is_file():
+                        shutil.copy2(root / name, stage / name)
                 with core.instance_lock(install_dir):
-                    core.install_from_files(data, install_dir, on_progress, game_dir=stage,
+                    if cpu_flags is None:
+                        saved_manifest = build.read_manifest(root / core.MODULE)
+                        cpu_flags = cpu_level.module_flags(saved_manifest) if saved_manifest and cpu_level.module_runs_here(
+                            saved_manifest) else []
+                    if clang is None:   # a recompilation keeps the installed module's compiler unless asked otherwise
+                        saved_manifest = build.read_manifest(root / core.MODULE)
+                        clang = bool(saved_manifest) and module_clang(saved_manifest)
+                    if cpu_flags and not cpu_level.supports_v3():
+                        raise core.LauncherError("This processor lacks AVX2: choose game code for any processor.")
+                    core.install_from_files(data, install_dir, on_progress, game_dir=stage, cflags=cpu_flags, task=task, clang=clang,
                                             object_cache=root / "Orbitals_build/objects-v1")
                 assert_launchable(core.installation(stage), require_identity=True)
                 _check_native_pair(stage)

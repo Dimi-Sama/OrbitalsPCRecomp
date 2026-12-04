@@ -9,13 +9,19 @@
 extern "C" {
 #endif
 
-enum { FL_DRAWN = 1, FL_INDEXED = 2, FL_INDIRECT = 4, FL_MDI = 8, FL_MESH = 16, FL_RC_SKIP = 32, FL_HIDDEN = 64, FL_MDI_CUT = 128, FL_DISPATCH = 256 };
+enum {
+    FL_DRAWN = 1, FL_INDEXED = 2, FL_INDIRECT = 4, FL_MDI = 8, FL_MESH = 16,
+    FL_RC_SKIP = 32, FL_HIDDEN = 64, FL_MDI_CUT = 128, FL_DISPATCH = 256,
+    FL_MDI_UNREADABLE = 512, FL_UNSUPPORTED_PRIMITIVE = 1024, FL_MISSING_SHADER = 2048,
+    FL_MISSING_TARGET = 4096, FL_MISSING_PIPELINE = 8192, FL_GPU_ARGS = 16384, FL_GPU_COUNT = 32768,
+    FL_MISSING_BUFFER = 65536
+};
 // One draw or dispatch. vs and ps: shader keys (a mesh draw's mesh shader in vs, a dispatch's compute shader in vs). a: the arguments as the CPU saw them (an indirect draw's record in guest memory;
 // a dispatch's x, y, z in a[0..2]). g: an indirect draw's record and count as the GPU read them, filled in when the recording is written (flags tell whether they are there)
 typedef struct {
     uint64_t vs, ps;
-    uint32_t pass, flags, rt, mdi_i, mdi_cnt, binst, args_i, pad;
-    uint32_t a[5], pad2;
+    uint32_t pass, flags, rt, mdi_i, mdi_cnt, binst, args_i, args_hi;
+    uint32_t a[5], primitive;
     uint32_t g[6];
 } vkf_row;
 

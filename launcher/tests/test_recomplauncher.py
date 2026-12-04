@@ -2,10 +2,13 @@
 
 import contextlib
 import io
+import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from launcher import VERSION, core, recomplauncher as managed
@@ -50,36 +53,55 @@ class RecompLauncherTest(unittest.TestCase):
             code, out = self.run_managed("--prepare", f"--game={self.source}")
         self.assertEqual(code, 0, out)
 
-    def test_mixed_nup_setup_reuses_the_extracted_base_for_both_frontends(self):
+    def test_mixed_nup_setup_tracks_the_effective_update_for_both_frontends(self):
         base = {path.relative_to(self.source).parts: path.read_bytes()
                 for path in self.source.rglob("*") if path.is_file()}
         archive = self.root / "my copy.NUP"
 
-        def pack_update(payload):
-            patch_files = {("exefs", "main"): payload, ("romfs", "update.txt"): payload}
-            archive.write_bytes(package_archive([(1, patch_files, {}), (0, base, {})]))
+        title = core.nup.ORBITALS_TITLE_IDS[0]
 
-        def compile_fixture(data, install_dir, on_progress, *, game_dir):
+        def pack_update(payload):
+            # game update 1.0.5's build (the only one v0.1.7 installs), then the payload as the fixture's own bytes
+            updated_main = base["exefs", "main"][:0x40] + bytes.fromhex(core.SUPPORTED_MAIN_BUILD) + payload.ljust(16, b"\x00")[:16]
+            patch_files = {("exefs", "main"): updated_main, ("romfs", "update.txt"): payload}
+            archive.write_bytes(package_archive([(1, patch_files, {}), (0, base, {})],
+                                                title_ids=(title + 0x800, title)))
+            return updated_main
+
+        def compile_fixture(data, install_dir, on_progress, *, game_dir, clang):
             self.assertEqual(data, game_dir / core.DATA)
-            self.assertEqual((data / "exefs/main").read_bytes(), base["exefs", "main"])
-            self.assertFalse((data / "romfs/update.txt").exists())
+            self.assertEqual((data / "exefs/main").read_bytes(), updated_main)
+            self.assertEqual((data / "romfs/update.txt").read_bytes(), expected)
             for name in (core.EXE, core.MODULE):
                 (game_dir / name).write_bytes((self.source.parent / name).read_bytes())
             (game_dir / core.EXE).chmod(0o755)
             return core.installation(game_dir)
 
-        pack_update(b"first update")
+        expected = b"first update"
+        updated_main = pack_update(expected)
+        manifest = json.loads((core.REPO / "recomplauncher.json").read_text(encoding="utf-8"))
+        clang_args = next(option["args"] for option in manifest["prepare"]["options"] if option["id"] == "clang")
+        with patch.object(core, "install_from_files", side_effect=compile_fixture) as compile:
+            code, out = self.run_managed("--prepare", f"--game={archive}", *clang_args)
+        self.assertEqual(code, 0, out)
+        compile.assert_called_once()
+        self.assertTrue(compile.call_args.kwargs["clang"])
+        self.assertEqual(core.game_source(core.installation(self.game)), self.game / core.DATA)
+        self.assertTrue(managed.build_info(self.game)["nup_base"])
+
+        self.assertEqual(core.installation(self.game).version, "v0")
+        first = managed.build_info(self.game)["nup_base"]
+        expected = b"different update"
+        updated_main = pack_update(expected)
         with patch.object(core, "install_from_files", side_effect=compile_fixture) as compile:
             code, out = self.run_managed("--prepare", f"--game={archive}")
         self.assertEqual(code, 0, out)
         compile.assert_called_once()
-        self.assertEqual(core.game_source(core.installation(self.game)), self.game / core.DATA)
-        self.assertTrue(managed.build_info(self.game)["nup_base"])
-
-        pack_update(b"different update")
+        self.assertFalse(compile.call_args.kwargs["clang"])
+        self.assertNotEqual(managed.build_info(self.game)["nup_base"], first)
         with (patch.object(managed, "stage_install") as install,
               patch.object(managed.code_update, "plan", return_value=managed.code_update.READY) as plan):
-            result = self.run_managed("--prepare", f"--game={archive}")
+            result = self.run_managed("--prepare", f"--game={archive}", *clang_args)
             self.assertEqual(result[0], 0, result[1])
             self.assertIn("Already built", result[1])
             archive.unlink()
@@ -235,6 +257,62 @@ class RecompLauncherTest(unittest.TestCase):
             code, out = self.run_managed("--prepare", f"--game={self.source}")
         self.assertEqual(code, 1, out)
         self.assertIn("already open", out)
+
+    def test_prepare_retries_a_transient_windows_directory_lock(self):
+        real_rename = Path.rename
+        denied = []
+
+        def lock_once(path, target):
+            if target == self.game and not denied:
+                denied.append(path)
+                error = PermissionError("Directory still in use")
+                error.winerror = 5
+                raise error
+            return real_rename(path, target)
+
+        with patch.object(managed, "WINDOWS", True), patch.object(managed.time, "sleep") as wait, \
+                patch.object(Path, "rename", lock_once):
+            self.prepare_fixture()
+        self.assertEqual(len(denied), 1)
+        wait.assert_called_once()
+        self.assertTrue((self.game / managed.BUILD).is_file())
+
+    def test_button_layout_manifest_choices_apply_to_both_frontends_for_one_session(self):
+        self.prepare_fixture()
+        with (self.game / core.EXE).open("ab") as exe:
+            exe.write(f"\0{VERSION} abcdef1\0".encode("ascii"))
+        profiles = core.Profiles(self.local)
+        profiles.update_active(settings=profiles.settings | {"button_layout": "PlayStation"})
+        manifest = json.loads((core.REPO / "recomplauncher.json").read_text(encoding="utf-8"))
+        setting = next(row for row in manifest["settings"] if row["id"] == "button_layout")
+        values = {"Liftoff profile": "playstation", "Nintendo": None, "Xbox": "xbox", "PlayStation": "playstation"}
+        self.assertEqual({choice["label"] for choice in setting["choices"]}, values.keys())
+        popen = subprocess.Popen
+        sessions = []
+
+        def stand_in(args, **kwargs):
+            if Path(args[0]).name != core.EXE:
+                return popen(args, **kwargs)
+            run = kwargs["cwd"]
+            sessions.append(run)
+            (run / "Orbitals.log").write_text("Fixture", encoding="utf-8")
+            return SimpleNamespace(pid=1, wait=lambda: 0)
+
+        for frontend, version in (("RecompLauncher", "test"), ("Quiver", "")):
+            for choice in setting["choices"]:
+                with self.subTest(frontend=frontend, choice=choice["label"]), \
+                        patch.dict(os.environ, {"RECOMPLAUNCHER_VERSION": version}), \
+                        patch.object(managed.code_update, "kit_differs", return_value=False), \
+                        patch.object(core.subprocess, "Popen", side_effect=stand_in):
+                    sessions.clear()
+                    code, out = self.run_managed("--play", *choice["args"])
+                    self.assertEqual(code, 0, out)
+                    self.assertEqual(len(sessions), 1)
+                    ini = (sessions[0] / "Orbitals.ini").read_text(encoding="utf-8").splitlines()
+                    layout = values[choice["label"]]
+                    applied = [line for line in ini if line.startswith(("button_layout=", "button_accept_bottom="))]
+                    self.assertEqual(applied, [f"button_layout={layout}", "button_accept_bottom=1"] if layout else [])
+                    self.assertEqual(core.Profiles(self.local).settings["button_layout"], "PlayStation")
 
     def test_prepare_reuses_compatible_code_in_the_managed_folder(self):
         self.prepare_fixture()

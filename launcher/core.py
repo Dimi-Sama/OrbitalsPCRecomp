@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 from . import VERSION, graphics, nup, nup_codec
@@ -39,14 +40,18 @@ PAK_DIR = Path("Orbitals/Content/Paks")
 SAVE_KINDS = {"user", "system", "device", "bcat", "cache", "temp"}
 SAVE_NAMES = {"AutoSave", "OrbInputUserSettings", "ProfileSave", "SharedGameSettings"}
 ISSUES_URL = "https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues"
+FOV_CHOICES = tuple(range(70, 151, 5))   # camera field of view in percent of the game's own (runtime key fov)
 DEFAULT_SETTINGS = {
     "mode": "Portable", "display": "Windowed", "size": "1280x720",
     "upscale": "Standard", "stretch_wide": False, "vsync": True, "volume": 100, "keyboard": 1, "wb_gpu": None,
-    "mouse_camera": None, "mouse_sensitivity": None, "vibration": True,
-    "fps": "30 (reference)", "gfx_preset": "High", "tv_resolution": "1080p (console)",
+    "mouse_camera": None, "mouse_sensitivity": None, "vibration": True, "fps_counter": False, "fps_counter_corner": "Top left",
+    "fps": "30 (reference)", "gfx_preset": "High", "tv_resolution": "1080p (console)", "fov": 100,
     "button_layout": "Nintendo", "gyro": "Off", "gyro_sensitivity_x": 1.5, "gyro_sensitivity_y": 1.5,
     "gyro_button": "Touchpad click", "gyro_button_mode": "Hold to pause", "gyro_calibrate": False,
+    "sync_target_fence": False, "completion_wake": False, "fps_unlocked": False,
 }
+# The in-game FPS counter's corners, in the order of the runtime's SWR_FPS_COUNTER_CORNER (0 to 3) and its fps_counter_corner
+FPS_COUNTER_CORNERS = ("Top left", "Top right", "Bottom left", "Bottom right")
 # Orbitals.ini values of the controls settings; Nintendo is the game as it is.
 BUTTON_LAYOUTS = {"Nintendo": None, "Xbox": "xbox", "PlayStation": "playstation"}
 GYRO_MODES = {"Off": "off", "Always": "always", "While aiming (left trigger)": "aim"}
@@ -258,6 +263,39 @@ def build_ids(exefs):
     return ids
 
 
+# From v0.1.7 Liftoff supports game update 1.0.5 only (one executable build: its hooks, tests and shader caches). The base game
+# 1.0.0 keeps working with OrbitalsPCRecomp v0.1.6; its support stays in the Git history.
+SUPPORTED_MAIN_BUILD = "d6efcc0a51c1c792e1a83d986077ce97"
+BASE_GAME_MAIN_BUILD = "0f8ef52cf4eee37628f366a539d5d6ad"
+UNSUPPORTED_GAME_TEXT = ("This is version 1.0.0 of the game. From v0.1.7 Orbitals PC Recomp supports game update 1.0.5 only. Install it "
+                         "from your own copy: a NUP with the base game and the 1.0.5 update, or the folder with both applied. Your saves "
+                         "are kept: they belong to the profile. To keep playing 1.0.0, stay on Orbitals PC Recomp v0.1.6.")
+
+
+def game_supported(ids):
+    return ids.get("main", "")[:32] == SUPPORTED_MAIN_BUILD
+
+
+def check_game_version(exefs):
+    """Before setup: refuse a game build v0.1.7 does not support. An ExeFS whose main is not a readable NSO is left to setup's own checks."""
+    try:
+        with (Path(exefs) / "main").open("rb") as file:
+            header = file.read(0x60)
+    except OSError:
+        return
+    if len(header) == 0x60 and header[:4] == b"NSO0" and any(header[0x40:0x60]):
+        require_supported_game({"main": header[0x40:0x60].hex()})
+
+
+def require_supported_game(ids):
+    if game_supported(ids):
+        return
+    if ids.get("main", "")[:32] == BASE_GAME_MAIN_BUILD:
+        raise LauncherError(UNSUPPORTED_GAME_TEXT)
+    raise LauncherError("This game build is not supported. Orbitals PC Recomp v0.1.7 needs game update 1.0.5 "
+                        f"(main build {SUPPORTED_MAIN_BUILD.upper()}).")
+
+
 def validate_romfs(romfs):
     paks = romfs / PAK_DIR
     if not all((paks / name).is_file() and (paks / name).stat().st_size for name in PAKS):
@@ -331,7 +369,20 @@ def installation(root, *, template=False):
     ids = build_ids(exefs)
     if not template:
         validate_romfs(romfs)
-    return Installation(root, exefs, romfs, ids, display_version(root / DATA))
+    return Installation(root, exefs, romfs, ids, installed_game_version(root / DATA, ids["main"]))
+
+
+def installed_game_version(data, build_id):
+    try:
+        with read_local(data, Path(".orbitals-nup.json")) as file:
+            receipt = json.loads(file.read(4096))
+        if isinstance(receipt, dict) and receipt.get("main_build_id") == build_id:
+            version = receipt.get("version")
+            if isinstance(version, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+ _-]{0,31}", version):
+                return version
+    except (OSError, LauncherError, ValueError):
+        pass
+    return display_version(data)
 
 
 def repair_installation(root, source):
@@ -440,6 +491,100 @@ def gamepad_inventory(game):
                 devices.append((name[:96], mapped == "1"))
         return lines[1].split("\t", 1)[1], devices
     raise LauncherError("Controller detection needs an updated Orbitals runtime.")
+
+
+# ---- Adaptive AOT: the functions the game ran in the interpreter, recorded on this PC for this exact game build ----
+# The runtime appends every guest entry it had to interpret to Orbitals.hints next to its executable (the session folder). The launcher
+# hands the installation's list to each session and merges the session's back after it, deduplicated and checked, tagged with the main
+# build id; a recompilation (Tools > Optimize compiled game, or any setup) compiles them ahead of time. Game-derived: never distributed.
+HINTS = "Orbitals.hints"
+HINTS_BUILD = "Orbitals.hints.build"     # the main build id the recorded list belongs to
+DISCOVERED = "Orbitals.discovered"       # switchrecomp's cache of the functions found in the executable itself
+SESSION_ORIGIN = ".orbitals-installation"
+GUEST_CODE = (0x8000000, 0x40000000)     # where the game's modules are loaded
+
+
+def read_hint_file(path):
+    found = set()
+    try:
+        with open(path, encoding="ascii", errors="replace") as stream:
+            for line in stream:
+                word = line.split()[0] if line.split() else ""
+                if word.startswith("#"):
+                    continue
+                try:
+                    value = int(word, 16)
+                except ValueError:
+                    continue
+                if GUEST_CODE[0] <= value < GUEST_CODE[1] and not value & 3:
+                    found.add(value)
+    except OSError:
+        pass
+    return found
+
+
+def recorded_hints(game):
+    try:
+        if (game.root / HINTS_BUILD).read_text(encoding="ascii").strip() != game.ids["main"]:
+            return set()
+    except OSError:
+        return set() if (game.root / HINTS).is_file() else set()
+    return read_hint_file(game.root / HINTS)
+
+
+def merge_session_hints(run):
+    """After a session: the entries the runtime recorded go back to the installation that started it (same game build only)."""
+    try:
+        root_text, build = (run / SESSION_ORIGIN).read_text(encoding="utf-8").splitlines()[:2]
+    except (OSError, ValueError):
+        return 0
+    root = Path(root_text)
+    session = read_hint_file(run / HINTS)
+    if not session or not root.is_dir():
+        return 0
+    try:
+        if build_ids(root / DATA / "exefs")["main"] != build:
+            return 0
+    except (OSError, LauncherError):
+        return 0
+    known = recorded_hints(SimpleNamespace(root=root, ids={"main": build}))
+    added = session - known
+    if not added:
+        return 0
+    with atomic_output(root / HINTS) as output:
+        output.write_bytes("".join("%x\n" % value for value in sorted(known | session)).encode("ascii"))
+    with atomic_output(root / HINTS_BUILD) as output:
+        output.write_bytes((build + "\n").encode("ascii"))
+    LOG.info("event=hints_merged added=%s total=%s", len(added), len(known | session))
+    return len(added)
+
+
+_STATUS = {}
+
+
+def optimization_status(game):
+    """What Tools > Optimize compiled game says: the entries the installed module compiled, the recorded ones it lacks, the discovered
+    ones, and the module's processor level (None without a module). Cached while its files are unchanged (the Tools page asks often)."""
+    from module_build import manifest_path
+    files = (manifest_path(game.root / MODULE), game.root / HINTS, game.root / HINTS_BUILD, game.root / DISCOVERED)
+    key = (str(game.root), game.ids.get("main"), *(f.stat().st_mtime_ns if f.exists() else None for f in files))
+    if _STATUS.get("key") != key:
+        _STATUS.update(key=key, value=_optimization_status(game))
+    return _STATUS["value"]
+
+
+def _optimization_status(game):
+    from module_build import read_manifest
+    from . import cpu_level
+    saved = read_manifest(game.root / MODULE) or {}
+    compiled = set(saved.get("inputs", {}).get("hints") or ())
+    recorded = recorded_hints(game)
+    discovered = read_hint_file(game.root / DISCOVERED)
+    new = recorded - compiled
+    return {"compiled": len(compiled), "recorded": len(recorded), "new": len(new), "discovered": len(discovered),
+            "discovered_missing": len(discovered - compiled) if discovered else None,
+            "available": bool(saved) and (bool(new) or not discovered or bool(discovered - compiled)),
+            "level": ((cpu_level.module_flags(saved) or [""])[0]) if saved else None}
 
 
 def local_binary_files(root):
@@ -689,7 +834,7 @@ def shader_tools(game):
     return None
 
 
-def session_directory(game, profiles, *, run=None):
+def session_directory(game, profiles, *, run=None, runtime_override=None):
     """Create a fresh executable layout that keeps the runtime's native saves profile-specific."""
     if run is None:
         run = profiles.directory / "runs" / timestamp()
@@ -698,6 +843,9 @@ def session_directory(game, profiles, *, run=None):
     try:
         for binary in local_binary_files(game.root):
             target = run / binary.name
+            if binary.name == EXE and runtime_override is not None:
+                shutil.copy2(runtime_override, target)
+                continue
             try:
                 os.link(binary.resolve(strict=True), target)
             except OSError:
@@ -707,6 +855,10 @@ def session_directory(game, profiles, *, run=None):
         fonts = game.root / DATA / "fonts"
         if fonts.is_dir():
             link_directory(data / "fonts", fonts.resolve())
+        recorded = recorded_hints(game)   # the runtime starts from them and writes the whole list back (merge_session_hints)
+        if recorded:
+            (run / HINTS).write_text("".join("%x\n" % value for value in sorted(recorded)), encoding="ascii")
+        (run / SESSION_ORIGIN).write_text(f"{game.root}\n{game.ids['main']}\n", encoding="utf-8")
         tools = shader_tools(game)
         if tools:
             link_directory(run / "nxshader", tools.resolve())
@@ -737,12 +889,15 @@ def launch_options(game, run, cache, settings):
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("SWR_", "NXRT_", "SENTRY_"))}
     env.update(SWR_GPU="nvn", NXRT_GFX="vulkan", SWR_WINDOW_SIZE=settings["size"],
-               NXRT_VK_PRESENT="fifo" if settings["vsync"] else "immediate",
+               NXRT_VK_PRESENT="fifo" if settings["vsync"] and not settings["fps_unlocked"] else "immediate",   # the benchmark: no display cap
                NXRT_VK_UPSCALE=settings["upscale"].lower(),
                NXRT_VK_STRETCH_WIDE=str(int(settings["stretch_wide"])),
                SWR_AUDIO_VOLUME=str(settings["volume"]),
+               SWR_FPS_COUNTER=str(int(settings["fps_counter"])),
+               SWR_FPS_COUNTER_CORNER=str(FPS_COUNTER_CORNERS.index(settings["fps_counter_corner"])),
                NXRT_SHADER_CACHE=str(cache / "cache"), NXRT_VK_CACHE_DIR=str(cache / "vk"),
                NXRT_VK_WB_GPU=gpu_writeback_mode(settings),
+               NXRT_VK_VALIDATION="1" if os.environ.get("NXRT_VK_VALIDATION") == "1" else "0",
                # The flight recorder (the last 120 frames and every draw, for F5 / gamectl captures) is a development tool: ~440 MB of host memory
                # and a frame copy each present. Off for players; NXRT_VK_FLIGHT=1 in the environment keeps it
                NXRT_VK_FLIGHT=os.environ.get("NXRT_VK_FLIGHT", "0"))
@@ -758,9 +913,14 @@ def launch_options(game, run, cache, settings):
         for key in ("NXRT_VK_COMPLETION_WAKE", "SWR_SYNC_TARGET_FENCE"):
             if os.environ.get(key) == "1":
                 env[key] = "1"
+    # Opt-in GPU synchronization A/B (Diagnostics): players compare them without environment variables (#11, #33)
+    if settings["sync_target_fence"]:
+        env["SWR_SYNC_TARGET_FENCE"] = "1"
+    if settings["completion_wake"]:
+        env["NXRT_VK_COMPLETION_WAKE"] = "1"
     # Keep explicit A/B overrides while filtering other runtime variables from launcher sessions.
     for key in ("NXRT_VK_SHARED_VOLATILE", "NXRT_VK_SUBGROUP32", "NXRT_VK_SHADOW_LAZY",
-                "NXRT_VK_WARP_SYNC", "NXRT_VK_NO_CONTRACT", "NXRT_VK_WB_BASE_DEVICE"):
+                "NXRT_VK_WARP_SYNC", "NXRT_VK_NO_CONTRACT", "NXRT_VK_WB_BASE_DEVICE", "NXRT_VK_CB_RELEASE"):
         value = os.environ.get(key)
         if value in ("0", "1"):
             env[key] = value
@@ -827,35 +987,54 @@ def shader_preparation(game, profiles):
     return info if isinstance(info, dict) and info.get("discovered") else None
 
 
-def run_tool(task, args, timeout, env):
-    """subprocess.run with its output, under a task that can stop it and what it starts."""
-    with task.process(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL) as process:
+def run_shader_tool(task, args, timeout, env, on_progress):
+    """Forward JSON progress from a shader setup tool while it runs."""
+    events = []
+    timed_out = threading.Event()
+    with tempfile.TemporaryFile() as stderr, task.process(
+            args, env=env, stdout=subprocess.PIPE, stderr=stderr, text=True, stdin=subprocess.DEVNULL) as process:
+        tree = task.tree
+
+        def terminate():
+            timed_out.set()
+            tree.end()
+
+        timer = threading.Timer(timeout, terminate)
+        timer.daemon = True
+        timer.start()
         try:
-            out, err = process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            task.tree.end()
-            raise
-    task.check("The shader preparation was stopped.")
-    return subprocess.CompletedProcess(args, process.returncode, out, err)
+            for line in process.stdout:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict):
+                    events.append(event)
+                    if event.get("phase") not in ("built", "error"):
+                        on_progress(event)
+            code = process.wait()
+        finally:
+            timer.cancel()
+            timer.join()
+        task.check("The shader preparation was stopped.")
+        if timed_out.is_set():
+            raise LauncherError(f"{Path(args[2]).name} timed out while setting up shader preparation.")
+        stderr.seek(0, os.SEEK_END)
+        stderr.seek(max(0, stderr.tell() - 300))
+        error = stderr.read().decode("utf-8", errors="replace").strip()
+    return code, events, error
 
 
 def linux_shader_deps(profiles, tools, env, on_progress=lambda event: None, task=None):
     """Linux (SteamOS included): the .NET runtime, SPIRV-Tools and a C++ compiler for the decoder in the launcher's private folder
     (tools/nxshader/nxs_deps.py: official downloads checked by digest, nothing installed on the system; kept for later runs, which are
     then offline). Returns env with them and the compiler path."""
-    result = run_tool(task or Task(), [sys.executable, "-B", str(tools / "nxs_deps.py"), "--dest", str(profiles.root / "tools" / "shader-deps")],
-                      3600, env)
-    ready = None
-    for line in result.stdout.splitlines():
-        if line.startswith("{"):
-            event = json.loads(line)
-            on_progress(event)
-            if event.get("phase") == "deps_ready":
-                ready = event
-            elif event.get("phase") == "error":
-                raise LauncherError("The shader tools could not be set up: " + str(event.get("error")))
-    if result.returncode or not ready:
-        raise LauncherError("The shader tools could not be set up: " + (result.stderr.strip()[-300:] or f"exit {result.returncode}"))
+    args = [sys.executable, "-B", str(tools / "nxs_deps.py"), "--dest", str(profiles.root / "tools" / "shader-deps")]
+    code, events, error = run_shader_tool(task or Task(), args, 3600, env, on_progress)
+    ready = next((event for event in events if event.get("phase") == "deps_ready"), None)
+    if code or not ready:
+        last = events[-1] if events else {}
+        raise LauncherError("The shader tools could not be set up: " + str(last.get("error") or error or f"exit {code}"))
     dotnet = Path(ready["dotnet"]).parent
     env = dict(env, DOTNET_ROOT=str(dotnet), NXSHADER_TOOLS=ready["spirv_tools"],
                PATH=os.pathsep.join((str(dotnet), ready["spirv_tools"], env.get("PATH", ""))))
@@ -866,7 +1045,7 @@ def shader_decoder(profiles, tools, env, on_progress=lambda event: None, cxx=Non
     """The Kraken decoder for the game's shader archives, built once on this PC from ooz's source (tools/nxshader/nxs_kraken.py)."""
     folder = profiles.root / "tools" / "kraken"
     library = folder / ("ooz_kraken.dll" if WINDOWS else "libooz_kraken.so")
-    if library.is_file():
+    if library.is_file() and library.stat().st_size:
         return library
     on_progress({"phase": "decoder", "status": "building"})
     if WINDOWS:
@@ -874,12 +1053,11 @@ def shader_decoder(profiles, tools, env, on_progress=lambda event: None, cxx=Non
             if (gcc / "x86_64-w64-mingw32-g++.exe").is_file():
                 env = dict(env, PATH=str(gcc) + os.pathsep + env.get("PATH", ""))
                 break
-    result = run_tool(task or Task(), [sys.executable, "-B", str(tools / "nxs_kraken.py"), "--out", str(folder),
-                                       *(["--cxx", str(cxx)] if cxx else [])], 600, env)
-    lines = [line for line in result.stdout.splitlines() if line.startswith("{")]
-    event = json.loads(lines[-1]) if lines else {}
-    if result.returncode or event.get("phase") != "built" or not library.is_file():
-        raise LauncherError("The shader archive decoder could not be built: " + str(event.get("error") or result.stderr.strip()[-300:]))
+    args = [sys.executable, "-B", str(tools / "nxs_kraken.py"), "--out", str(folder), *(["--cxx", str(cxx)] if cxx else [])]
+    code, events, error = run_shader_tool(task or Task(), args, 600, env, on_progress)
+    event = events[-1] if events else {}
+    if code or event.get("phase") != "built" or not library.is_file() or not library.stat().st_size:
+        raise LauncherError("The shader archive decoder could not be built: " + str(event.get("error") or error or f"exit {code}"))
     LOG.info("event=shader_decoder_built")
     return library
 
@@ -983,10 +1161,14 @@ def validate_settings(settings):
             or not isinstance(settings["vsync"], bool)
             or settings.get("wb_gpu") is not None and type(settings["wb_gpu"]) is not bool
             or not isinstance(settings["vibration"], bool)
+            or not isinstance(settings["sync_target_fence"], bool) or not isinstance(settings["completion_wake"], bool)
+            or not isinstance(settings["fps_unlocked"], bool)
+            or not isinstance(settings["fps_counter"], bool) or settings["fps_counter_corner"] not in FPS_COUNTER_CORNERS
             or settings["mouse_camera"] is not None and type(settings["mouse_camera"]) is not bool
             or settings["mouse_sensitivity"] is not None and (
                 type(settings["mouse_sensitivity"]) is not int or not 10 <= settings["mouse_sensitivity"] <= 500)
             or settings["tv_resolution"] not in graphics.TV_RESOLUTIONS
+            or type(settings["fov"]) is not int or settings["fov"] not in FOV_CHOICES
             or settings["fps"] not in graphics.FPS_MODES
             or settings["button_layout"] not in BUTTON_LAYOUTS or settings["gyro"] not in GYRO_MODES
             or settings["gyro_button"] not in GYRO_BUTTONS or settings["gyro_button_mode"] not in GYRO_BUTTON_MODES
@@ -1014,7 +1196,7 @@ def version_tuple(text):
     """Comparable form of "v0.1.0", "0.1.0-rc1": a release candidate sorts before its release (0.1.0-rc1 < 0.1.0-rc2 < 0.1.0)."""
     main, _, pre = text.strip().lstrip("vV").partition("-")
     numbers = re.findall(r"\d+", main)
-    base = tuple(int(n) for n in numbers[:3]) + (0,) * (3 - min(3, len(numbers)))
+    base = tuple(int(n) for n in numbers[:4]) + (0,) * (4 - min(4, len(numbers)))
     if not pre:
         return base + (1, 0)
     rc = re.search(r"\d+", pre)
@@ -1190,9 +1372,16 @@ def install_fraction(step, total, text):
 
 
 def install_jobs():
-    """Compiler jobs for the game's recompilation: ~0.5 GB of RAM each, half the logical CPUs, at most 6."""
-    cpu_count = getattr(os, "process_cpu_count", os.cpu_count)
-    jobs = max(1, min(6, (cpu_count() or 4) // 2))
+    """Compiler jobs for the game's recompilation: one per logical processor the process may use, as many as the free RAM holds
+    (about 0.5 GB a job, 3 GB left to the system), at most 16.
+
+    Measured 2026-12-01 on 48 of the 1.0.5 module's files (i7-14650HX held to some of its P-cores by affinity): 4 cores / 4 threads
+    258 s with 2 jobs (the old half-the-threads rule) -> 162 s with 4; 4c/8t 161 -> 107 s; 6c/6t 195 -> 125 s; 6c/12t 125 -> 94 s;
+    all 24 threads 125 s at 6 jobs (the old cap) -> 87 s at 16, 85 s at 22. A job peaked at 0.35-0.4 GB."""
+    cpu_count = getattr(os, "process_cpu_count", None)
+    logical = (cpu_count() if cpu_count else None) or (len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()) or 4
+    jobs = max(1, min(16, logical))
+    available = None
     if WINDOWS:
         try:
             import ctypes
@@ -1202,9 +1391,21 @@ def install_jobs():
                             ("pt", ctypes.c_uint64), ("pa", ctypes.c_uint64), ("vt", ctypes.c_uint64), ("va", ctypes.c_uint64), ("ex", ctypes.c_uint64)]
             m = MemoryStatus(); m.length = ctypes.sizeof(m)
             if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
-                jobs = max(1, min(jobs, int(m.available / 2**30) - 4))   # leave 4 GB for the system
+                available = m.available
         except (OSError, AttributeError):
             pass
+    else:
+        try:
+            with open("/proc/meminfo", encoding="ascii") as meminfo:
+                fields = dict(line.split(":", 1) for line in meminfo if ":" in line)
+            available = int(fields["MemAvailable"].split()[0]) * 1024
+        except (OSError, KeyError, ValueError):
+            pass
+    if available is not None:
+        jobs = max(1, min(jobs, int((available / 2**30 - 3) / 0.5)))
+    override = os.environ.get("ORBITALS_COMPILE_JOBS", "")   # advanced: a fixed job count (1-64) for the recompilation
+    if override.isdigit() and 1 <= int(override) <= 64:
+        jobs = int(override)
     return jobs
 
 
@@ -1247,11 +1448,11 @@ def linux_deps_error(missing, family=None):
                          "then choose Install again. See BUILDING.md.")
 
 
-def linux_install_command(game_data, install_dir, game_dir=None):
+def linux_install_command(game_data, install_dir, game_dir=None, clang=False):
     script = REPO / "tools/build-orbitals-linux.sh"
     if not script.is_file():
         raise LauncherError("tools/build-orbitals-linux.sh is missing. Extract the full Linux archive.")
-    tools = {name: shutil.which(name) for name in ("bash", "gcc", "dotnet", "spirv-val", "spirv-opt")}
+    tools = {name: shutil.which(name) for name in (("bash", "dotnet", "spirv-val", "spirv-opt") if clang else ("bash", "gcc", "dotnet", "spirv-val", "spirv-opt"))}   # Clang (zig) replaces GCC
     missing = [name for name, path in tools.items() if not path]
     if tools["dotnet"]:
         try:
@@ -1278,12 +1479,13 @@ def setup_log(install_dir=None):
 
 
 def install_from_files(game_data, install_dir=None, on_progress=lambda step, total, text: None, command=None, rebuild=False,
-                       *, game_dir=None, object_cache=None):
+                       *, game_dir=None, object_cache=None, cflags=(), task=None, clang=False):
     """Build from the player's ExeFS and RomFS and record progress in setup.log. `command` supplies a test installer.
     rebuild: recompile the game code even where a compiled one is already there (an update in place)."""
     game_data = Path(game_data).resolve()
     for need in source_lacks(game_data):
         raise LauncherError(f"{need} is missing in {game_data.name}: choose the folder extracted from your copy, with exefs and romfs.")
+    check_game_version(game_data / "exefs")
     install_dir = Path(install_dir or REPO / "games").resolve()
     game_dir = Path(game_dir).resolve() if game_dir is not None else install_dir / "Orbitals"
     if command is None:
@@ -1298,20 +1500,29 @@ def install_from_files(game_data, install_dir=None, on_progress=lambda step, tot
                 command[-2:-2] = ["-GameDir", str(game_dir)]
             if rebuild:
                 command[-2:-2] = ["-RebuildCode"]
+            if clang:
+                command[-2:-2] = ["-Clang"]
         elif sys.platform.startswith("linux"):
-            command = linux_install_command(game_data, install_dir, game_dir)
+            command = linux_install_command(game_data, install_dir, game_dir, clang=clang)
         else:
             raise LauncherError("Orbitals setup supports Windows and Linux x86-64.")
     install_dir.mkdir(parents=True, exist_ok=True)
     log_path = setup_log(install_dir)
-    LOG.info("event=install_start jobs=%s", command[-1])
+    LOG.info("event=install_start jobs=%s compiler=%s", command[-1], "clang" if clang else "gcc")
     env = dict(os.environ, ORBITALS_PYTHON=sys.executable)
+    env.pop("ORBITALS_CLANG", None)
+    if clang and not WINDOWS:   # tools/build-orbitals-linux.sh: the game code with Clang (zig cc)
+        env["ORBITALS_CLANG"] = "1"
     if object_cache is not None:
         env.update(ORBITALS_OBJECT_CACHE=str(object_cache), ORBITALS_NO_COPY_DATA="1")
-    with log_path.open("w", encoding="utf-8", errors="replace") as log, subprocess.Popen(
-            command, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-            creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0,
-            env=env) as process:
+    env.pop("SWR_CFLAGS", None)
+    if cflags:   # the processor level (cpu_level.py); switchrecomp records it in the module's manifest
+        env["SWR_CFLAGS"] = " ".join(cflags)
+    options = dict(cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                   creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0, env=env)
+    # with a task (Tools > Optimize compiled game) Stop ends the whole tree: PowerShell, Python and every compiler
+    with log_path.open("w", encoding="utf-8", errors="replace") as log, (
+            task.process(command, **options) if task is not None else subprocess.Popen(command, **options)) as process:
         step, last = 0, ""
         for raw in process.stdout:
             line = raw.decode("utf-8", errors="replace").rstrip()
@@ -1323,6 +1534,9 @@ def install_from_files(game_data, install_dir=None, on_progress=lambda step, tot
                 last = line.strip()[:120]
             on_progress(step, SETUP_STEPS, last)
         code = process.wait()
+    if task is not None and task.stopped:
+        LOG.info("event=install_stopped")
+        raise Stopped("The recompilation was stopped. The game code in use did not change.")
     if code:
         raise LauncherError(f"The installation failed (code {code}). The details are in {log_path}.")
     LOG.info("event=install_done")
@@ -1399,13 +1613,32 @@ def extract_install_data(archive, game_data, local, notify, task=None):
         return nup_codec.load_zstd(cache, lambda: notify(NupProgress("Preparing Zstandard")))
 
     notify(NupProgress("Checking the NUP archive"))
-    nup.extract_base(archive, game_data, get_zstd, extraction_progress)
-    build_ids(game_data / "exefs")
+    version = nup.extract_game(archive, game_data, get_zstd, extraction_progress)
+    ids = build_ids(game_data / "exefs")
+    require_supported_game(ids)
     validate_romfs(game_data / "romfs")
+    if version:
+        write_text(game_data / ".orbitals-nup.json", json.dumps({"version": version, "main_build_id": ids["main"]}) + "\n")
+
+
+def copy_compatible_module(game, game_data, stage):
+    """Seed setup with the existing AOT module for the same verified build inputs."""
+    from module_build import game_inputs, manifest_path, read_manifest, runtime_contract
+
+    module = game.root / MODULE
+    saved = read_manifest(module)
+    if not saved or saved["inputs"].get("contract") != runtime_contract():
+        return
+    exefs, romfs = game_data / "exefs", game_data / "romfs"
+    if game.ids != build_ids(exefs) or saved["inputs"].get("game") != game_inputs(exefs, romfs):
+        return
+    for file in (module, manifest_path(module), game.root / "Orbitals.hints"):
+        if file.is_file():
+            shutil.copy2(file, stage / file.name)
 
 
 def stage_install(source, destination=None, *, from_nup=False, install_dir=None, local=None, task=None,
-                  on_extract=lambda event: None, on_progress=lambda step, total, text: None):
+                  on_extract=lambda event: None, on_progress=lambda step, total, text: None, reuse_game=None, clang=False):
     """Run the existing installer in a temporary directory on the final installation volume."""
     source = Path(source).resolve()
     install_dir = Path(install_dir or REPO / "games").resolve()
@@ -1439,12 +1672,16 @@ def stage_install(source, destination=None, *, from_nup=False, install_dir=None,
                 extract_install_data(source, game_data, local, on_extract, task)
                 if task:
                     task.finish_without_stop("NUP extraction stopped. The temporary data was removed. Choose Install to start again.")
-            install_from_files(game_data, install_dir, on_progress, game_dir=stage)
+            if reuse_game:
+                copy_compatible_module(reuse_game, game_data, stage)
+            staged_game = install_from_files(game_data, install_dir, on_progress, game_dir=stage, clang=clang)
             if custom and WINDOWS:
                 for name, target in (("toolchain", install_dir / "toolchain"), ("python", REPO / "python")):
                     if target.is_dir():
                         link_directory(stage / name, target)
             publish_installation(stage, destination, empty_directory)
+            LOG.info("event=install_published source_kind=%s exefs_main_build_id=%s",
+                     "nup" if from_nup else "folder", staged_game.ids["main"])
             try:
                 with (install_dir / "setup.log").open("a", encoding="utf-8") as log:
                     log.write(f"\nPublished installation: {destination}\n")
@@ -1465,10 +1702,22 @@ def graphics_settings(settings):
             **{key[4:]: value for key, value in settings.items() if key.startswith("gfx_") and key != "gfx_preset"}}
 
 
+# Diagnostics > Unlocked frame rate (benchmark): with the runtime's fps_unlocked (no 60 Hz display grid, no present cadence, no vblank
+# pacing), Unreal's frame-rate limits are lifted in the session's config layer. Measured, RTX 5070 Laptop, 1.0.5 co-op at 540p: 58.4 FPS
+# held at 60 -> 68.7 FPS. -ExecCmds="t.MaxFPS 0" alone did not lift it; these sections do. A measurement mode, not a play setting
+UNLOCKED_ENGINE = "\n[/Script/Engine.Engine]\nbSmoothFrameRate=False\nbUseFixedFrameRate=False\n[SystemSettings]\nt.MaxFPS=0\n"
+UNLOCKED_GUS = "\n[/Script/Engine.GameUserSettings]\nFrameRateLimit=0.000000\n"
+
+
 def apply_graphics(run, text, settings):
     """Writes the session's Unreal user config layer (RomFS overlay) and returns Orbitals.ini with the graphics keys."""
     options = graphics_settings(settings)
     _, ini, files = graphics.launch_changes(options)
+    if settings.get("fps_unlocked"):   # the benchmark mode: Unreal's own frame limits off too (the runtime lifts its 60 Hz display)
+        files = dict(files)
+        files[graphics.ENGINE] = files.get(graphics.ENGINE, "") + UNLOCKED_ENGINE
+        files[graphics.GUS] = files.get(graphics.GUS, "") + UNLOCKED_GUS
+        ini = dict(ini, fps_unlocked="1")
     for relative, body in files.items():
         write_text(run / DATA / "romfs_overlay" / Path(relative), body)
     for key, value in ini.items():
@@ -1481,7 +1730,7 @@ def apply_graphics(run, text, settings):
     return text
 
 
-def launch(game, profiles, *, overrides=None, run=None):
+def launch(game, profiles, *, overrides=None, run=None, runtime_override=None):
     from . import code_update
 
     settings = profiles.settings | (overrides or {})
@@ -1494,20 +1743,28 @@ def launch(game, profiles, *, overrides=None, run=None):
                 raise
         code_update.recover(game.root)
         game = installation(game.root)
-        code_update.assert_launchable(game)
-        run = session_directory(game, profiles, run=run)
+        if runtime_override is None:
+            code_update.assert_launchable(game)
+        else:
+            runtime_override = Path(runtime_override).resolve()
+            if not runtime_override.is_file():
+                raise LauncherError("The selected test runtime is missing.")
+        run = session_directory(game, profiles, run=run, runtime_override=runtime_override)
     cache = profiles.root / "shader-cache" / game.ids["main"]
     try:
+        if runtime_override is not None:
+            code_update.assert_launchable(game, runtime=run / EXE)
+            LOG.info("event=runtime_override")
         args, env = launch_options(game, run, cache, settings)
         seed_cache(game, cache)
         cache.mkdir(parents=True, exist_ok=True)
         ini = game.root / "Orbitals.ini"
         text = ini.read_text(encoding="utf-8-sig", errors="replace") if ini.is_file() else ""
         fps = graphics.FPS_MODES[settings["fps"]]
-        keys = ("ue_fps", "display_resolution", "button_layout", "button_accept_bottom", "gyro", "gyro_sensitivity_x", "gyro_sensitivity_y", "gyro_button",
+        keys = ("ue_fps", "display_resolution", "fov", "fps_unlocked", "button_layout", "button_accept_bottom", "gyro", "gyro_sensitivity_x", "gyro_sensitivity_y", "gyro_button",
                 "gyro_button_mode", "gyro_calibrate")
         text = re.sub(rf"(?m)^\s*({'|'.join(keys)})\s*=.*$", "", text)
-        text = text.rstrip() + f"\nue_fps={fps}\n"
+        text = text.rstrip() + f"\nue_fps={fps}\nfov={settings['fov']}\n"
         if layout := BUTTON_LAYOUTS[settings["button_layout"]]:
             # Layout selects both glyphs and menu convention. Ignore the retired experimental profile checkbox.
             text += f"button_layout={layout}\nbutton_accept_bottom=1\n"
@@ -1576,6 +1833,9 @@ def import_pc_settings(run, profiles):
         changes["size"] = f"{height * 16 // 9}x{height}"
     if raw.get("vsync") in ("0", "1"):
         changes["vsync"] = raw["vsync"] == "1"
+    upscale_modes = {"0": "Standard", "1": "Sharp", "2": "FSR1"}
+    if raw.get("upscale") in upscale_modes:
+        changes["upscale"] = upscale_modes[raw["upscale"]]
     fps = {str(value): label for label, value in graphics.FPS_MODES.items()}
     if raw.get("fps") in fps:
         changes["fps"] = fps[raw["fps"]]
@@ -1594,6 +1854,10 @@ def import_pc_settings(run, profiles):
         changes["mouse_sensitivity"] = int(sensitivity)
     if raw.get("vibration") in ("0", "1"):
         changes["vibration"] = raw["vibration"] == "1"
+    if raw.get("fps_counter") in ("0", "1"):
+        changes["fps_counter"] = raw["fps_counter"] == "1"
+    if raw.get("fps_counter_corner") in ("0", "1", "2", "3"):
+        changes["fps_counter_corner"] = FPS_COUNTER_CORNERS[int(raw["fps_counter_corner"])]
     if changes:
         updated = profile | {"settings": profile["settings"] | changes}
         profiles.update(profiles=profiles.entries | {profile_id: updated})
@@ -1607,6 +1871,10 @@ def finish_session(run, code, profiles=None):
             output.write_bytes(json_bytes({"exit_code": code, "ended": datetime.now().astimezone().isoformat()}))
     except OSError:
         LOG.warning("event=exit_record_failed")
+    try:
+        merge_session_hints(run)
+    except (OSError, LauncherError, ValueError):
+        LOG.warning("event=hints_merge_failed")
     if profiles is not None:
         try:
             import_pc_settings(run, profiles)
@@ -1615,7 +1883,7 @@ def finish_session(run, code, profiles=None):
     prune_run_payload(run)
 
 
-RELEASE_IN_EXE = re.compile(rb"(?<![\w.])(\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?) ([0-9a-f]{7,40}(?:-modified)?|unknown)\x00")
+RELEASE_IN_EXE = re.compile(rb"(?<![\w.])(\d+\.\d+\.\d+(?:\.\d+)?(?:-[A-Za-z0-9.]+)?) ([0-9a-f]{7,40}(?:-modified)?|unknown)\x00")
 
 
 def game_release(game):

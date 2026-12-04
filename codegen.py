@@ -19,6 +19,7 @@ UNCOND = ('b', 'br', 'ret', 'brk')
 # (runtime/orbitals_settings.c). Calls to this entry must reach that table.
 # The NSO loader trims the trailing zero padding from build IDs.
 ORBITALS_MAIN_BUILD_ID = bytes.fromhex('0f8ef52cf4eee37628f366a539d5d6ad')
+ORBITALS_UPDATE_MAIN_BUILD_ID = bytes.fromhex('d6efcc0a51c1c792e1a83d986077ce97')
 _ABI_HEADER = (Path(__file__).with_name('runtime') / 'module_abi.h').read_text(encoding='ascii')
 _HOOK = {name: int(value, 16) for directive, name, value in
          (line.split() for line in _ABI_HEADER.splitlines() if line.startswith('#define SWR_ORBITALS_'))}
@@ -26,7 +27,10 @@ ORBITALS_RES_PARSER = _HOOK['SWR_ORBITALS_PARSE_RES']
 
 
 # Direct branches to these hooks must use the runtime dispatch table.
-DYNAMIC_CALLS = {ORBITALS_MAIN_BUILD_ID.hex(): (ORBITALS_RES_PARSER, 0x40c5020, 0x40c5ce0)}
+DYNAMIC_CALLS = {
+    ORBITALS_MAIN_BUILD_ID.hex(): (ORBITALS_RES_PARSER, 0x40c5020, 0x40c5ce0),
+    ORBITALS_UPDATE_MAIN_BUILD_ID.hex(): (_HOOK['SWR_ORBITALS_ICON_PROMPT'], _HOOK['SWR_ORBITALS_ICON_LOOKUP']),
+}
 
 
 def dynamic_call_targets(mods):

@@ -16,7 +16,9 @@ import codegen
 from nxloader import Module
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ORBITALS_MAIN = '0f8ef52cf4eee37628f366a539d5d6ad'
+ORBITALS_MAIN = 'd6efcc0a51c1c792e1a83d986077ce97'
+ORBITALS_ICON_LOOKUP = 0x40c8420
+ORBITALS_ICON_PROMPT = 0x40c7760
 FIXTURE_ID = bytes.fromhex('aa' * 16)
 BASE = 0x8000000
 LOOKUP = 0x40          # fixture offsets: caller at 0, lookup at 0x40
@@ -70,12 +72,12 @@ def prompt_fixture_program(dynamic):
 
 class CodegenDynamicCallTests(unittest.TestCase):
     def test_orbitals_icon_lookup_is_listed_for_the_runtimes_build(self):
-        self.assertEqual(codegen.DYNAMIC_CALLS[ORBITALS_MAIN], (0x35d1740, 0x40c5020, 0x40c5ce0))
+        self.assertEqual(codegen.DYNAMIC_CALLS[ORBITALS_MAIN], (ORBITALS_ICON_PROMPT, ORBITALS_ICON_LOOKUP))
         with open(os.path.join(ROOT, 'runtime', 'orbitals_buttons.c')) as f: src = f.read()
         build = re.search(r'orbitals_build\[16\] = \{([^}]*)\}', src).group(1)
         self.assertEqual(bytes(int(x, 16) for x in build.split(',')).hex(), ORBITALS_MAIN)
-        self.assertIn('ICON_LOOKUP=0x40c5ce0', src)
-        self.assertIn('ICON_PROMPT=0x40c5020', src)
+        self.assertIn('ICON_LOOKUP=SWR_ORBITALS_ICON_LOOKUP', src)
+        self.assertIn('ICON_PROMPT=SWR_ORBITALS_ICON_PROMPT', src)
 
     def test_both_action_prompt_callers_go_through_the_dispatch_table(self):
         prog, callers, funcs = prompt_fixture_program(True)
@@ -88,17 +90,22 @@ class CodegenDynamicCallTests(unittest.TestCase):
         for f in callers: self.assertIn('F_%X(c' % (BASE + PROMPT), codegen.emit_function(prog, f, funcs))
 
     def test_install_signatures_match_main_bin(self):
-        # The runtime's fail-closed checks (instruction words of both wrapped functions and their callers) against the real image.
+        # Check the runtime's signatures and the two callers of each icon function against 1.0.5.
         path = os.environ.get('ORBITALS_MAIN_BIN', '')
         if not os.path.exists(path): self.skipTest('main.bin not available (ORBITALS_MAIN_BIN)')
         with open(os.path.join(ROOT, 'runtime', 'orbitals_buttons.c')) as f: src = f.read()
-        names = {'ICON_CALL_BP': 0x40b2e64, 'ICON_CALL_WIDGET': 0x4634a78, 'ICON_PROMPT_CALL_A': 0x40c4ed0, 'ICON_PROMPT_CALL_B': 0x40d3990}
+        names = {'ICON_LOOKUP': ORBITALS_ICON_LOOKUP, 'ICON_PROMPT': ORBITALS_ICON_PROMPT,
+                 'ICON_CALL_BP': 0x40b3f34, 'ICON_CALL_WIDGET': 0x4658368,
+                 'ICON_PROMPT_CALL_A': 0x40c7610, 'ICON_PROMPT_CALL_B': 0x40d64b0,
+                 'EKEYS_INIT': 0x50dca0}
         with open(path, 'rb') as f: img = f.read()
-        for fn, target in (('icon_install', 0x40c5ce0), ('icon_prompt_install', 0x40c5020)):
+        for fn, target, min_checks in (('icon_install', ORBITALS_ICON_LOOKUP, 8),
+                                       ('icon_prompt_install', ORBITALS_ICON_PROMPT, 8),
+                                       ('ekeys_install', None, 5)):
             body = src[src.index('static void %s(' % fn):]
             table = body[body.index('sig[]={'):body.index('};')]
-            pairs = re.findall(r'\{(0x[0-9a-f]+|ICON_\w+),\s*(0x[0-9a-f]+)\}', table)
-            self.assertGreaterEqual(len(pairs), 8, fn)
+            pairs = re.findall(r'\{(0x[0-9a-f]+|[A-Z_]+),\s*(0x[0-9a-f]+)\}', table)
+            self.assertGreaterEqual(len(pairs), min_checks, fn)
             calls = 0
             for off, w in pairs:
                 off = names[off] if off in names else int(off, 16)
@@ -108,7 +115,7 @@ class CodegenDynamicCallTests(unittest.TestCase):
                     imm = word & 0x3ffffff
                     if imm & 0x2000000: imm -= 0x4000000
                     self.assertEqual(off + imm * 4, target, '%s caller %x' % (fn, off)); calls += 1
-            self.assertEqual(calls, 2, fn)
+            self.assertEqual(calls, 2 if target else 0, fn)
 
     def test_listed_target_goes_through_the_dispatch_table(self):
         prog, caller, funcs = fixture_program(True)
@@ -480,9 +487,18 @@ class ButtonInitializationTests(unittest.TestCase):
 u8* g_mem;
 GuestFn* g_disp;
 u64 g_code_lo, g_code_hi;
+char g_exedir[1024];
 static int calls, readable=1;
 void logf_(int level, const char* fmt, ...){ (void)level; (void)fmt; }
 int guest_span_readable(u64 a,u64 n,u64 align){ return readable && !(a&(align-1)) && a<0xa000000 && n<=0xa000000-a; }
+int code_dynamic_call(u64 pc){ (void)pc; return 0; }
+int plat_mkdir(const char* path){ (void)path; return 0; }
+int mem_span_ok_locked(u64 a,u64 n,u32 perm){ (void)perm; return guest_span_readable(a,n,1); }
+int mem_with_range(u64 a,u64 n,void (*fn)(u64,u64,void*),void* ctx){
+  if(!guest_span_readable(a,n,1)) return 0;
+  fn(a,n,ctx);
+  return 1;
+}
 static void original(CPU* c,u64 pc){ calls++; c->x[5]=123; (void)pc; }
 static void put64(u64 a,u64 v){ memcpy(GP(a),&v,8); }
 static void seed(void){
@@ -495,7 +511,7 @@ int main(void){
   g_code_lo=EKEYS_INIT; g_code_hi=0x512000;
   g_disp=calloc((g_code_hi-g_code_lo)/4,sizeof *g_disp); assert(g_disp);
   SwrModInfo mod={0};
-  const u32 sig[][2]={{0x50dc00,0xd503237f},{0x51188c,0xa9402a88},{0x511894,0x9110e129},{0x5118bc,0xa9402a68},{0x5118c4,0x91114129}};
+  const u32 sig[][2]={{EKEYS_INIT,0xd503237f},{0x51192c,0xa9402a88},{0x511934,0x9110e129},{0x51195c,0xa9402a68},{0x511964,0x91114129}};
   for(unsigned i=0;i<5;i++) memcpy(GP(sig[i][0]),&sig[i][1],4);
   g_disp[0]=original; ekeys_install(&mod); assert(g_disp[0]==ekeys_init);
   CPU c={0}; seed(); g_disp[0](&c,EKEYS_INIT);

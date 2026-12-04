@@ -10,9 +10,9 @@ import webbrowser
 from pathlib import Path
 from tkinter import filedialog, ttk
 
-from . import VERSION, code_update, desktop, dialogs
+from . import VERSION, code_update, core, cpu_level, desktop, dialogs
 from .core import (DEFAULT_SETTINGS, LOG, REPO, WINDOWS, InstallationLinksMissing, LauncherError, NupProgress,
-                   Profiles, check_update, detect_installation, download_update, finish_session, game_source,
+                   Profiles, check_update, detect_installation, download_update, finish_session, game_source, game_supported, UNSUPPORTED_GAME_TEXT,
                    inspect_install_destination, install_fraction, installation, json_bytes, latest_run, launch,
                    outdated_release, prepare_shaders, repair_installation, runtime_info, setup_log,
                    shader_preparation, shader_stop_available, source_lacks, stage_install, stored_path, validate_settings)
@@ -52,9 +52,10 @@ class Launcher:
     version = VERSION
     spoken = staticmethod(spoken)
 
-    def __init__(self, root, local, selected=None, *, kit=None):
+    def __init__(self, root, local, selected=None, *, kit=None, runtime_override=None):
         self.root = root
         self.local = local
+        self.runtime_override = runtime_override
         self.profiles = Profiles(local, kit=kit)
         self.game = None
         self.notice = None           # a Card the title screen shows until it is dismissed (a failure)
@@ -63,6 +64,7 @@ class Launcher:
         self.task, self.stoppable, self.pace = Task(), False, Pace()   # the running job's stop switch and time left (tasks.py)
         self.install_step = None     # of the installation that runs
         self.install_target = None
+        self.install_compiler = tk.StringVar(root, "GCC")
         self.setup_open = self.closing = False
         self.job_bar = self.stop_button = None
         self.job = None
@@ -81,7 +83,7 @@ class Launcher:
         self.icon = tk.PhotoImage(file=str(assets / "orbitals-icon.png"))
         root.iconphoto(True, self.icon)
         desktop.dress(root, BG, INK)
-        root.title("Liftoff · Orbitals PC Recomp")
+        root.title("Liftoff · Orbitals PC Recomp" + (" · Test runtime" if runtime_override else ""))
         root.configure(bg=BG)
         root.minsize(px(880), px(650))
         width = min(px(1160), max(px(880), root.winfo_screenwidth() - px(60)))
@@ -273,7 +275,7 @@ class Launcher:
         threading.Thread(target=self.update_result, daemon=True).start()
 
     def old_game(self):
-        if not self.game:
+        if not self.game or self.runtime_override:
             return None
         old = outdated_release(self.game)
         if not old and not code_update.kit_differs(self.game):
@@ -300,7 +302,7 @@ class Launcher:
                     self.page_state.set("The installed game code already matches this kit.")
                 return
             text = ("The installed game code can be reused. Applying the kit for this version takes a few seconds."
-                    if choice == code_update.FAST else "This kit needs to build compatible game code before it can launch.")
+                    if choice == code_update.FAST else f"{code_update.recompile_reason(game)} {code_update.KEPT}")
             buttons = ("Update and play", "Play previous version", "Cancel") if then else ("Update", "Keep current version")
             answer = dialogs.choose(self.root, choice, text, buttons)
             if answer == 1 and then:
@@ -322,6 +324,78 @@ class Launcher:
                 done, demo="RECOMPILING ORBITALS" if compile_needed else None, retry=self.recompile_game)
 
         self.background("Checking the installed game code…", lambda: code_update.plan(game), offer)
+
+    def optimize_text(self):
+        """Tools > Optimize compiled game: what a recompilation would add (core.optimization_status)."""
+        if not self.game:
+            return "Install the game first."
+        try:
+            st = core.optimization_status(self.game)
+        except (OSError, LauncherError, ValueError):
+            return "The installed game code could not be read."
+        num = lambda n: f"{n:,}".replace(",", " ")
+        parts = [f"The installed game code compiles {num(st['compiled'])} functions found while playing or in the game itself."]
+        if st["new"]:
+            parts.append(f"Since then the game ran {num(st['new'])} more in the interpreter, the slow path.")
+        if st["discovered_missing"] is None:
+            parts.append("A recompilation also looks for the functions the analysis misses in your game's own executable "
+                         "(about 66,000 on update 1.0.5; 48.5 → 57.3 FPS on a 4-core test).")
+        elif st["discovered_missing"]:
+            parts.append(f"{num(st['discovered_missing'])} functions found in the executable are not compiled yet.")
+        if not st["available"]:
+            parts.append("Nothing to add: the code is up to date.")
+        else:
+            parts.append("It takes about as long as the first setup. Saves, settings and shaders stay; the current game code is kept "
+                         "until the new one passes its checks, and Restore previous version brings it back.")
+        return " ".join(parts)
+
+    def optimize_available(self):
+        try:
+            return bool(self.game) and core.optimization_status(self.game)["available"] or self.optimize_level_change()
+        except (OSError, LauncherError, ValueError):
+            return False
+
+    def optimize_level_change(self):
+        """A recompilation can also switch the processor level (cpu_level.py): offered where this PC has x86-64-v3."""
+        return bool(self.game) and core.optimization_status(self.game)["level"] is not None and cpu_level.supports_v3()
+
+    def optimize_game(self):
+        self.guard()
+        game = self.game
+        if game is None:
+            raise LauncherError("Locate an installation.")
+        text = self.optimize_text()
+        if cpu_level.supports_v3():
+            tuned = core.optimization_status(game)["level"] == cpu_level.LEVEL_FLAG
+            text += ("\n\nThis processor has AVX2 (x86-64-v3). Game code compiled for it runs a little faster (2-5 % less CPU on the "
+                     "game thread in tests) and only on processors with AVX2: moved to an older PC, it has to be recompiled. "
+                     + ("It is compiled for this processor now." if tuned else "It is compiled for any x86-64 processor now."))
+            answer = dialogs.choose(self.root, "Optimize the compiled game?", text,
+                                    ("For this processor", "For any processor", "Cancel"))
+            if answer not in (0, 1):
+                return
+            flags = [cpu_level.LEVEL_FLAG] if answer == 0 else []
+        else:
+            if not dialogs.confirm(self.root, "Optimize the compiled game?", text, yes="Recompile"):
+                return
+            flags = []
+        self.install_step = 1
+
+        def done(updated):
+            self.set_game(updated)
+            self.page_state.set("The game code is optimized and ready to play.")
+
+        compiler = dialogs.choose(self.root, "Which compiler?",
+                                  "GCC is the default. Clang (experimental) compiles the game code about 2 to 3 times faster with "
+                                  "less memory, and the game runs at the same speed. Clang is downloaded once (" + ("88" if core.WINDOWS else "54") + " MB, checked).",
+                                  ("GCC", "Clang", "Cancel"))
+        if compiler not in (0, 1):
+            return
+        clang = compiler == 1
+        self.background("Optimizing the compiled game…", lambda: code_update.apply(
+            game, code_update.RECOMPILE, cpu_flags=flags, task=self.task, clang=clang,
+            on_progress=lambda s, n, t: self.events.put(("progress", (s, n, t)))),
+            done, demo="RECOMPILING ORBITALS", retry=self.optimize_game, stoppable=True)
 
     def restore_game(self):
         self.guard()
@@ -581,9 +655,10 @@ class Launcher:
             menu = [("SET UP ORBITALS", "From your own copy: about 20 to 60 minutes, once", files, True), settings, tools]
         menu.append(("QUIT", "", self.close, True))
         outdated = bool(self.game and outdated_release(self.game))
+        unsupported = bool(self.game and not game_supported(self.game.ids))
         if self.game:
-            game_tag = ("GAME", "RUNNING" if self.process else ("OUTDATED" if outdated else "READY"),
-                        PEACH if outdated and not self.process else CYAN, files)
+            game_tag = ("GAME", "RUNNING" if self.process else ("1.0.0: INSTALL 1.0.5" if unsupported else "OUTDATED" if outdated else "READY"),
+                        PEACH if (outdated or unsupported) and not self.process else CYAN, files)
         else:
             game_tag = ("GAME", "PROBLEM" if self.notice else "NOT INSTALLED", PEACH, files)
         shader_tag = ("SHADERS", f"{shaders.get('validated', 0):,} READY".replace(",", " ") if shaders else "NOT PREPARED",
@@ -653,10 +728,12 @@ class Launcher:
                 self.set_game(existing)
             return
         from_nup = self.source_is_nup()
+        clang = self.install_compiler.get() == "Clang"
         self.install_step = 0 if from_nup else 1
         self.background("Checking the NUP archive…" if from_nup else "Installing…",
-                        lambda: stage_install(source, destination, from_nup=from_nup, local=self.local,
+                        lambda: stage_install(source, destination, from_nup=from_nup, local=self.local, clang=clang,
                                               task=self.task if from_nup else None,
+                                              reuse_game=self.game if from_nup else None,
                                               on_extract=lambda event: self.events.put(("progress", event)),
                                               on_progress=lambda s, n, t: self.events.put(("progress", (s, n, t)))),
                         self.installed, demo=NUP_DEMO if from_nup else "RECOMPILING ORBITALS",
@@ -822,6 +899,11 @@ class Launcher:
         if self.old_game():
             self.recompile_game(then=self.play)
             return
+        if not game_supported(self.game.ids):
+            answer = dialogs.choose(self.root, "Game 1.0.0 is no longer supported", UNSUPPORTED_GAME_TEXT +
+                                    " It can still start, but this version is not tested any more.", ("Play anyway", "Cancel"))
+            if answer != 0:
+                return
         if (not shader_preparation(self.game, self.profiles) and not self.profiles.data.get("shader_prep_declined")):
             answer = dialogs.choose(self.root, "Prepare the shaders first?", SHADER_PREP_TEXT, ("Prepare, then play", "Play now", "Cancel"))
             if answer in (None, 2):
@@ -830,7 +912,8 @@ class Launcher:
                 self.prepare_shaders(confirm=False, then=self.play)
                 return
             self.profiles.update(shader_prep_declined=True)
-        self.background("Starting Orbitals…", lambda: launch(self.game, self.profiles), self.started)
+        options = {"runtime_override": self.runtime_override} if self.runtime_override else {}
+        self.background("Starting Orbitals…", lambda: launch(self.game, self.profiles, **options), self.started)
 
     def started(self, result):
         self.process, self.run = result

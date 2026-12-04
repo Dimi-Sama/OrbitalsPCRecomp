@@ -135,6 +135,7 @@ void swr_fpcr_apply(CPU* c);
 static void thread_body(void* p){
   KThread* t=p; kthread_set(t); CPU* c=&t->cpu;
   __atomic_store_n(&t->host,plat_thread_self(),__ATOMIC_RELEASE);
+  { extern void plat_thread_name(const char*); char nm[32]; snprintf(nm,sizeof nm,"guest %llu",(unsigned long long)t->id); plat_thread_name(nm); }
   swr_fpcr_apply(c);
   LOGV("[thread %llu] starts at %llx\n",(unsigned long long)t->id,(unsigned long long)c->pc);
   for(;;){
@@ -782,6 +783,9 @@ static int heap_fn_wanted(const char* nm){
 static u64 gsym_find(const char* name){
   gsym_load(); for(int i=0;i<g_ngsyms;i++) if(!strcmp((const char*)GP(g_gstr[g_gsyms[i].mod]+g_gsyms[i].name_off),name)) return g_gsyms[i].addr;
   return 0; }
+
+/* the address of an SDK export (the Orbitals camera hook wraps tan) */
+u64 hle_symbol(const char* name){ return gsym_find(name); }
 
 void hle_install(void){
   if(getenv("SWR_NO_HLE")) return;

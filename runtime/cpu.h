@@ -434,11 +434,40 @@ f32 swr_fnan2_32(f32 a, f32 b); f64 swr_fnan2_64(f64 a, f64 b); f32 swr_fnan3_32
 #define FNAN2_64(res,x,y) ({ f64 r_=(res); r_!=r_? swr_fnan2_64((x),(y)) : r_; })
 #define FNAN3_32(res,d,x,y) ({ f32 r_=(res); r_!=r_? swr_fnan3_32((d),(x),(y)) : r_; })
 #define FNAN3_64(res,d,x,y) ({ f64 r_=(res); r_!=r_? swr_fnan3_64((d),(x),(y)) : r_; })
+/* A single-precision fused multiply-add without FMA hardware: the product is exact in double, the sum is rounded to odd
+   (round to nearest, then the last bit set when the result was inexact and even), and the conversion to float rounds once
+   more: with 29 more bits than float, round-to-odd makes that second rounding the correctly rounded fused result. The plain
+   double sum rounded twice and came out one ulp off about once in ten million (tools: fmatest). Round-to-nearest guest code */
+/* Set once when the module loads (cpu_helpers.c): the CPU has FMA3 and the OS keeps the AVX register state. Then the fused
+   operations below are the hardware's (one rounding, MXCSR's rounding mode and flush-to-zero, as the console); the build itself
+   does not assume FMA, so the instruction is written by hand and runs only when this is set */
+extern int swr_fma_hw;
+#if !defined(__FMA__) && !defined(__TINYC__) && (defined(__x86_64__) || defined(__i386__))
+#define SWR_FMA_ASM 1
+#endif
+SWR_INLINE f32 fma32_ro_(f32 a, f32 b, f32 d){
+#if defined(SWR_FMA_ASM)
+  if(LIKELY(swr_fma_hw)){ __asm__("vfmadd231ss %2, %1, %0" : "+x"(d) : "x"(a), "x"(b)); return d; }
+#endif
+  f64 p=(f64)a*(f64)b, c=(f64)d, s=p+c, bb=s-p, e=(p-(s-bb))+(c-bb);   /* TwoSum: s+e is p+c exactly */
+  if(e!=0 && s-s==0){ u64 u; memcpy(&u,&s,8); if(!(u&1)){ u+= ((e>0)==(s>0))? 1 : (u64)-1; memcpy(&s,&u,8); } }
+  return (f32)s; }
+#if defined(__SSE2__) && !defined(__TINYC__)
+/* the same on two lanes: p = a*b exact, s = p+z rounded to odd */
+SWR_INLINE __m128d fma_ro_pd_(__m128d p, __m128d z){
+  __m128d s=_mm_add_pd(p,z), bb=_mm_sub_pd(s,p), e=_mm_add_pd(_mm_sub_pd(p,_mm_sub_pd(s,bb)),_mm_sub_pd(z,bb)), zero=_mm_setzero_pd();
+  __m128i si=_mm_castpd_si128(s), one=_mm_set1_epi64x(1);
+  __m128i fix=_mm_castpd_si128(_mm_and_pd(_mm_cmpneq_pd(e,zero),_mm_cmpeq_pd(_mm_sub_pd(s,s),zero)));   /* inexact and finite */
+  __m128i even=_mm_sub_epi64(_mm_and_si128(si,one),one);                                               /* all ones when even */
+  __m128i away=_mm_srli_epi64(_mm_xor_si128(_mm_castpd_si128(e),si),63);                               /* 1: toward zero */
+  __m128i delta=_mm_sub_epi64(one,_mm_slli_epi64(away,1));                                             /* +1 or -1 */
+  return _mm_castsi128_pd(_mm_add_epi64(si,_mm_and_si128(delta,_mm_and_si128(fix,even)))); }
+#endif
 #if defined(__FMA__) && !defined(__TINYC__)
 #define FMLA32(d,a,b) __builtin_fmaf((a),(b),(d))
 #define FMLA64(d,a,b) __builtin_fma((a),(b),(d))
 #else
-#define FMLA32(d,a,b) ((f32)((f64)(a)*(f64)(b)+(f64)(d)))
+#define FMLA32(d,a,b) fma32_ro_((a),(b),(d))
 #if defined(__x86_64__) || (!defined(__TINYC__) && defined(__i386__))
 #define FMLA64(d,a,b) fp_fma64((a),(b),(d))   /* fused when the cpu has FMA (picked at run time, cpu_helpers.c) */
 #else
@@ -462,14 +491,23 @@ SWR_INLINE void v_fmla32(CPU* c, unsigned d, unsigned n, unsigned m, int q, int 
   }
   value = _mm_fmadd_ps(a, b, z);
 #else
-  __m128d low = _mm_add_pd(_mm_mul_pd(_mm_cvtps_pd(a), _mm_cvtps_pd(b)), _mm_cvtps_pd(z));
+#if defined(SWR_FMA_ASM)
+  if(LIKELY(swr_fma_hw)){
+    if(!q){ __m128 zero = _mm_setzero_ps(); a = _mm_movelh_ps(a, zero); b = _mm_movelh_ps(b, zero); z = _mm_movelh_ps(z, zero); }
+    __asm__("vfmadd231ps %2, %1, %0" : "+x"(z) : "x"(a), "x"(b));
+    value = z;
+  } else {
+#endif
+  __m128d low = fma_ro_pd_(_mm_mul_pd(_mm_cvtps_pd(a), _mm_cvtps_pd(b)), _mm_cvtps_pd(z));   /* fused: round-to-odd (fma32_ro_) */
   value = _mm_cvtpd_ps(low);
   if(q){
-    __m128d high = _mm_add_pd(_mm_mul_pd(_mm_cvtps_pd(_mm_movehl_ps(a, a)),
-                                        _mm_cvtps_pd(_mm_movehl_ps(b, b))),
-                            _mm_cvtps_pd(_mm_movehl_ps(z, z)));
+    __m128d high = fma_ro_pd_(_mm_mul_pd(_mm_cvtps_pd(_mm_movehl_ps(a, a)), _mm_cvtps_pd(_mm_movehl_ps(b, b))),
+                              _mm_cvtps_pd(_mm_movehl_ps(z, z)));
     value = _mm_movelh_ps(value, _mm_cvtpd_ps(high));
   }
+#if defined(SWR_FMA_ASM)
+  }
+#endif
 #endif
   memcpy(&result, &value, sizeof result);
   if(UNLIKELY(_mm_movemask_ps(_mm_cmpunord_ps(value, value)))){

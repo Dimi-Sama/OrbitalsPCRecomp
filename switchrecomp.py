@@ -84,15 +84,40 @@ def tcc_b(cc):
     return ['-B', d] if os.path.isdir(os.path.join(d, 'include')) else []
 
 
+def is_zig(cc): return os.path.basename(cc).lower() in ('zig', 'zig.exe')
+
+
+# zig cc (Clang, optional: setup -Clang, Liftoff's Optimize compiled game): `zig cc -target <host> <args>` in place of `gcc <args>`. Its
+# caches go to a folder of this run, removed when the run ends: they would otherwise keep a second copy of every object (2.7 GB for the game)
+ZIG_TARGET = 'x86_64-windows-gnu' if os.name == 'nt' else 'x86_64-linux-gnu.2.34'
+_zig_cache = None
+
+
+def zig_cache():
+    global _zig_cache
+    if _zig_cache is None:
+        import atexit
+        _zig_cache = tempfile.mkdtemp(prefix='orbitals-zig-')
+        atexit.register(shutil.rmtree, _zig_cache, True)
+    return _zig_cache
+
+
+def cc_cmd(cmd):
+    return [cmd[0], 'cc', '-target', ZIG_TARGET, *cmd[1:]] if is_zig(cmd[0]) else list(cmd)
+
+
 def cc_env(cc):
     # a portable gcc runs cc1/as/ld from its own folder and needs its DLLs on PATH
     d = os.path.dirname(os.path.abspath(cc))
-    return dict(os.environ, PATH=d + os.pathsep + os.environ.get('PATH', ''))
+    env = dict(os.environ, PATH=d + os.pathsep + os.environ.get('PATH', ''))
+    if is_zig(cc):
+        env.update(ZIG_GLOBAL_CACHE_DIR=os.path.join(zig_cache(), 'global'), ZIG_LOCAL_CACHE_DIR=os.path.join(zig_cache(), 'local'))
+    return env
 
 
 def run_cc(cmd, cc, **kw):
     # compilers print in the console code page: never let a decode error hide the real message
-    r = subprocess.run(cmd, capture_output=True, text=True, errors='replace', env=cc_env(cc), **kw)
+    r = subprocess.run(cc_cmd(cmd), capture_output=True, text=True, errors='replace', env=cc_env(cc), **kw)
     return (r.stderr or r.stdout or 'exit code %d' % r.returncode) if r.returncode else None
 
 
@@ -174,7 +199,10 @@ def gen_module(prog, mods, npdm, outdir, title, chunk_instrs, say):
 def module_cflags(cc, opt, target_win, extra_flags=()):
     if is_tcc(cc):
         return ['-w', '-I', RT] + tcc_b(cc)
-    flags = ['-O' + opt, '-fno-strict-aliasing', '-fwrapv', '-w', '-I', RT, '-foptimize-sibling-calls', '-fno-semantic-interposition']
+    # -ffp-contract=off: a guest FMUL then FADD rounds twice on the console. With FMA in the instruction set (-march=x86-64-v3, -mfma,
+    # -march=native) GCC would otherwise fuse them into one rounding; the fused guest instructions use fma() explicitly (cpu.h)
+    flags = ['-O' + opt, '-fno-strict-aliasing', '-fwrapv', '-ffp-contract=off', '-w', '-I', RT, '-foptimize-sibling-calls',
+             '-fno-semantic-interposition']
     if not target_win:
         flags += ['-fPIC', '-fvisibility=hidden']
     return flags + list(extra_flags)
@@ -193,7 +221,10 @@ def extra_cflags(cc, native=False):
 
 
 def compiler_output(cc, *args, **options):
-    return subprocess.check_output([cc, *args], env=cc_env(cc), stderr=subprocess.STDOUT, timeout=30,
+    cmd = cc_cmd([cc, *args])
+    if is_zig(cc) and '.' in ZIG_TARGET:   # a query (--version, -dumpmachine) takes the target without the glibc version: clang refuses 'x86_64-linux-gnu.2.34' there
+        cmd[cmd.index('-target') + 1] = ZIG_TARGET.split('.')[0]
+    return subprocess.check_output(cmd, env=cc_env(cc), stderr=subprocess.STDOUT, timeout=30,
                                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
                                    **options)
 
@@ -204,6 +235,8 @@ def compiler_identity(cc):
         commands.append(('target', '-dumpmachine'))
     identity = {name: compiler_output(cc, flag).decode(errors='replace').splitlines()[0] for name, flag in commands}
     identity['driver_sha256'] = module_build.file_hash(shutil.which(cc) or cc)
+    if is_zig(cc):
+        identity['driver'] = 'zig-cc'   # module_compiler_environment: the driver's fingerprint covers its built-in linker
     return identity
 
 
@@ -229,6 +262,78 @@ def read_hints(path):
             try: hints.add(int(line.strip(), 16))
             except ValueError: pass
     return sorted(hints)
+
+
+# ---- Function discovery from the player's own executable (not in the build recipe: a module's identity records its hints) ----
+# The static analysis (codegen.Program.analyze) starts from .eh_frame, symbols, relocations and BL targets. Game update 1.0.5 still
+# left ~28,000 functions to the interpreter every session (indirect calls only: vtables filled at run time, delegates); 99.9 % of
+# those lie in code no known function covers. Two marks find 93.6 % of them in the player's own main executable without playing:
+# the return-address signing / branch-target instructions that open a function (PACIASP, PACIBSP, BTI c / jc) and the first
+# instruction after a known function's end and its padding. They are added as hints (explored, so anything that does not decode
+# as code is dropped) and kept next to the build as <title>.discovered for this exact executable. Nothing of it is distributed.
+DISCOVER_MARKS = (0xd503233f, 0xd503237f, 0xd503245f, 0xd50324df)
+DISCOVER_PADDING = (0x00000000, 0xd503201f)   # zero words, NOP
+
+
+def discovery_key(mods):
+    return ' '.join('%s:%s' % (m.name, bytes(m.build_id).hex()) for m in mods)
+
+
+def discover_entries(prog, mods):
+    """Function starts the analysis did not reach: marks and the starts of uncovered code after padding, outside every known function."""
+    import bisect
+    spans = sorted((f.start, f.addrs[-1]) for f in prog.funcs.values())
+    starts = [x for x, _ in spans]
+
+    def covered(a):
+        i = bisect.bisect_right(starts, a) - 1
+        return i >= 0 and spans[i][0] <= a <= spans[i][1]
+    found = set()
+    for m in mods:
+        t0, n = m.text[0], m.text[1] // 4
+        words = struct.unpack_from('<%dI' % n, m.image, t0)
+        prev_covered = True
+        for i, w in enumerate(words):
+            a = m.base + t0 + 4 * i
+            if w in DISCOVER_PADDING:
+                continue
+            cov = covered(a)
+            if not cov and (w in DISCOVER_MARKS or prev_covered) and (w >> 16):
+                found.add(a)
+            prev_covered = cov
+    return sorted(found)
+
+
+def build_hints(recorded, mods, cache_path, say=lambda s: None):
+    """The hints a build uses: the ones this installation recorded while playing and the functions discovered in its executable
+    (cached in cache_path for this exact executable; the first time costs one more analysis)."""
+    key = discovery_key(mods)
+    found = read_discovered(cache_path, key)
+    if found is None:
+        t0 = time.time()
+        say('Looking for functions the analysis misses...')
+        prog = codegen.Program(mods, recorded)
+        prog.analyze(say)
+        found = discover_entries(prog, mods)
+        write_discovered(cache_path, key, found)
+        say('Discovered functions: %d (%.0fs)' % (len(found), time.time() - t0))
+    else:
+        say('Discovered functions: %d (cached)' % len(found))
+    return sorted(set(recorded) | set(found))
+
+
+def read_discovered(path, key):
+    try:
+        with open(path) as stream:
+            if stream.readline().strip() != '# ' + key:
+                return None
+            return [int(line, 16) for line in stream if line.strip()]
+    except (OSError, ValueError):
+        return None
+
+
+def write_discovered(path, key, entries):
+    write_if_changed(path, '# %s\n%s' % (key, ''.join('%x\n' % e for e in entries)))
 
 
 def generation_environment():
@@ -594,6 +699,7 @@ def main():
     ap.add_argument('--target', choices=['auto', 'win64', 'linux'], default='auto')
     ap.add_argument('--backend', choices=['auto', 'win32', 'x11', 'headless'], default='auto')
     ap.add_argument('--native', action='store_true', help='optimize for THIS processor (-march=native)')
+    ap.add_argument('--no-discover', action='store_true', help="don't add the functions found from the executable's own marks (discover_entries)")
     ap.add_argument('--no-build', action='store_true', help='only generate the C code and copy the game data')
     ap.add_argument('--keep-c', action='store_true', help=argparse.SUPPRESS)   # the C is always kept, for rebuilds
     ap.add_argument('--interp-only', action='store_true', help='(diagnostics) no recompilation, everything interpreted')
@@ -639,7 +745,13 @@ def main():
             return 1
         compiler = compiler_identity(cc)
         flags = extra_cflags(cc, a.native)
-        inputs = orbitals_inputs(source / 'exefs', source / 'romfs', read_hints(outdir / 'Orbitals.hints'),
+        hints = read_hints(outdir / 'Orbitals.hints')
+        if not a.no_discover:
+            try:
+                hints = build_hints(hints, nxloader.load_program(a.input)[0], str(outdir / 'Orbitals.discovered'), say)
+            except (ValueError, OSError):
+                return 1
+        inputs = orbitals_inputs(source / 'exefs', source / 'romfs', hints,
                                  target_win, compiler, flags,
                                  compiler_environment=module_compiler_environment(cc, a.O, target_win, flags, compiler))
         return 0 if saved['inputs'] == inputs and module_build.verified_module(module, saved, inputs['contract']) else 1
@@ -666,6 +778,8 @@ def main():
     hints = read_hints(base + '.hints')
     if hints:
         say('Previous execution hints: %d' % len(hints))
+    if not a.no_discover and not a.interp_only:
+        hints = build_hints(hints, mods, base + '.discovered', say)
     inputs = generation_inputs(a.input, title, a.chunk, a.interp_only, hints, romfs)
     prog = codegen.Program(mods, hints)
     if a.interp_only:

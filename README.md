@@ -3,15 +3,22 @@
 **Liftoff is a native PC port of *Orbitals* for Windows and Linux / Steam Deck, made by static recompilation.**
 Co-op space adventure, split screen, controllers, the game's own rendering — running natively on Vulkan, built on your PC from your own copy.
 
-**v0.1.6** · [Getting started](#getting-started) · [Release notes](docs/RELEASE_NOTES_v0.1.6.md) · [RecompLauncher and Quiver](#recomplauncher-and-quiver) · [Public releases](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases)
+**v0.1.7** · [Getting started](#getting-started) · [Release notes](docs/RELEASE_NOTES_v0.1.7.md) · [RecompLauncher and Quiver](#recomplauncher-and-quiver) · [Public releases](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases)
+
+[![Get it on RecompLauncher](https://recomplauncher.com/assets/press/launcher/badge-dark.svg)](https://recomplauncher.com/game/orbitalspcrecomp)
+[![Verified developer on RecompStore](https://recompstore.com/assets/press/verified-dark.svg)](https://recompstore.com/dev/dimi-sama)
+
+[![Windows setup](https://img.shields.io/badge/Windows-Setup-0078D4?style=for-the-badge)](#windows)
+[![Linux setup](https://img.shields.io/badge/Linux-Setup-1A9FFF?style=for-the-badge&logo=linux&logoColor=white)](#linux)
 
 Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
 
 > [!IMPORTANT]
-> **Upgrading from v0.1.5 requires a one-time recompilation.** v0.1.5 predates build fingerprints, and v0.1.6 changes the generated game code.
-> In the new Liftoff kit, open **Game Files**, select your existing installation folder if prompted, then choose **Check installed code**.
-> Use the same game files. Liftoff keeps your saves, profiles and shader cache. Allow an estimated 20–60 minutes for a full
-> build, or up to 90 minutes on Steam Deck. If the installed module has a matching build fingerprint, Liftoff can apply a quick update.
+> **v0.1.7 requires game update 1.0.5.** To keep playing the base game 1.0.0, use v0.1.6.
+>
+> **Upgrading from v0.1.6 or earlier requires one recompilation.** In the new kit, open **Game Files**, select your existing installation
+> if prompted, and choose **Check installed code**. Liftoff keeps your saves, profiles and compatible shader translations. A compatible
+> module from a v0.1.7 test build can qualify for **Quick update**. A full rebuild usually takes 20–60 minutes, or up to 90 minutes on Steam Deck.
 
 ![Two players in split screen outside the ship, the rainbow curtain behind the bay](docs/images/game-space-coop.jpg)
 
@@ -21,7 +28,29 @@ Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
 > trademarks of their respective owners, used here only to say what this software is compatible with. The screenshots below show the
 > game running with this project; the game's art belongs to its owners.
 
-## What's new in 0.1.6
+## What's new in 0.1.7
+
+- **The Deep Matter Caves door opens.** The laser now draws the cut trail around the door. The fix was checked on the reported checkpoint.
+  [Issue #31](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/31)
+- **Faster out of the box.** The Vulkan validation layer, which v0.1.6 shipped enabled, is off by default (it used about three quarters of the
+  translation thread's time in a heavy scene). Setup also finds about 66,000 game functions the analysis misses, from your own executable.
+  [Issue #45](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45)
+- **Floating-point accuracy.** Fused multiply-add rounds once as on the console, and the helpers follow the console's flush-to-zero and NaN rules.
+- **Display settings while playing.** F10 lists window, TV and 3D resolutions on Windows and Linux. **Keep** and **Revert** are shown during display
+  previews. The menu works in Steam Deck Desktop Mode. Gameplay supports a 70–150% field of view and a wider view at 21:9 and 32:9.
+- **Live upscaling.** Switch between Standard, Sharp and FSR 1 in F10 on Windows and Linux. FSR 1 applies when the window enlarges the game's picture.
+- **Choose GCC or Clang before setup.** GCC is the default. Clang also works on Steam Deck with the prebuilt runtime. **Optimize compiled game**
+  in Liftoff's Tools can rebuild using code paths recorded on your PC and target x86-64-v3 where supported.
+- **Controllers.** A silent device gives up its player slot. With the Xbox layout, A confirms and B goes back. With PlayStation, Cross confirms and Circle goes back.
+  [Issue #34](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/34)
+- **RecompLauncher and Quiver.** Choose Nintendo, Xbox or PlayStation controls for a session. RecompLauncher can reuse compatible game code during setup.
+  [External launcher setup](#recomplauncher-and-quiver)
+- **Installation and saves.** Liftoff previews NUP contents, accepts metadata between the contents table and the file data, and shows the real save date.
+  [Release notes and credits](docs/RELEASE_NOTES_v0.1.7.md)
+
+Temporal FSR, DLSS and frame generation are planned for a future version.
+
+## What was new in 0.1.6
 
 - **Quick updates.** Liftoff checks the installed module before updating and shows **Quick update** or **Recompilation required**.
   Compatible updates keep `Orbitals_code.dll` or `Orbitals_code.so` in place. When a new module is needed, GCC can reuse matching
@@ -29,15 +58,14 @@ Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
   [Updating an installation](launcher/README.md#updating-an-installation)
 - **Liftoff launcher.** Navigate with a controller, change settings that save automatically, stop supported background tasks, and
   add Liftoff to Steam. The refreshed interface scales on high-DPI displays.
-- **Install from your `.nup`.** Liftoff and RecompLauncher Easy Setup accept NUP v1 archives that contain the base game, including
-  archives with a bundled update or DLC. Setup extracts the base game's ExeFS and RomFS. You can also install from an extracted folder.
+- **Install from your `.nup`.** Liftoff and RecompLauncher Easy Setup accept NUP v1 archives that contain the base game with the 1.0.5
+  update (from v0.1.7 the only supported version), including archives with DLC. Setup extracts the base game's ExeFS and RomFS. You can also install from an extracted folder.
   [External launcher setup](#recomplauncher-and-quiver)
 - **Portable and moved installations.** Create `portable.txt` next to Liftoff or its AppImage to store profiles, saves and the shader
   cache in `portable-data/`. When a move breaks the links to your extracted game, Liftoff can reconnect the original files and keep a
   compatible module. [Launcher guide](launcher/README.md#install-and-play)
-- **Windows setup.** The installer verifies the downloaded Python package and opens it with .NET's ZIP support, fixing the extraction
-  failure when GNU tar is first on `PATH`. If Python rejects the TLS certificate for a build-tool download with a pinned checksum,
-  the installer can retry with Windows curl and verify the checksum before using the file. [Issue #1](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/1)
+- **Windows setup.** The installer verifies the downloaded Python package and extracts it with .NET's ZIP support. Build-tool downloads
+  with pinned checksums can retry with Windows curl if Python rejects the TLS certificate.
 - **Windows launches from deep folders.** The runtime can open long RomFS paths in the session folders created when launching through
   RecompLauncher and Quiver. Both Windows launchers reached the title screen with the fix, with Quiver launching through Liftoff.
 - **TV resolution and ultrawide.** The default output is 1080p. TV mode offers up to 2160p at 16:9, experimental 2560×1080 and 3440×1440
@@ -49,27 +77,30 @@ Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
   per player with a motion-capable SDL3 controller. [PlayStation screenshot](#playstation-button-prompts) · [Button layouts](docs/BUTTON_LAYOUT.md) · [Gyro guide](docs/gyro.md)
 - **Vulkan rendering and diagnostics.** The runtime includes fixes for NVIDIA cockpit flashes and hull outlines, expanded shader
   precision handling, and targeted buffer robustness on RADV GFX10. It keeps GPU write-back snapshots alive until completion and offers
-  optional device-local snapshots, off by default. Reports include the driver, Mesa version when available, subgroup sizes and renderer
-  options. [Vulkan write-backs](docs/vulkan-writeback.md) · [NVN replay comparison](TEST-ISSUE11.md)
-- **RDNA1 loading and rendering.** On RADV NAVI10 and NAVI14, the runtime requests 32-lane subgroups for fragment shaders and the three
-  particle-sort compute passes. The fix was validated on an RX 5700 XT in two short sessions. **Settings → General → Diagnostics** offers
-  a **GPU write-back comparison** switch (`wb_gpu`) that applies on the next launch. [Issue #7](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/7)
+  device-local snapshots on qualifying NVIDIA cards on Windows. Linux uses host snapshots by default. Reports include the driver,
+  Mesa version when available, subgroup sizes and renderer options. [Vulkan write-backs](docs/vulkan-writeback.md) · [NVN replay comparison](TEST-ISSUE11.md)
+- **RDNA1 support.** On RADV NAVI10 and NAVI14, the runtime requests 32-lane subgroups for fragment shaders and the three particle-sort compute
+  passes. **Settings → General → Diagnostics** offers a **GPU write-back comparison** switch (`wb_gpu`) that applies on the next launch.
 
 ## Issue status
 
-These statuses describe v0.1.6. Follow the linked issues for reports from other configurations.
+Open reports and changes included in v0.1.7. Follow the linked issues for reports from other configurations.
 
-| Issue | Status in v0.1.6 | Details |
+| Issue | Status in v0.1.7 | Details |
 |---|---|---|
-| [#1 · Windows Python setup](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/1) | Fixed | The installer verifies and extracts the Python package using .NET ZIP support. |
-| [#8 · Ultrawide and update feedback](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/8) | Implemented | Experimental native 21:9 and 32:9 output are available. Feedback in this thread also led to quick updates. |
-| [#13 · Moved game folders](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/13), [#14 · Portable data](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/14) | Implemented | Liftoff reconnects missing game-data links and supports portable profiles, saves and shader cache. GitHub tracks the follow-up in #14. |
-| [#2 · NVIDIA flashes and hull outlines](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/2) | Fix included, follow-up open | The original patch was tested on RTX 4090 and confirmed on RTX 4060. A preview tester still reports glitches on RTX 4080. [RTX 4080 report](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/2#issuecomment-7211432335) |
-| [#7 · RX 5700 XT loading crash](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/7) | Fixed | xTuniKx verified the loading, rendering and cinematic skip fixes on an RX 5700 XT in two short sessions, with GPU write-back comparison on and off. |
-| [#15 · RX 9070 XT contours and prompts](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/15) | Awaiting confirmation | The shader precision change applies to vertex and fragment shaders. Contours and missing door prompts need separate checks on the reported GPU. |
-| [#11 · Low frame rate](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11) | Investigating | The diagnostic runner compares replay and fence-wait modes. A performance improvement on the reported setup still needs confirmation. |
-| [#4 · Startup logo colours](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/4) | Open | The startup logos can still show incorrect colours. |
-| [#9 · Native PS5 port](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/9) | Closed | The project targets Windows and Linux, including Steam Deck. |
+| [#31 · Deep Matter Caves door](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/31) | Fixed | The door opens on the reporter's checkpoint. |
+| [#45 · Validation layer on by default](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45) | Fixed | Validation is off by default. |
+| [#33 · Low frame rate on RTX 5070 Ti](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/33) | Awaiting confirmation | Frame rates on the reported PC still need to be measured. |
+| [#47 · Reactor cassette glitches](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/47) | Awaiting confirmation | A float colour written into an integer target now keeps its bits. The reactor cassette mission still needs a retest. |
+| [#34 · Controllers do nothing](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/34) | Detection confirmed | The reporter tested six controllers. The updated Xbox and PlayStation menu buttons still need a retest on their hardware. |
+| [#28 · NUP metadata](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/28) | Fixed | Metadata between the table of contents and the file data is accepted. |
+| [#22 · Shader decoder](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/22) | Awaiting confirmation | Downloads are retried and verified. The reported CachyOS installation still needs a retest. |
+| [#35 · Freeze after the first cutscene (RX 9070 XT)](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/35) | Open | The cause is not found. Reports now record where the GPU stops. |
+| [#36 · Audio](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/36) | Open | Gaps and distortion are being investigated; the output reopens a stalled device. |
+| [#8 · Ultrawide and update feedback](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/8) | Implemented | Native 21:9 and 32:9 output with a Hor+ gameplay camera and centred menus. Feedback in this thread also led to quick updates. |
+| [#11 · Low frame rate](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11) | Awaiting confirmation | Validation is off by default and the diagnostic runner compares replay and fence-wait modes. A performance improvement on the reported setup still needs confirmation. |
+| [#4 · Startup logo colours](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/4) | Resolved in v0.1.7 | The required game update 1.0.5 supplies the corrected startup movie. |
+| [#23 · Optional FPS counter](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/23) | Implemented in v0.1.7 | The counter can be toggled and moved between corners from F10 on Windows and Linux. |
 
 The campaign opening reached playable co-op on an RTX 5070 Laptop and on Steam Deck. The successful Deck session used VSync off.
 The Debian launcher and native runtime checks used synthetic game data. [Known issues from earlier builds](KNOWN_ISSUES.md)
@@ -88,22 +119,29 @@ The Debian launcher and native runtime checks used synthetic game data. [Known i
   precision work for AMD builds on that patch. KingsmanZer0 also reported the startup logo colours. **`youdeend3`** reported the ship
   rendering glitches, **`rodrigeoBR`** confirmed the original patch on RTX 4060, and **`gabriel26101995-art`** reported the remaining glitch on RTX 4080.
   **`slimx`** pointed to **`pete842`**'s shared-memory work in Lichii.
-  [Patch and diagnosis](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/2#issuecomment-7183991749) ·
-  [RTX 4060 confirmation](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/2#issuecomment-7213530322) · [Lichii PR #2082](https://github.com/zortos293/Lichii/pull/2082) ·
-  [Issue #4](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/4)
+  [Lichii PR #2082](https://github.com/zortos293/Lichii/pull/2082) · [Issue #4](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/4)
 - **`justifun`** reported the Python setup failure. **`asdad3mgg-boop`** requested ultrawide and explained how recurring rebuilds made
   updates impractical. **Trasterin** reported the broken links after moving an installation and proposed portable data.
-  [Issue #1](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/1) · [Update feedback](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/8#issuecomment-7210859167) ·
-  [Issue #13](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/13) · [Issue #14](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/14)
+  [Update feedback](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/8#issuecomment-7210859167)
 - **`lustrousdragon`** offered to test 32:9 at 5120×1440 and suggested 3840×1080 as a lower-resolution option.
   [Issue #8 · Testing offer](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/8#issuecomment-7214740602) ·
   [Issue #8 · 3840×1080 suggestion](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/8#issuecomment-7215991143)
 - **`xTuniKx`** tested every RDNA1 build and validated the fix on an RX 5700 XT. They shared the crash and validation logs.
   **Grazorus** provided diagnostics for the low-frame-rate report, and **`mayacaalahussle-cmd`** reported the RX 9070 XT contours and missing prompts.
-  [Issue #7](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/7) · [Issue #11](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11) ·
-  [Issue #15](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/15)
+  [Issue #11](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11)
 
-[Release notes for v0.1.6](docs/RELEASE_NOTES_v0.1.6.md) · [Previous release notes](docs/RELEASE_NOTES_v0.1.5.md).
+- **`pherrymason`** fixed the installation folder picker, added the NUP preview and the launcher checks, kept command pool memory at reset on AMD's
+  Windows driver and fixed the save dates, and **`mario841859784`** fixed the NUP metadata offsets.
+  [PR #25](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/25) · [PR #26](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/26) · [PR #27](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/27) ·
+  [PR #30](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/30) · [PR #37](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/37) · [PR #46](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/46)
+- **`overling`** found and measured the validation layer that v0.1.6 shipped enabled. **`Gertjan777`** reported the Deep Matter Caves door with a
+  checkpoint and a detailed reproduction. **`ViniciusStanula`** gathered diagnostics for the RX 9070 XT freeze.
+  [Issue #45](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45) · [Issue #31](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/31) · [Issue #35](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/35)
+- **`Gustavoxmv`**, **`ShayneVi`**, **`Kendoismebutmaybenot`**, **`gsorrelm`**, **`slimx`**, **`rodrigeoBR`**, **`xxpenetratorxx12-source55`** and **`nyle1910`** reported problems
+  with the reactor cassette mission, controllers, performance, the grappling hook, shader preparation, NUP installations and audio. The full list is in the
+  [v0.1.7 release notes](docs/RELEASE_NOTES_v0.1.7.md#credits).
+
+[Release notes for v0.1.7](docs/RELEASE_NOTES_v0.1.7.md) · [v0.1.6](docs/RELEASE_NOTES_v0.1.6.md) · [v0.1.5](docs/RELEASE_NOTES_v0.1.5.md).
 
 ## Screenshots
 
@@ -148,7 +186,9 @@ The demos are drawn by the launcher itself, in the spirit of the 90s demoscene �
 
 ## Getting started
 
-You need your own copy as a NUP v1 archive containing the base game or a folder with `exefs/` and `romfs/`, 16 GB of RAM, a Vulkan 1.3 GPU,
+From v0.1.7 the supported game version is **update 1.0.5**: a NUP v1 archive with the base game and the 1.0.5 update, or a folder with
+`exefs/` and `romfs/` with the update applied. The base game 1.0.0 alone is refused at setup; to keep playing 1.0.0, stay on v0.1.6. Saves
+belong to the Liftoff profile, so installing 1.0.5 keeps them. You also need 16 GB of RAM, a Vulkan 1.3 GPU,
 and an internet connection for the initial tool downloads. Allow about 5 GB for the build, plus room for the extracted game when
 installing from a `.nup`. Liftoff lets you choose the installation folder. [Launcher guide](launcher/README.md#install-and-play)
 
@@ -158,8 +198,8 @@ To update an installation you already have, open the new kit and follow [Updatin
 
 1. Extract the Windows x64 ZIP for your version into an empty folder. [Public releases](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases)
 2. Double-click **`Orbitals-Launcher.bat`** (it needs Python 3.12+ with Tk and offers to install it with winget if it is missing).
-3. Open **SET UP ORBITALS**, choose your `.nup` containing the base game or the folder with `exefs/` and `romfs/`, then select **INSTALL**. Liftoff
-   downloads the build tools from their official servers, verifies their pinned SHA-256 checksums and recompiles your copy locally.
+3. Open **SET UP ORBITALS** and choose your `.nup` containing the base game and its 1.0.5 update, or your updated `exefs/` and `romfs/` folder.
+   Choose **GCC** or **Clang** under **Game-code compiler**, then select **INSTALL**. Liftoff verifies the build tools and compiles your copy locally.
 4. **Prepare now** on the card about the shaders (recommended), then **PLAY**. Plug in a second controller for co-op.
 
 To install from an extracted game folder without the launcher, run these commands from the kit directory.
@@ -174,25 +214,22 @@ powershell -ExecutionPolicy Bypass -File games\Orbitals\Play-Orbitals.ps1
 Extract the Linux x64 archive for your version and open **`Orbitals-Launcher.sh`**. If your release includes an AppImage, make that
 file executable and open it. The AppImage copies the kit to `~/.local/share/OrbitalsPCRecomp/` on its first start.
 
-Either way, the recompile needs **gcc**, **SPIRV-Tools** and the **.NET 10 runtime** from your distribution, and a Vulkan driver. If one
-is missing, the launcher names the packages for your distribution (apt, dnf, pacman, zypper) and puts the install command in your
-clipboard. Details: [BUILDING.md § On Linux](BUILDING.md#on-linux).
+Choose **GCC** or **Clang** before setup. Clang uses a verified download of Zig. For shader translation, install **SPIRV-Tools** and
+the **.NET 10 runtime**. The launcher shows the package names for your distribution. [Linux build guide](BUILDING.md#on-linux)
 
 ### Steam Deck
 
-Open the Linux kit in Desktop Mode. A quick runtime update works with the existing module. When a rebuild is required, use a Deck
-with the Linux build tools already set up or compile on a PC and copy the result. Follow [the Steam Deck build guide](BUILDING.md#linux--steam-deck),
-then start `orbitals-deck.sh` from Desktop Mode or add it to Steam as a non-Steam game. The **Performance** preset uses 720p internal 3D.
+Open the Linux kit in Desktop Mode. Choose **Clang** to compile your copy on the Deck with the included runtime. You can also reuse a compatible
+module. The **Performance** preset uses 720p internal 3D, and **3D resolution** can be changed in F10. Demanding co-op scenes can run below 30 FPS.
+[Steam Deck build guide](BUILDING.md#linux--steam-deck)
 
 ## RecompLauncher and Quiver
 
-**RecompLauncher.** The kit includes a `recomplauncher.json` manifest with **Easy Setup** and **Play**. When Easy Setup asks for
-your game files, select the `.nup` containing the base game or the extracted folder containing `exefs/` and `romfs/`. It checks whether the installed module can be
-reused and recompiles your copy when needed. Shader preparation is optional. [RecompLauncher setup](launcher/README.md#external-launchers)
+**RecompLauncher.** In **Easy Setup**, choose your game files with update 1.0.5 and optionally enable **Compile with Clang** and
+**Prepare the shaders**. Easy Setup reuses an installed module when it is compatible. [RecompLauncher setup](launcher/README.md#external-launchers)
 
-**Quiver.** With a version that reads the kit's play manifest, **Play** opens Liftoff when setup is needed. After setup, **Play**
-starts the selected installation. You can also add Liftoff as a local program using `Orbitals-Launcher.bat` on Windows or
-`Orbitals-Launcher.sh` or the AppImage on Linux and Steam Deck. Then choose **Play** inside Liftoff.
+**Quiver.** With a version that reads the kit's play manifest, **Play** opens Liftoff when setup is needed. Pick your compiler there.
+After setup, **Play** starts the selected installation. Both frontends can pass a controller layout for that session.
 [Quiver setup](launcher/README.md#external-launchers)
 
 ## Status
@@ -206,14 +243,14 @@ starts the selected installation. You can also add Liftoff as a local program us
 | 60 FPS mode | **experimental** | **experimental** | not recommended |
 | Online / LAN play | no | no | no |
 
-Performance still varies by scene, hardware and settings. In one v0.1.6 preview test on an RTX 3060 with a Ryzen 7 5800X,
-the game ran at roughly 25–30 FPS. We are continuing to work on frame rate and frame pacing, especially in demanding co-op scenes.
+Performance varies by scene, hardware and settings. In a scripted 1080p co-op test on an RTX 5070 Laptop GPU, the median increased from
+54.7 to 58.8 FPS. On Steam Deck, demanding co-op in Desktop Mode can dip below 30 FPS and still have audio gaps.
 
 [Rendering checks by GPU](GRAPHICS_ACCURACY.md)
 
 ## How it works
 
-The game's ARM64 code (ExeFS) is translated to C and compiled with GCC into a native module (`Orbitals_code.dll` / `.so`). A C
+The game's ARM64 code (ExeFS) is translated to C and compiled with GCC or Clang into a native module (`Orbitals_code.dll` / `.so`). A C
 runtime emulates the console's operating system services; the game's graphics API calls (NVN2) are replayed with **Vulkan**, and its
 GPU shaders are translated to SPIR-V (a Ryujinx-derived translator on .NET), ahead of time with **Prepare shaders** or as the game first
 uses them. The game's data (RomFS) is read as it is from your copy. Unreal Engine, its audio (Wwise) and its movies (Bink) run as the
@@ -233,7 +270,7 @@ window mode, 3D resolution, volume, keyboard player, mouse camera and vibration 
 | Output size, window / borderless | SETTINGS → GRAPHICS, `SWR_WINDOW_SIZE=WxH`, `--fullscreen` | the picture scaled to the window, never a change of 3D resolution |
 | Ultrawide stretch | SETTINGS → GRAPHICS → Display, `NXRT_VK_STRETCH_WIDE=1` | experimental horizontal stretch to fill a wider window, off by default |
 | VSync | SETTINGS → GRAPHICS, `NXRT_VK_PRESENT=fifo|immediate` | |
-| Upscale filter | `NXRT_VK_UPSCALE=standard|sharp|fsr1` | FSR 1 EASU when the window is larger than the picture |
+| Upscale filter | SETTINGS → GRAPHICS or F10 → Upscaling filter | Standard, Sharp, or FSR 1 EASU when the picture is enlarged |
 | Keyboard player, volume | `keyboard_player=1|2`, `SWR_AUDIO_VOLUME=0..100` | |
 | GPU write-back comparison | SETTINGS → GENERAL → Diagnostics | On compares write-backs on the GPU. Off compares them on the CPU. |
 

@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from . import VERSION, code_update, nup
-from .core import (DATA, DEFAULT_SETTINGS, LOG, InstallationLinksMissing, LauncherError, Profiles, atomic_output, build_ids,
+from .core import (DATA, DEFAULT_SETTINGS, LOG, WINDOWS, InstallationLinksMissing, LauncherError, Profiles, atomic_output, build_ids,
                    carry_saves, detect_installation, finish_session, install_fraction, installation, instance_lock,
                    json_bytes, launch, prepare_shaders, read_local, repair_installation, safe_entry,
                    setup_log, setup_logging, shader_preparation, stage_install)
@@ -44,20 +44,32 @@ def require_managed(folder):
         raise LauncherError(f"This folder is not a RecompLauncher installation. Choose a different data folder. {folder}")
 
 
+def rename_installation(source, destination):
+    # Windows can briefly lock a newly built directory while scanning its files.
+    for attempt in range(5):
+        try:
+            source.rename(destination)
+            return
+        except PermissionError as error:
+            if not WINDOWS or getattr(error, "winerror", None) not in {5, 32, 33} or attempt == 4:
+                raise
+            time.sleep(0.25)
+
+
 def recover_installation(game_dir):
     previous = game_dir.with_name(PREVIOUS)
     if not os.path.lexists(previous):
         return
     require_managed(previous)
     if not os.path.lexists(game_dir):
-        previous.rename(game_dir)
+        rename_installation(previous, game_dir)
         return
     require_managed(game_dir)
     # Both directories exist only after the prepared build was published. Python's rmtree
     # unlinks NTFS junctions instead of walking into the player's game files.
     try:
         with tempfile.TemporaryDirectory(prefix=".orbitals-retired-", dir=game_dir.parent) as work:
-            previous.rename(Path(work) / "Orbitals")
+            rename_installation(previous, Path(work) / "Orbitals")
     except OSError:
         LOG.warning("event=managed_previous_build_cleanup_failed", exc_info=True)
 
@@ -67,12 +79,12 @@ def publish(staged, game_dir):
     replaced = os.path.lexists(game_dir)
     if replaced:
         require_managed(game_dir)
-        game_dir.rename(previous)
+        rename_installation(game_dir, previous)
     try:
-        staged.rename(game_dir)
+        rename_installation(staged, game_dir)
     except OSError:
         if replaced:
-            previous.rename(game_dir)
+            rename_installation(previous, game_dir)
         raise
     recover_installation(game_dir)
 
@@ -102,6 +114,7 @@ def shaders(game, profiles):
 
 def prepare(args, game_dir, profiles):
     games = game_dir.parent
+    clang = None if args.compiler is None else args.compiler == "clang"
     info = build_info(game_dir)
     given = args.game or info.get("source")
     if not given:
@@ -143,7 +156,7 @@ def prepare(args, game_dir, profiles):
         else:
             if not source.is_file():
                 raise LauncherError("Choose a readable .nup file containing the base game.")
-            revision = nup.base_fingerprint(source)
+            revision = nup.game_fingerprint(source)
         source_info["nup_base"] = revision
         matching = (current and info.get("nup_base") == revision
                     and current.exefs == game_dir / DATA / "exefs" and current.romfs == game_dir / DATA / "romfs")
@@ -175,7 +188,7 @@ def prepare(args, game_dir, profiles):
             return 0
         progress(0, choice)
         try:
-            updated = code_update.apply(current, choice, install_dir=games, on_progress=step,
+            updated = code_update.apply(current, choice, install_dir=games, on_progress=step, clang=clang,
                                         managed={"release": VERSION, "ids": current.ids, **source_info})
         except LauncherError:
             setup_tail(games)
@@ -194,8 +207,9 @@ def prepare(args, game_dir, profiles):
         destination = Path(work) / "Orbitals"
         try:
             staged = stage_install(source, destination, install_dir=games, local=profiles.root, on_progress=step,
-                                   from_nup=from_nup, on_extract=extracting)
-            if from_nup and nup.base_fingerprint(source) != source_info["nup_base"]:
+                                   from_nup=from_nup, on_extract=extracting, reuse_game=current if from_nup else None,
+                                   clang=bool(clang))
+            if from_nup and nup.game_fingerprint(source) != source_info["nup_base"]:
                 raise LauncherError("The NUP changed during installation. Choose it again and retry.")
         except LauncherError:
             setup_tail(games)
@@ -264,12 +278,13 @@ def main(argv, *, open_liftoff=None):
     parser.add_argument("--data", type=Path, default=os.environ.get("RECOMPLAUNCHER_DATA") or None,
                         help="RecompLauncher data folder")
     parser.add_argument("--shaders", action="store_true", help="prepare the shaders after building")
+    parser.add_argument("--compiler", choices=("gcc", "clang"), help="choose the compiler if game code needs to be built")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="change a setting for this session")
     args = parser.parse_args(argv)
     if args.data is None:
         parser.error("--data or RECOMPLAUNCHER_DATA is required")
-    if (args.play and (args.game or args.shaders)) or (args.prepare and args.set):
-        parser.error("--game and --shaders are for --prepare, and --set is for --play")
+    if (args.play and (args.game or args.shaders or args.compiler)) or (args.prepare and args.set):
+        parser.error("--game, --shaders and --compiler are for --prepare, and --set is for --play")
     data = args.data.resolve()
     local = data / "launcher"
     game_dir = data / "games" / "Orbitals"

@@ -17,6 +17,7 @@ def liftoff(argv=None):
     parser = argparse.ArgumentParser(description="Orbitals Recomp Launcher")
     parser.add_argument("--data-dir", type=Path, help="local folder of the profiles")
     parser.add_argument("--game-dir", type=Path, help="select an Orbitals installation")
+    parser.add_argument("--runtime-override", type=Path, help="run a compatible development runtime for this Liftoff session")
     parser.add_argument("--portable-kit", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     sharp_windows()
@@ -40,7 +41,7 @@ def liftoff(argv=None):
                                    "Choose No to start with a new portable profile.", parent=root):
                 migrate_portable_data(default, local, kit)
         with instance_lock(local), setup_logging(local):
-            app = Launcher(root, local, args.game_dir, kit=kit)
+            app = Launcher(root, local, args.game_dir, kit=kit, runtime_override=args.runtime_override)
             root.deiconify()
             root.mainloop()
         if getattr(app, "next_kit", None):

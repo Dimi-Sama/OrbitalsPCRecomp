@@ -4,6 +4,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import module_build as build
@@ -60,6 +61,9 @@ class CodeUpdateTest(unittest.TestCase):
                      self.game_dir / "Orbitals.ini", self.module, build.manifest_path(self.module)]
         for path in untouched[:4]:
             path.write_bytes(path.name.encode())
+        hints = self.game_dir / "Orbitals.hints"
+        hints.write_text("8012340\n", encoding="ascii")
+        untouched.append(hints)
         before = {path: (path.stat(), path.read_bytes()) for path in untouched}
         self.assertEqual(update.plan(self.game), update.FAST)
         updated = update.apply(self.game, update.FAST)
@@ -72,9 +76,49 @@ class CodeUpdateTest(unittest.TestCase):
             self.assertTrue(os.path.samestat(path.stat(), info))
             self.assertEqual(path.read_bytes(), contents)
 
+    def test_runtime_override_uses_a_session_copy_and_checks_its_contract(self):
+        self.stamp()
+        previous = self.game.exe.read_bytes()
+        profiles = core.Profiles(self.root / "profiles")
+        real_popen = core.subprocess.Popen
+        started = []
+
+        def start(args, **options):
+            if Path(args[0]).name == core.EXE:
+                started.append(Path(args[0]))
+                return SimpleNamespace(pid=123)
+            return real_popen(args, **options)
+
+        with patch.object(core.subprocess, "Popen", side_effect=start):
+            _, run = core.launch(self.game, profiles, runtime_override=self.runtime)
+        self.assertEqual(started, [run / core.EXE])
+        self.assertEqual((run / core.EXE).read_bytes(), self.runtime.read_bytes())
+        self.assertEqual(self.game.exe.read_bytes(), previous)
+        self.assertFalse(os.path.samestat((run / core.EXE).stat(), self.game.exe.stat()))
+        self.write_runtime(self.runtime, "wrong", "e" * 64)
+        with patch.object(core.subprocess, "Popen", side_effect=start):
+            with self.assertRaisesRegex(core.LauncherError, "incompatible"):
+                core.launch(self.game, profiles, runtime_override=self.runtime)
+        self.assertEqual(started, [run / core.EXE])
+
     def test_legacy_and_codegen_changes_force_recompilation(self):
         self.assertEqual(update.plan(self.game), update.RECOMPILE)
         self.stamp(contract="e" * 64)
+        self.assertEqual(update.plan(self.game), update.RECOMPILE)
+
+    @unittest.skipIf(core.WINDOWS, "Linux Clang builds")
+    def test_native_clang_module_can_be_reused(self):
+        self.stamp(compiler={"driver": "zig-cc", "version": "Clang test"}, compiler_environment="test")
+        self.assertEqual(update.plan(self.game), update.FAST)
+
+    @unittest.skipIf(core.WINDOWS, "Linux cross builds")
+    def test_cross_build_still_checks_the_cross_recipe(self):
+        recipe = build.source_hash(("tools/steamdeck/cross/build.py",))
+        options = sw.module_options("gcc", sw.DEFAULT_OPT, False, ())
+        compiler = {"driver": "zig-cc", "version": "cross test"}
+        self.stamp(compiler=compiler, options=options | {"cross_recipe": recipe})
+        self.assertEqual(update.plan(self.game), update.FAST)
+        self.stamp(compiler=compiler, options=options | {"cross_recipe": "old recipe"})
         self.assertEqual(update.plan(self.game), update.RECOMPILE)
 
     def test_tools_can_be_updated_with_the_same_runtime_binary(self):

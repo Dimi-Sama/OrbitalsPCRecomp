@@ -24,6 +24,7 @@ param(
   [switch]$CopyData,
   [switch]$RebuildRuntime,
   [switch]$RebuildCode,
+  [switch]$Clang,   # compile the game code with Clang (zig cc, downloaded once, SHA-256 checked): about 2-3x faster, same speed in game
   [switch]$Rebuild,
   [string[]]$ShaderCaptures,
   [string]$GameDir  # optional output folder for a staged launcher import; toolchain stays in InstallDir
@@ -71,6 +72,12 @@ $runtime = Join-Path $repo 'bin\runtime_win64_win32.exe'
 Push-Location $repo
 try {
   $compiler = Join-Path $gbin 'x86_64-w64-mingw32-gcc.exe'
+  if ($Clang) {
+    $zig = Join-Path $repo 'tools\linux-cross\zig-x86_64-windows-0.15.2\zig.exe'
+    if (-not (Test-Path -LiteralPath $zig)) { & $py -B -I (Join-Path $repo 'tools\linux-cross\fetch_zig.py'); Check 'fetch_zig.py (Clang)' }
+    $compiler = $zig
+    Write-Host "  game code compiler: Clang ($zig)"
+  }
   & $py -B switchrecomp.py --check-runtime $runtime
   if ($Rebuild -or $RebuildRuntime -or $LASTEXITCODE) {
     & $py -B tools\build_nvn.py --jobs $Jobs; Check 'tools\build_nvn.py'

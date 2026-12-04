@@ -46,7 +46,9 @@ int swr_audio_volume(void){ return __atomic_load_n(&host_volume_percent,__ATOMIC
 void swr_audio_volume_set(int percent){
   if(percent>=0 && percent<=100) __atomic_store_n(&host_volume_percent,percent,__ATOMIC_RELAXED);
 }
-static PMutex host_lock,queue_lock; static int host_ready,host_tried;
+static PMutex host_lock,queue_lock; static int host_ready;
+static u64 host_retry_at;
+static unsigned host_recoveries;
 static SwrAudioQueue output_queue;
 static int host_stop,worker_running;
 int g_opt_audio_slowdown=1;
@@ -61,27 +63,58 @@ static int host_open(void){ WAVEFORMATEX f; memset(&f,0,sizeof f); f.wFormatTag=
   if(r){ WARN("audio: waveOutOpen failed (%u), keeping audio timing without output\n",(unsigned)r); return 0; }
   for(int i=0;i<HOST_N;i++){ memset(&hdr[i],0,sizeof hdr[i]); hdr[i].lpData=(LPSTR)host_pcm[i]; hdr[i].dwBufferLength=sizeof host_pcm[i];
     if(waveOutPrepareHeader(device,&hdr[i],sizeof hdr[i])){ device_close(); return 0; }}
-  LOG("audio: Windows waveOut, 48000 Hz stereo PCM16 enabled\n"); return 1;
+  host_next=0;
+  UINT index;
+  WAVEOUTCAPSW caps;
+  char name[128]="default device";
+  if(!waveOutGetID(device,&index) && !waveOutGetDevCapsW(index,&caps,sizeof caps))
+    WideCharToMultiByte(CP_UTF8,0,caps.szPname,-1,name,sizeof name,NULL,NULL);
+  LOG("audio: Windows waveOut, device %s, 48000 Hz stereo PCM16, %u frames per buffer\n",name,(unsigned)SWR_AUDIO_FRAMES);
+  return 1;
 }
 #else
 /* SDL2 is optional and loaded at run time, same as the linux controller backend */
 typedef struct { int freq; u16 format; u8 channels,silence; u16 samples,padding; u32 size; void(*callback)(void*,u8*,int); void* userdata; } AudioSpec;
-static void* sdl_lib; static u32 device;
+static void* sdl_lib; static u32 device; static int sdl_ready;
 static struct { int(*init)(u32); u32(*open)(const char*,int,const AudioSpec*,AudioSpec*,int); void(*pause)(u32,int); int(*queue)(u32,const void*,u32); u32(*queued)(u32); void(*close)(u32); const char*(*error)(void); } sdl;
 static void device_close(void){ if(device) sdl.close(device); device=0; }
 static int host_open(void){ setenv("SDL_NO_SIGNAL_HANDLERS","1",0);   /* SIGTERM keeps its default action (backend_x11.c) */
-  sdl_lib=dlopen("libSDL2-2.0.so.0",RTLD_NOW|RTLD_LOCAL); if(!sdl_lib) sdl_lib=dlopen("libSDL2.so",RTLD_NOW|RTLD_LOCAL); if(!sdl_lib){ WARN("audio: SDL2 not available\n"); return 0; }
+  if(!sdl_lib) sdl_lib=dlopen("libSDL2-2.0.so.0",RTLD_NOW|RTLD_LOCAL);
+  if(!sdl_lib) sdl_lib=dlopen("libSDL2.so",RTLD_NOW|RTLD_LOCAL);
+  if(!sdl_lib){ WARN("audio: SDL2 not available\n"); return 0; }
+  if(!sdl_ready){
 #define SYM(field,name) do{*(void**)(&sdl.field)=dlsym(sdl_lib,name);if(!sdl.field)return 0;}while(0)
   SYM(init,"SDL_InitSubSystem"); SYM(open,"SDL_OpenAudioDevice"); SYM(pause,"SDL_PauseAudioDevice"); SYM(queue,"SDL_QueueAudio"); SYM(queued,"SDL_GetQueuedAudioSize"); SYM(close,"SDL_CloseAudioDevice"); SYM(error,"SDL_GetError");
 #undef SYM
-  AudioSpec want={0}; want.freq=48000; want.format=0x8010; want.channels=2; want.samples=1024;
-  if(sdl.init(0x10) || (device=sdl.open(NULL,0,&want,NULL,0))==0){ WARN("audio: SDL2 output failed: %s\n",sdl.error()); return 0; }
-  sdl.pause(device,0); LOG("audio: SDL2, 48000 Hz stereo PCM16 enabled\n"); return 1;
+    if(sdl.init(0x10)){ WARN("audio: SDL2 init failed: %s\n",sdl.error()); return 0; }
+    sdl_ready=1;
+  }
+  AudioSpec want={0}, actual={0}; want.freq=48000; want.format=0x8010; want.channels=2; want.samples=1024;
+  device=sdl.open(NULL,0,&want,&actual,0);
+  if(!device){ WARN("audio: SDL2 output failed: %s\n",sdl.error()); return 0; }
+  sdl.pause(device,0);
+  LOG("audio: SDL2, default device, %d Hz %u channels PCM16, %u frames per period\n",
+      actual.freq,(unsigned)actual.channels,(unsigned)actual.samples);
+  return 1;
 }
 #endif
+static void host_lost(const char* reason){
+  WARN("audio: %s. Reopening the default device.\n",reason);
+  device_close();
+  host_ready=0;
+  host_retry_at=plat_ns()+1000000000ull;
+}
 static void host_write(const float* samples,unsigned frames){
   if(!frames || frames>SWR_AUDIO_FRAMES) return;
-  pm_lock(&host_lock); if(!host_tried){ host_tried=1; host_ready=host_open(); }if(!host_ready){ pm_unlock(&host_lock); return; }
+  pm_lock(&host_lock);
+  u64 now=plat_ns();
+  if(!host_ready && now>=host_retry_at && !audio_stopping()){
+    host_ready=host_open();
+    host_retry_at=now+5000000000ull;
+    if(host_ready) LOG("audio: default output reopened (recovery %u)\n",++host_recoveries);
+  }
+  if(!host_ready || audio_stopping()){ pm_unlock(&host_lock); return; }
+  u64 deadline=plat_ns()+500000000ull;
 #if defined(_WIN32)
   unsigned k=host_next; WAVEHDR* h=&hdr[k];
   /* the output worker holds on to this packet until the device has a free slot. with a low latency source only
@@ -90,12 +123,16 @@ static void host_write(const float* samples,unsigned frames){
     unsigned busy=0; for(int i=0;i<HOST_N;i++) if((hdr[i].dwFlags&WHDR_INQUEUE) && !(hdr[i].dwFlags&WHDR_DONE)) busy++;
     int slot_busy=(h->dwFlags&WHDR_INQUEUE) && !(h->dwFlags&WHDR_DONE);
     if((!slot_busy && busy<__atomic_load_n(&host_inflight,__ATOMIC_RELAXED)) || audio_stopping()) break;
+    if(plat_ns()>=deadline){ host_lost("waveOut stopped consuming output"); pm_unlock(&host_lock); return; }
     plat_sleep_ns(1000000);
   }
   if(audio_stopping()){ pm_unlock(&host_lock); return; }
   i16* dst=host_pcm[k];
 #else
-  while(sdl.queued(device)>48000*4/20 && !audio_stopping()) plat_sleep_ns(1000000);
+  while(sdl.queued(device)>48000*4/20 && !audio_stopping()){
+    if(plat_ns()>=deadline){ host_lost("SDL2 stopped consuming output"); pm_unlock(&host_lock); return; }
+    plat_sleep_ns(1000000);
+  }
   if(audio_stopping()){ pm_unlock(&host_lock); return; }
   i16 dst[SWR_AUDIO_FRAMES*2];
 #endif
@@ -106,15 +143,16 @@ static void host_write(const float* samples,unsigned frames){
   if(!percent) memset(dst,0,(size_t)frames*4);
   else for(unsigned i=0;i<frames*2;i++){ float x=samples[i]*output_gain; if(!isfinite(x)) x=0; if(x>1) x=1; if(x< -1) x=-1; dst[i]=(i16)lrintf(x*32767); }
 #if defined(_WIN32)
-  h->dwBufferLength=frames*4; MMRESULT r;
-  unsigned errors=0;
-  while((r=waveOutWrite(device,h,sizeof *h))!=0 && !audio_stopping()){
-    if(!errors++) WARN("audio: device write error %u, retaining packet until the device accepts it\n",(unsigned)r);
-    plat_sleep_ns(5000000);
-  }
+  h->dwBufferLength=frames*4;
+  MMRESULT r=waveOutWrite(device,h,sizeof *h);
   if(!r) host_next=(k+1)%HOST_N;
+  else{
+    char reason[64];
+    snprintf(reason,sizeof reason,"waveOutWrite failed (%u)",(unsigned)r);
+    host_lost(reason);
+  }
 #else
-  while(sdl.queue(device,dst,frames*4)!=0 && !audio_stopping()) plat_sleep_ns(5000000);
+  if(sdl.queue(device,dst,frames*4)!=0) host_lost(sdl.error());
 #endif
   pm_unlock(&host_lock);
 }
@@ -131,15 +169,18 @@ static void audio_output_worker(void* unused){
     if(now<next){ u64 left=next-now; plat_sleep_ns((i64)(left>1000000?1000000:left)); continue; }
     float pcm[SWR_AUDIO_FRAMES*2];
     pm_lock(&queue_lock); swr_aq_render(&output_queue,pcm,SWR_AUDIO_FRAMES,g_opt_audio_slowdown);
-    unsigned queued=output_queue.count; double rate=output_queue.rate; pm_unlock(&queue_lock);
+    unsigned queued=output_queue.count; double rate=output_queue.rate;
+    u64 skipped=output_queue.skipped, underruns=output_queue.underrun_frames, waits=output_queue.producer_waits;
+    pm_unlock(&queue_lock);
     host_write(pcm,SWR_AUDIO_FRAMES);
     /* diagnostics: what the device gets (SWR_AUDIO_DUMP=file, raw float32 stereo 48 kHz) and the queue depth */
     { static FILE* dump; static int tried; static u64 ticks,depth_sum; static unsigned depth_max; static double rate_min=1;
       if(!tried){ tried=1; const char* p=getenv("SWR_AUDIO_DUMP"); if(p && *p) dump=fopen(p,"wb"); }
       if(dump) fwrite(pcm,sizeof(float)*2,SWR_AUDIO_FRAMES,dump);
       ticks++; depth_sum+=queued; if(queued>depth_max) depth_max=queued; if(rate<rate_min) rate_min=rate;
-      if(ticks%1000==0){ LOG("audio: output queue %.1f ms average, %.1f ms max, playback rate min %.4f over 5 s, %.1f ms of silence skipped\n",
-                             depth_sum/1000.0/48.0,depth_max/48.0,rate_min,output_queue.skipped/48.0); depth_sum=0; depth_max=0; rate_min=1; } }
+      if(ticks%1000==0){ LOG("audio: output queue %.1f ms average, %.1f ms max, rate min %.4f, %.1f ms of silence skipped, %llu underrun frames, %llu producer waits\n",
+                             depth_sum/1000.0/48.0,depth_max/48.0,rate_min,skipped/48.0,
+                             (unsigned long long)underruns,(unsigned long long)waits); depth_sum=0; depth_max=0; rate_min=1; } }
     next+=5000000ull;
     /* Keep the packet deadlines when a busy CPU delays a wakeup. The device's own queue limits the catch-up burst.
        Rebase after a long idle gap only when there is no queued audio waiting for delivery. */
@@ -167,8 +208,9 @@ void swr_audio_init(void){
     }
   }
   pm_init(&host_lock); pm_init(&queue_lock);
-  host_tried=1; host_ready=host_open();
-  if(host_ready && swr_aq_init(&output_queue,48000)){
+  host_ready=host_open();
+  host_retry_at=plat_ns()+5000000000ull;
+  if(swr_aq_init(&output_queue,48000)){
     __atomic_store_n(&worker_running,1,__ATOMIC_RELEASE);
     if(plat_thread(audio_output_worker,NULL,256*1024)){
       __atomic_store_n(&worker_running,0,__ATOMIC_RELEASE);
@@ -195,7 +237,6 @@ void swr_audio_submit_at(const float* samples,unsigned frames,u64 sample_end){
      F7 never encodes the slowed down audio */
   {extern void rec_audio(const float*,unsigned,u64); rec_audio(samples,frames,sample_end); }
 #endif
-  if(!host_ready) return;
   if(!__atomic_load_n(&worker_running,__ATOMIC_ACQUIRE)){ host_write(samples,frames); return; }
   unsigned done=0;
   while(done<frames && !audio_stopping()){

@@ -117,4 +117,13 @@ void plat_mkdir_for(const char* path){
 #ifndef _WIN32
 #include <pthread.h>
 void plat_thread_name(const char* n){ char b[16]; snprintf(b,sizeof b,"%s",n? n : ""); pthread_setname_np(pthread_self(),b); }
+#else
+/* the calling thread's name in profilers, debuggers and the crash dump (SetThreadDescription, Windows 10 1607 on; looked up so older systems run) */
+void plat_thread_name(const char* n){
+  static HRESULT (WINAPI *set)(HANDLE, PCWSTR); static int looked;
+  if(!looked){ HMODULE k=GetModuleHandleA("kernel32.dll"); set=k? (HRESULT (WINAPI*)(HANDLE, PCWSTR))(void*)GetProcAddress(k,"SetThreadDescription") : NULL; looked=1; }
+  if(!set) return;
+  wchar_t w[64]; int i=0; for(; n && n[i] && i<63; i++) w[i]=(wchar_t)(unsigned char)n[i]; w[i]=0;
+  set(GetCurrentThread(),w);
+}
 #endif

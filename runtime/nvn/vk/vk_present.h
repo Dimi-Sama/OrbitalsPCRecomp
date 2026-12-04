@@ -30,6 +30,7 @@ int vkp_capture_next(uint32_t **pixels, int *w, int *h, int *bgr, uint32_t timeo
 void vkp_info(int *w, int *h, int *mode, VkFormat *fmt);
 void vkp_stats_line(char *out, size_t n);
 
+
 #ifdef __cplusplus
 }
 #endif

@@ -2,6 +2,61 @@
 
 The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
+## v0.1.7
+
+v0.1.7 fixes the Deep Matter Caves door, makes the game's floating-point maths match the console's, adds field of view and a real ultrawide
+camera, and cuts the time the game code takes to recompile. Game update 1.0.5 only. The game code is recompiled once after updating.
+[Release notes](docs/RELEASE_NOTES_v0.1.7.md) · [Validation and settings compatibility](docs/VALIDATION_v0.1.7.md)
+
+**Fixed**
+
+- The glowing cut trail around the door of the Deep Matter Caves never appeared, so the door could not be opened ([#31](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/31)). The Niagara ribbon's index generator reads a two-value table that the game binds as a buffer texture and the shader reads as a 2D texture; the renderer returned zeros, so every triangle had no area. Buffer textures read as images are now copied into small images.
+- Vulkan validation is off by default on Windows and Linux. It used about three quarters of the translation thread's time in one profiled scene. Thanks to [overling](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45).
+- Undefined colours where a shader writes a float colour into an integer render target ([#47](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/47)).
+- Controllers: a device that sends nothing gives up its slot after 30 s and a controller that is used takes player 1; the Windows log lists every gamepad SDL offers ([#34](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/34)).
+- Xbox and PlayStation icons and menu buttons work with game update 1.0.5. RecompLauncher and Quiver can choose the layout for a session.
+- RecompLauncher setup retries a transient Windows directory lock when moving the new installation into place.
+- Quick update reuses compatible Linux game code compiled locally with Clang, including through RecompLauncher.
+- The renderer adds a Vulkan query pool when its 4,096 occlusion queries are all in use and keeps the results in order.
+- Saves show their real date instead of 01/01/1970. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/46).
+- AMD proprietary Windows drivers with at least 6 GiB of device-local memory retain Vulkan command pool memory at reset. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/37).
+- Fixed the installation folder picker. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/25).
+- Liftoff accepts NUP package metadata stored between the table of contents and the file data ([#28](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/28)). Thanks to [mario841859784](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/30).
+- Shader preparation retries interrupted downloads, checks each against its pinned digest and keeps the decoder source for offline rebuilds ([#22](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/22)).
+
+**Floating-point fidelity**
+
+- Fused multiply-add is rounded once, as on the console (hardware FMA when present, an exact integer emulation otherwise), and the compiler no longer fuses operations the console would not. Hence the one recompilation after updating.
+- The SIMD and floating-point helpers honour FPCR flush-to-zero and ARM's NaN order where the host differs. A test suite runs random AArch64 instructions on the QEMU CPU and compares them with the generated code.
+
+**New**
+
+- Field of view setting (70-150 %) in Liftoff and F10, applied while playing.
+- Ultrawide (Hor+): the gameplay camera keeps its vertical view and shows more at the sides. The title screen, the main menu and full-screen movies are shown at 16:9, centred.
+- The TV resolution works on game update 1.0.5 and can change while playing from F10, without recompiling.
+- F10 on Windows and Linux lists the window, TV and 3D resolutions and shows a timed confirmation for window and TV previews.
+- F10 switches between Standard, Sharp and FSR 1 upscaling while playing on Windows and Linux.
+- Opening F10 on Linux keeps keyboard focus on the game window and avoids an X11 error in Steam Deck Desktop Mode.
+- Liftoff > Tools > **Optimize compiled game**: recompiles with the functions this PC ran in the interpreter and a processor level of your choice (x86-64-v3 where the CPU and OS allow it); it can be stopped and keeps the old code until the new code passes its checks.
+- Optional **Clang** (zig cc) for the game code, on Windows and Linux (also on the Steam Deck, which has no compiler): about 2-3 times faster to compile, the same speed in game. GCC stays the default.
+- First setup lets players choose GCC or Clang in Liftoff, including when Quiver opens it. RecompLauncher offers **Compile with Clang** in Easy Setup.
+- **Game update 1.0.5 only.** Setup refuses the base game 1.0.0 and says what to do (install your own 1.0.5 update, or stay on v0.1.6); saves belong to the profile and are kept.
+- Liftoff previews a NUP's game, publisher and packages and explains when the base game is required. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/26).
+- Unlocked frame rate (benchmark) in Diagnostics, two opt-in GPU synchronization tests, and the optional FPS counter with four corners. The FPS counter was initially contributed by KingsmanZer0.
+- Added launcher checks on Windows and Linux with Python 3.12 and 3.14. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/27).
+
+**Faster**
+
+- Function discovery at setup: about 66,000 game functions that the analysis misses are found in your own executable and compiled (+8 % FPS on a 4-core test, about 16 % less work on the game thread). Liftoff keeps the functions each session still had to interpret for the next compile.
+- NVIDIA on Windows: device-memory write-back snapshots are enabled by default on qualifying cards (1080p co-op 54.6 → 58.4 FPS on an RTX 5070 Laptop). Linux uses host snapshots while the slowdown report is investigated.
+- Recompilation uses one compiler job per usable logical processor within free RAM (25-37 % less compile time in constrained runs).
+- Measurements: [docs/PERFORMANCE_v0.1.7.md](docs/PERFORMANCE_v0.1.7.md) · other recompilations: [docs/REFERENCE_PROJECTS_v0.1.7.md](docs/REFERENCE_PROJECTS_v0.1.7.md).
+
+**Diagnostics**
+
+- Where an AMD GPU stopped is recorded in stall and device-lost reports (VK_AMD_buffer_marker), for [#35](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/35).
+- Guest threads are named "guest N" for profilers; audio output reopens the default device when the backend stalls, and logs show the device format, queue depth and underruns.
+
 ## v0.1.6
 
 Liftoff adds quick updates, base-game installation from mixed NUP archives, portable profiles, new controller layouts and Windows gyro aiming.
@@ -137,4 +192,4 @@ These are the features and measurements that preceded the release candidates. [K
 
 ### Not included
 
-Online and LAN play (postponed; experimental branches are kept apart), DLSS / XeSS / frame generation, 120 FPS.
+Online and LAN play (postponed; experimental branches are kept apart), temporal FSR, DLSS, XeSS, frame generation, 120 FPS.

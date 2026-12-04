@@ -1,5 +1,6 @@
 # Orbitals PC Recomp, a work based on SwitchRecomp by MZ Labs. GNU AGPL v3.0 with the additional terms of NOTICE.txt (LICENSE.txt).
 """Graphics settings: presets, validation, persistence per profile, and what a launch writes (overlay file, Orbitals.ini keys)."""
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -108,6 +109,13 @@ class GraphicsTest(unittest.TestCase):
                 self.assertEqual(env["NXRT_VK_STRETCH_WIDE"], "0")
                 _, stretch_env = core.launch_options(game, run, self.root / "cache", session_settings | {"stretch_wide": True})
                 self.assertEqual(stretch_env["NXRT_VK_STRETCH_WIDE"], "1")
+                self.assertNotIn("SWR_SYNC_TARGET_FENCE", env)
+                self.assertNotIn("NXRT_VK_COMPLETION_WAKE", env)
+                _, sync_env = core.launch_options(game, run, self.root / "cache",
+                                                  session_settings | {"sync_target_fence": True, "completion_wake": True})
+                self.assertEqual((sync_env["SWR_SYNC_TARGET_FENCE"], sync_env["NXRT_VK_COMPLETION_WAKE"]), ("1", "1"))
+                with self.assertRaises(core.LauncherError):
+                    core.launch_options(game, run, self.root / "cache", session_settings | {"completion_wake": "1"})
                 overlay = run / core.DATA / "romfs_overlay" / graphics.ENGINE
                 self.assertEqual(overlay.read_text(encoding="utf-8"),
                                  f"[SystemSettings]\nr.SecondaryScreenPercentage.GameViewport={percent}\n")
@@ -124,6 +132,49 @@ class GraphicsTest(unittest.TestCase):
         with patch.object(core, "session_directory", return_value=run), patch.object(core.subprocess, "Popen"):
             core.launch(game, self.profiles)
         self.assertIn("\nue_fps=30\n", (run / "Orbitals.ini").read_text(encoding="utf-8"))
+
+    def test_unlocked_frame_rate_lifts_the_game_and_runtime_limits_only_when_chosen(self):
+        run = self.root / "run"
+        self.addCleanup(shutil.rmtree, run, True)
+        engine = run / core.DATA / "romfs_overlay" / graphics.ENGINE
+        gus = run / core.DATA / "romfs_overlay" / graphics.GUS
+        text = core.apply_graphics(run, "ue_fps=60\n", self.profiles.settings | {"fps_unlocked": True})
+        self.assertIn("fps_unlocked=1", text.splitlines())
+        self.assertIn("bSmoothFrameRate=False", engine.read_text(encoding="utf-8"))
+        self.assertIn("t.MaxFPS=0", engine.read_text(encoding="utf-8"))
+        self.assertIn("FrameRateLimit=0.000000", gus.read_text(encoding="utf-8"))
+        shutil.rmtree(run)
+        text = core.apply_graphics(run, "ue_fps=60\n", self.profiles.settings)
+        self.assertNotIn("fps_unlocked=1", text.splitlines())
+        self.assertFalse(engine.is_file() and "t.MaxFPS" in engine.read_text(encoding="utf-8"))
+        with self.assertRaises(core.LauncherError):
+            core.validate_settings(self.profiles.settings | {"fps_unlocked": "1"})
+        native = self.root / "game"
+        build_fixture(native)
+        game = core.installation(native)
+        session = core.session_directory(game, self.profiles)
+        self.addCleanup(core.prune_run_payload, session)
+        for unlocked, present in ((False, "fifo"), (True, "immediate")):
+            _, env = core.launch_options(game, session, self.root / "cache", self.profiles.settings | {"vsync": True, "fps_unlocked": unlocked})
+            self.assertEqual(env["NXRT_VK_PRESENT"], present)
+
+    def test_field_of_view_replaces_the_installation_value(self):
+        native = self.root / "game"
+        build_fixture(native)
+        (native / "Orbitals.ini").write_text("fov=90\nlog=1\n", encoding="utf-8")
+        game = core.installation(native)
+        for fov in (100, 125):
+            with self.subTest(fov=fov):
+                self.profiles.update_active(settings={"fov": fov})
+                run = core.session_directory(game, self.profiles)
+                self.addCleanup(core.prune_run_payload, run)
+                with patch.object(core, "session_directory", return_value=run), patch.object(core.subprocess, "Popen"):
+                    core.launch(game, self.profiles)
+                lines = (run / "Orbitals.ini").read_text(encoding="utf-8").splitlines()
+                self.assertEqual([line for line in lines if line.startswith("fov")], [f"fov={fov}"])
+        for bad in (65, 155, 102, 100.0, "100"):
+            with self.subTest(bad=bad), self.assertRaises(core.LauncherError):
+                core.validate_settings(self.profiles.settings | {"fov": bad})
 
     def test_tv_resolution_replaces_the_installation_value_only_in_tv_mode(self):
         native = self.root / "game"

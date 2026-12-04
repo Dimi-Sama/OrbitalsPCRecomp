@@ -26,7 +26,8 @@ static f64 rne_(f64 x){ if(!(fabs_(x)<4503599627370496.0)) return x;
 
 static f64 rna_(f64 x){ if(!(fabs_(x)<4503599627370496.0)) return x; f64 t=trunc_(x); if(fabs_(x-t)>=0.5) t+= x<0? -1.0 : 1.0; if(t==0 && x<0) return -0.0; return t; }
 
-f64 fp_round(f64 x, int rm){
+static f32 fz32_(f32 a); static f64 fz64_(f64 a);   /* FPCR.FZ, below */
+f64 fp_round(f64 x, int rm){ x=fz64_(x);
   if(x==0) return x;
   if(x!=x){ u64 u; memcpy(&u,&x,8); u|=0x0008000000000000ull; memcpy(&x,&u,8); return x; }   /* FRINT* quiets a signalling NaN */
   switch(rm){ case 0: return rne_(x); case 1: return ceil_(x); case 2: return floor_(x); case 3: return trunc_(x); default: return rna_(x); } }
@@ -50,14 +51,32 @@ i32 fcvt_s32(f64 x, int rm){ if(isnan64(x)) return 0; x=fp_round(x,rm);
 u32 fcvt_u32(f64 x, int rm){ if(isnan64(x)) return 0; x=fp_round(x,rm);
   if(x>=4294967296.0) return 0xFFFFFFFFu; if(x<=0) return 0; return (u32)(i64)x; }
 
+/* ================================================================ FPCR.FZ */
+/* FPCR.FZ flushes denormal operands to a zero of the same sign. swr_fpcr_apply maps it to MXCSR FTZ+DAZ, which covers the
+   arithmetic, but not helpers that hand an operand back as it came (FMAX/FMIN return a or b) or read its bits (the estimates):
+   those flush it themselves. MXCSR is only read for a denormal operand (cheap, rare); aarch64 hosts read FPCR */
+static int fz_on_(void){
+#if defined(__x86_64__) || defined(__i386__)
+  u32 m=0; __asm__ __volatile__(".byte 0x0f,0xae,0x18" :: "a"(&m) : "memory");   /* stmxcsr (%rax), spelled out for TCC */
+  return (m>>6)&1;                                                                   /* DAZ */
+#elif defined(__aarch64__)
+  u64 v; __asm__ __volatile__("mrs %0, fpcr" : "=r"(v)); return (int)((v>>24)&1);
+#else
+  return 0;
+#endif
+}
+static f32 fz32_(f32 a){ u32 x; memcpy(&x,&a,4); if(!(x&0x7F800000u) && (x&0x007FFFFFu) && fz_on_()){ x&=0x80000000u; memcpy(&a,&x,4); } return a; }
+static f64 fz64_(f64 a){ u64 x; memcpy(&x,&a,8); if(!(x&0x7FF0000000000000ull) && (x&0x000FFFFFFFFFFFFFull) && fz_on_()){ x&=1ull<<63; memcpy(&a,&x,8); } return a; }
+
 /* ================================================================ min/max */
-f32 fp_max32(f32 a,f32 b){ if(isnan32(a)) return a+a; if(isnan32(b)) return b+b; if(a==0&&b==0){ u32 x,y; memcpy(&x,&a,4); memcpy(&y,&b,4); return (x&y)>>31? a : (x>>31? b : a); } return a>b?a:b; }
+/* NaNs as FPProcessNaNs: a signalling one first, then the first operand; quieted (swr_fnan2_*) */
+f32 fp_max32(f32 a,f32 b){ a=fz32_(a); b=fz32_(b); if(isnan32(a)||isnan32(b)) return swr_fnan2_32(a,b); if(a==0&&b==0){ u32 x,y; memcpy(&x,&a,4); memcpy(&y,&b,4); return (x&y)>>31? a : (x>>31? b : a); } return a>b?a:b; }
 
-f32 fp_min32(f32 a,f32 b){ if(isnan32(a)) return a+a; if(isnan32(b)) return b+b; if(a==0&&b==0){ u32 x,y; memcpy(&x,&a,4); memcpy(&y,&b,4); return (x|y)>>31? (x>>31?a:b) : a; } return a<b?a:b; }
+f32 fp_min32(f32 a,f32 b){ a=fz32_(a); b=fz32_(b); if(isnan32(a)||isnan32(b)) return swr_fnan2_32(a,b); if(a==0&&b==0){ u32 x,y; memcpy(&x,&a,4); memcpy(&y,&b,4); return (x|y)>>31? (x>>31?a:b) : a; } return a<b?a:b; }
 
-f64 fp_max64(f64 a,f64 b){ if(isnan64(a)) return a+a; if(isnan64(b)) return b+b; if(a==0&&b==0){ u64 x,y; memcpy(&x,&a,8); memcpy(&y,&b,8); return (x&y)>>63? a : (x>>63? b : a); } return a>b?a:b; }
+f64 fp_max64(f64 a,f64 b){ a=fz64_(a); b=fz64_(b); if(isnan64(a)||isnan64(b)) return swr_fnan2_64(a,b); if(a==0&&b==0){ u64 x,y; memcpy(&x,&a,8); memcpy(&y,&b,8); return (x&y)>>63? a : (x>>63? b : a); } return a>b?a:b; }
 
-f64 fp_min64(f64 a,f64 b){ if(isnan64(a)) return a+a; if(isnan64(b)) return b+b; if(a==0&&b==0){ u64 x,y; memcpy(&x,&a,8); memcpy(&y,&b,8); return (x|y)>>63? (x>>63?a:b) : a; } return a<b?a:b; }
+f64 fp_min64(f64 a,f64 b){ a=fz64_(a); b=fz64_(b); if(isnan64(a)||isnan64(b)) return swr_fnan2_64(a,b); if(a==0&&b==0){ u64 x,y; memcpy(&x,&a,8); memcpy(&y,&b,8); return (x|y)>>63? (x>>63?a:b) : a; } return a<b?a:b; }
 
 static int qnan32(f32 a){ u32 x; memcpy(&x,&a,4); return isnan32(a) && (x&0x00400000); }
 
@@ -86,13 +105,13 @@ static f64 arm_fma_(f64 d, f64 a, f64 b){ f64 r; int nn=nan3_(d,a,b,&r);
   if(qnan64(d) && ((isinf64_(a) && b==0) || (a==0 && isinf64_(b)))) return dnan64_();
   if(nn) return r; r=fp_fma64(a,b,d); return isnan64(r)? dnan64_() : r; }
 
-f32 fp_maxnm32(f32 a,f32 b){ if(qnan32(a)&&!isnan32(b)) return b; if(qnan32(b)&&!isnan32(a)) return a; return fp_max32(a,b); }
+f32 fp_maxnm32(f32 a,f32 b){ a=fz32_(a); b=fz32_(b); if(qnan32(a)&&!isnan32(b)) return b; if(qnan32(b)&&!isnan32(a)) return a; return fp_max32(a,b); }
 
-f32 fp_minnm32(f32 a,f32 b){ if(qnan32(a)&&!isnan32(b)) return b; if(qnan32(b)&&!isnan32(a)) return a; return fp_min32(a,b); }
+f32 fp_minnm32(f32 a,f32 b){ a=fz32_(a); b=fz32_(b); if(qnan32(a)&&!isnan32(b)) return b; if(qnan32(b)&&!isnan32(a)) return a; return fp_min32(a,b); }
 
-f64 fp_maxnm64(f64 a,f64 b){ if(qnan64(a)&&!isnan64(b)) return b; if(qnan64(b)&&!isnan64(a)) return a; return fp_max64(a,b); }
+f64 fp_maxnm64(f64 a,f64 b){ a=fz64_(a); b=fz64_(b); if(qnan64(a)&&!isnan64(b)) return b; if(qnan64(b)&&!isnan64(a)) return a; return fp_max64(a,b); }
 
-f64 fp_minnm64(f64 a,f64 b){ if(qnan64(a)&&!isnan64(b)) return b; if(qnan64(b)&&!isnan64(a)) return a; return fp_min64(a,b); }
+f64 fp_minnm64(f64 a,f64 b){ a=fz64_(a); b=fz64_(b); if(qnan64(a)&&!isnan64(b)) return b; if(qnan64(b)&&!isnan64(a)) return a; return fp_min64(a,b); }
 
 f32 fp_nan32(f32 r, f32 a, f32 b){ (void)a;(void)b; return r; }
 
@@ -135,7 +154,82 @@ static f32 fma_raw32_(f32 a, f32 b, f32 c){ return __builtin_fmaf(a,b,c); }
 
 static f64 fma_raw64_(f64 a, f64 b, f64 c){ return __builtin_fma(a,b,c); }
 #else
-static f32 fma_raw32_(f32 a, f32 b, f32 c){ return (f32)((f64)a*(f64)b+(f64)c); }   /* product is exact in double */
+static f32 fma_raw32_(f32 a, f32 b, f32 c){ return fma32_ro_(a,b,c); }   /* correctly rounded (cpu.h) */
+#endif
+
+/* FMA3 with the OS keeping the AVX state: cpuid 1 ecx bit 12 (FMA) and 27 (OSXSAVE), then XGETBV's XCR0 bits 1 and 2 (SSE and AVX
+   state). Asked directly: __builtin_cpu_supports reads libgcc's / compiler-rt's __cpu_model, which zig's linker cannot reach from a
+   shared object (the Linux module: "relocation R_X86_64_PC32 cannot be used against symbol __cpu_model"). The bytes spell cpuid and
+   xgetbv for assemblers without the mnemonics. */
+int swr_fma_hw;   /* cpu.h */
+#if !defined(__TINYC__) && (defined(__x86_64__) || defined(__i386__))
+static int swr_cpu_fma_(void){ u32 a=1, b, c_=0, d;
+  __asm__ __volatile__(".byte 0x0f,0xa2" : "+a"(a), "=b"(b), "+c"(c_), "=d"(d));
+  if(!((c_>>12)&1) || !((c_>>27)&1)) return 0;
+  u32 lo, hi; __asm__ __volatile__(".byte 0x0f,0x01,0xd0" : "=a"(lo), "=d"(hi) : "c"(0));
+  return (lo&6)==6; }
+__attribute__((constructor)) static void swr_fma_detect_(void){ swr_fma_hw= swr_cpu_fma_(); }
+#endif
+#if !defined(__FMA__) || defined(__TINYC__)
+
+/* A double fused multiply-add without FMA hardware (Boldo & Melquiond, "Emulation of FMA and correctly rounded sums: proved
+   algorithms using rounding to odd", 2008): the product split exactly in two doubles (Dekker), the addend added to its high
+   part exactly (TwoSum), the two low parts added with rounding to odd, then the last addition rounds once. a*b+c rounded twice
+   and differed from the console in 36 % of cases and in every cancellation (tools: fmatest). Outside the range where the
+   splits are exact (huge or tiny products) the plain sum stays. Round-to-nearest guest code */
+static f64 ro_add64_(f64 x, f64 y){
+  f64 s=x+y, bb=s-x, e=(x-(s-bb))+(y-bb);
+  if(e!=0 && s-s==0){ u64 u; memcpy(&u,&s,8); if(!(u&1)){ u+= ((e>0)==(s>0))? 1 : (u64)-1; memcpy(&s,&u,8); } }
+  return s; }
+static f64 fma_core64_(f64 a, f64 b, f64 c){   /* |a|, |b|, |c|, |a*b| well inside the range: every step below is exact */
+  const f64 split=134217729.0;   /* 2^27+1 */
+  f64 p=a*b, ta=split*a, ah=ta-(ta-a), al=a-ah, tb=split*b, bh=tb-(tb-b), bl=b-bh;
+  f64 pl=((ah*bh-p)+ah*bl+al*bh)+al*bl;          /* p+pl = a*b exactly */
+  f64 th=c+p, bb=th-c, tl=(c-(th-bb))+(p-bb);     /* th+tl = c+p exactly */
+  return th+ro_add64_(tl,pl); }
+#if defined(__SIZEOF_INT128__)
+/* Exact fused multiply-add in integers, for processors without FMA: the 106-bit product and the addend aligned in 128 bits (the
+   smaller one's lost bits kept as a sticky bit, with 73 bits to spare below the result's 53), then one rounding to nearest even,
+   subnormal results and overflow included. a, b, c finite and nonzero here. */
+typedef unsigned __int128 u128_;
+static int bitlen128_(u128_ x){ u64 hi=(u64)(x>>64), lo=(u64)x; return hi? 128-__builtin_clzll(hi) : lo? 64-__builtin_clzll(lo) : 0; }
+static void split64_(f64 x, u64 *m, int *e, int *s){ u64 u; memcpy(&u,&x,8); int ex=(int)((u>>52)&0x7FF); u64 fr=u&0xFFFFFFFFFFFFFull;
+  *s=(int)(u>>63); if(ex){ *m=fr|(1ull<<52); *e=ex-1075; } else { *m=fr; *e=-1074; } }
+static f64 fma_soft64_(f64 a, f64 b, f64 c){
+  u64 ma, mb, mc; int ea, eb, ec, sa, sb, sc;
+  split64_(a,&ma,&ea,&sa); split64_(b,&mb,&eb,&sb); split64_(c,&mc,&ec,&sc);
+  u128_ P=(u128_)ma*mb, C=mc; int ep=ea+eb, sp=sa^sb;
+  int lp=bitlen128_(P), lc=bitlen128_(C);
+  P<<=125-lp; ep-=125-lp; C<<=125-lc; ec-=125-lc;        /* both with their top bit at 125: room for a carry */
+  u128_ big=P, small=C; int eg=ep, d=ep-ec, sg=sp, ss=sc;
+  if(d<0 || (d==0 && C>P)){ big=C; small=P; eg=ec; d=-d; sg=sc; ss=sp; }
+  if(d>=128) small=small!=0; else if(d>0){ u128_ lost=small&(((u128_)1<<d)-1); small=(small>>d)|(lost!=0); }
+  u128_ R= sg==ss? big+small : big-small;
+  if(R==0) return 0.0;                                     /* exact cancellation rounds to +0 */
+  int L=bitlen128_(R), shift=L-53, el=eg+shift;
+  if(el<-1074){ shift+=-1074-el; el=-1074; }
+  u64 M;
+  if(shift<=0) M=(u64)(R<<(-shift));
+  else if(shift>=128) M=0;
+  else { u128_ rem=R&(((u128_)1<<shift)-1), half=(u128_)1<<(shift-1); M=(u64)(R>>shift);
+         if(rem>half || (rem==half && (M&1))) M++; }
+  if(M==(1ull<<53)){ M>>=1; el++; }
+  u64 bits;
+  if(M<(1ull<<52)) bits=M;                                 /* subnormal (el is -1074), or zero */
+  else { int E=el+1075; if(E>=2047) bits=0x7FF0000000000000ull; else bits=((u64)E<<52)|(M&0xFFFFFFFFFFFFFull); }
+  bits|=(u64)sg<<63; f64 r; memcpy(&r,&bits,8); return r; }
+#endif
+static f64 fma_sw64_(f64 a, f64 b, f64 c){
+  if(a==0 || b==0) return a*b+c;                                 /* an exact zero product: IEEE's signed-zero sum */
+  if(a-a!=0 || b-b!=0) return a*b+c;                             /* infinite factor (NaNs are handled by fp_fma64) */
+  if(c-c!=0) return c;                                           /* infinite addend, finite product */
+  if(c==0){ f64 p=a*b; return p; }                               /* the product rounded once keeps its sign */
+#if defined(__SIZEOF_INT128__)
+  return fma_soft64_(a,b,c);
+#else
+  return fma_core64_(a,b,c);                                     /* exact while the operands stay well inside the range */
+#endif
+}
 
 #if !defined(__TINYC__) && (defined(__x86_64__) || defined(__i386__))
 /* a double FMADD / FMLA rounds once on the console; a*b+c rounds twice and came out one ulp off now and then
@@ -143,8 +237,8 @@ static f32 fma_raw32_(f32 a, f32 b, f32 c){ return (f32)((f64)a*(f64)b+(f64)c); 
 __attribute__((target("fma"))) static f64 fma_hw64_(f64 a, f64 b, f64 c){ return __builtin_fma(a,b,c); }
 static int g_fma_hw=-1;
 static f64 fma_raw64_(f64 a, f64 b, f64 c){
-  if(g_fma_hw<0){ __builtin_cpu_init(); g_fma_hw= __builtin_cpu_supports("fma")? 1 : 0; }
-  return g_fma_hw? fma_hw64_(a,b,c) : a*b+c; }
+  if(g_fma_hw<0) g_fma_hw= swr_cpu_fma_();
+  return g_fma_hw? fma_hw64_(a,b,c) : fma_sw64_(a,b,c); }
 #elif defined(__TINYC__) && defined(__x86_64__)
 /* TCC: same thing with the instruction spelled out (its assembler has no VEX mnemonics, like sqrtsd above).
    cpuid 1: FMA (ecx 12) and OSXSAVE (ecx 27), xgetbv: the OS keeps the AVX state */
@@ -177,10 +271,10 @@ f32 fp_fma32(f32 a, f32 b, f32 c){
     nan3_(C,A,B,&r); return (f32)r; }
   f32 r=fma_raw32_(a,b,c); if(r!=r){ u32 n=0x7FC00000u; memcpy(&r,&n,4); } return r; }
 
-f32 fp_mulx32(f32 a, f32 b){ u32 x,y; memcpy(&x,&a,4); memcpy(&y,&b,4);
+f32 fp_mulx32(f32 a, f32 b){ a=fz32_(a); b=fz32_(b); u32 x,y; memcpy(&x,&a,4); memcpy(&y,&b,4);
   if((!(x<<1) && (y<<1)==0xFF000000u) || (!(y<<1) && (x<<1)==0xFF000000u)) return ((x^y)>>31)? -2.0f : 2.0f; return a*b; }
 
-f64 fp_mulx64(f64 a, f64 b){ u64 x,y; memcpy(&x,&a,8); memcpy(&y,&b,8);
+f64 fp_mulx64(f64 a, f64 b){ a=fz64_(a); b=fz64_(b); u64 x,y; memcpy(&x,&a,8); memcpy(&y,&b,8);
   if((!(x<<1) && (y<<1)==0xFFE0000000000000ull) || (!(y<<1) && (x<<1)==0xFFE0000000000000ull)) return ((x^y)>>63)? -2.0 : 2.0; return a*b; }
 
 /* ---- recip estimates, straight from the ARM ARM (RecipEstimate / RecipSqrtEstimate) ---- */
@@ -190,13 +284,14 @@ static u32 rsqrt_est(u32 a){ /* a in [128,511] */
   if(a<256) a=a*2+1; else { a=(a>>1)<<1; a=(a+1)*2; }
   u32 b=512; while(a*(b+1)*(b+1) < (1u<<28)) b++; return (b+1)>>1; }
 
-/* FPRecipEstimate / FPRSqrtEstimate, f32 and f64, assumes RN and no FZ */
-static u64 recpe_bits(u64 op, int N){
+/* FPRecipEstimate / FPRSqrtEstimate, f32 and f64, assume RN; FPCR.FZ: the caller flushes a denormal operand (fz32_ / fz64_) */
+static u64 recpe_bits(u64 op, int N, int fz){
   int eb= N==64? 11:8, fbits= N==64? 52:23; u64 s=op>>(N-1)<<(N-1); int e=(int)((op>>fbits)&((1u<<eb)-1)); u64 f=op&((1ull<<fbits)-1);
   u64 emax=(1u<<eb)-1;
   if(e==(int)emax && f) return op|(1ull<<(fbits-1));                   /* NaN -> quiet */
   if(e==(int)emax) return s;                                           /* inf -> 0 */
   if(e==0 && f==0) return s|(emax<<fbits);                             /* 0 -> inf */
+  if(fz && e>=(int)emax-2) return s;                                   /* FZ: |x| >= 2^126 (2^1022): the estimate would be denormal -> 0 */
   u64 fr= N==64? f : f<<29;                                            /* 52 bits */
   if(e==0 && !(fr>>50)) return s|(emax<<fbits);                        /* overflow -> inf (RN) */
   if(e==0){ if(!(fr&(1ull<<51))){ e=-1; fr=(fr<<2)&((1ull<<52)-1); } else fr=(fr<<1)&((1ull<<52)-1); }
@@ -218,13 +313,13 @@ static u64 rsqrte_bits(u64 op, int N){
   u32 est=rsqrt_est(sc); int re=((N==64? 3068 : 380)-e)/2;
   return ((u64)re<<fbits)|((u64)(est&0xFF)<<(fbits-8)); }
 
-f32 fp_recpe32(f32 x){ u32 b; memcpy(&b,&x,4); b=(u32)recpe_bits(b,32); memcpy(&x,&b,4); return x; }
+f32 fp_recpe32(f32 x){ x=fz32_(x); u32 b; memcpy(&b,&x,4); b=(u32)recpe_bits(b,32,((b>>23)&0xFF)>=253 && fz_on_()); memcpy(&x,&b,4); return x; }
 
-f64 fp_recpe64(f64 x){ u64 b; memcpy(&b,&x,8); b=recpe_bits(b,64); memcpy(&x,&b,8); return x; }
+f64 fp_recpe64(f64 x){ x=fz64_(x); u64 b; memcpy(&b,&x,8); b=recpe_bits(b,64,((b>>52)&0x7FF)>=2045 && fz_on_()); memcpy(&x,&b,8); return x; }
 
-f32 fp_rsqrte32(f32 x){ u32 b; memcpy(&b,&x,4); b=(u32)rsqrte_bits(b,32); memcpy(&x,&b,4); return x; }
+f32 fp_rsqrte32(f32 x){ x=fz32_(x); u32 b; memcpy(&b,&x,4); b=(u32)rsqrte_bits(b,32); memcpy(&x,&b,4); return x; }
 
-f64 fp_rsqrte64(f64 x){ u64 b; memcpy(&b,&x,8); b=rsqrte_bits(b,64); memcpy(&x,&b,8); return x; }
+f64 fp_rsqrte64(f64 x){ x=fz64_(x); u64 b; memcpy(&b,&x,8); b=rsqrte_bits(b,64); memcpy(&x,&b,8); return x; }
 
 f32 fp_recps32(f32 a, f32 b){ if((a==0&&(b>3.4e38f||b<-3.4e38f))||(b==0&&(a>3.4e38f||a<-3.4e38f))) return 2.0f; return (f32)(2.0-(f64)a*(f64)b); }
 
@@ -606,7 +701,7 @@ static int simd_2misc(CPU* c, u32 w, int scalar){
       if(scalar && !U) return 0;
       V128 o= Q? d : r; int off= Q? (sz?2:4) : 0;
       if(sz){ for(int i=0;i<2;i++){ f64 x=a.df[i]; f32 y=(f32)x;
-          if(U){ /* round to odd */ u32 yb; memcpy(&yb,&y,4); if((f64)y!=x && !isnan64(x) && !(yb&1)){ f64 dd=(f64)y; if((dd>x)==!(yb>>31)) yb--; else yb++; yb|=1; memcpy(&y,&yb,4);} }
+          if(U){ /* round to odd */ u32 yb; memcpy(&yb,&y,4); if((f64)y!=x && !isnan64(x) && !(yb&1)){ f64 dd=(f64)y; if((dd>x)==!(yb>>31)) yb--; else yb++; yb|=1; memcpy(&y,&yb,4);} y=fz32_(y); }
           if(scalar){ o.d[0]=0; o.d[1]=0; o.f[0]=y; break; } o.f[i+off]=y; } }
       else { if(U) return 0; for(int i=0;i<4;i++) o.h[i+off]=f32_to_f16(a.f[i]); }
       if(!Q && !scalar) o.d[1]=0; *VR(rd)=o; return 1; }

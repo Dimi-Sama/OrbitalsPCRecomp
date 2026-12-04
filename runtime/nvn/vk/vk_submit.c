@@ -34,6 +34,19 @@ static HANDLE g_thread; static _Atomic int g_stop;
 static int g_batch = 4;                     // NXRT_VK_BATCH: committed submissions held back before one queue submit
 static int g_completion_wake;              // NXRT_VK_COMPLETION_WAKE=1: A/B the idle completion-thread wakeup
 static _Atomic uint64_t g_subs, g_qsubs, g_empty, g_posted;
+
+void vks_log_stall(void) {
+    // The replay or driver may be stuck. Read published state without touching either.
+    uint64_t done = atomic_load(&g_vk.tl_done);
+    uint64_t submitted = atomic_load(&g_vk.tl_submitted);
+    uint64_t assigned = atomic_load(&g_vk.tl_assigned);
+    VKLOG("stall: replay queue submits=%llu, timeline assigned=%llu submitted=%llu completed=%llu, presents submitted=%llu, device lost=%d",
+          (unsigned long long)atomic_load(&g_qsubs), (unsigned long long)assigned,
+          (unsigned long long)submitted, (unsigned long long)done,
+          (unsigned long long)atomic_load(&g_vk.presents), atomic_load(&g_vk.lost));
+    if (g_vk.has.amd_marker && !g_vk.has.checkpoints && !atomic_load(&g_vk.lost)) vk_report_checkpoints();   // AMD: reads mapped memory only, safe while the queue is stuck
+}
+
 #include "game_profile.h"
 #include "nvn_timestamp.h"   // gfx/: NVN counter records count 614.4 MHz ticks of the guest clock
 uint64_t guest_ns(void);
@@ -56,9 +69,8 @@ static int slot_take(void) {
             slot_t *s = &g_slot[i];
             s->state = S_RECORDING; s->up_used = 0; s->value = 0; s->t_submit = 0; s->take_seq = atomic_fetch_add(&g_take_seq, 1) + 1; postq_reset(&s->posts); s->posts.esz = sizeof(post_t); s->deferred = 0; atomic_store(&s->recorded, 0);
             { VTR0();
-              static int rel = -1; if (rel < 0) { const char *e = getenv("NXRT_VK_CB_RELEASE"); rel = !e || *e != '0'; }
-              vkResetCommandPool(g_vk.dev, s->pool, rel ? VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT : 0);
-              VTR1("vkResetCommandPool"); }   // kept, 32 pools held a frame's worth each in device memory: over 1 GB past our own count. NXRT_VK_CB_RELEASE=0 keeps them
+              vkResetCommandPool(g_vk.dev, s->pool, g_vk.cb_keep ? 0 : VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT);
+              VTR1("vkResetCommandPool"); }   // kept, 32 pools held a frame's worth each in device memory: over 1 GB past our own count. g_vk.cb_keep (vk_dev.c) says where keeping wins
             VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL};
             vkBeginCommandBuffer(s->up, &bi); vkBeginCommandBuffer(s->main, &bi);
             // Submission order alone does not order the work: without this, uploads ran beside the previous slot's last commands, over memory those may still write
@@ -178,6 +190,7 @@ int vks_init(void) {
     const char *e = getenv("NXRT_VK_BATCH"); if (e && atoi(e) > 0) g_batch = atoi(e) < NSLOT / 2 ? atoi(e) : NSLOT / 2;
     const char *wake = getenv("NXRT_VK_COMPLETION_WAKE");
     g_completion_wake = wake && !strcmp(wake, "1");
+    if (g_completion_wake) VKLOG("completion thread woken as soon as GPU work is submitted (NXRT_VK_COMPLETION_WAKE)");
     for (int i = 0; i < NSLOT; i++) slot_init(&g_slot[i]);
     atomic_store(&g_stop, 0);
     g_thread = (HANDLE)_beginthreadex(NULL, 0, completion_main, NULL, 0, NULL);

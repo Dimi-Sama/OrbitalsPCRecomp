@@ -38,6 +38,8 @@ NVN2 programs the runtime captures is not established. No command writes to a sh
 import argparse, hashlib, json, os, re, shutil, stat, struct, sys, tempfile
 from array import array
 
+import nxs_cache as C
+
 MAGIC = b'-==--==--==--==-'
 TOC_VERSION = 8
 HEADER_MIN = 28                      # the fields read here end at byte 28
@@ -395,7 +397,8 @@ def extract(toc_path, ucas_path, out, max_bytes):
         with open(toc_path, 'rb') as toc, open(ucas_path, 'rb') as ucas:
             report = write_chunks(toc, os.fstat(toc.fileno()).st_size, ucas, os.fstat(ucas.fileno()).st_size,
                                   staging, max_bytes)
-        os.rename(staging, out)   # fails rather than replace an output that appeared meanwhile
+        # Rename rather than replace any output that appeared meanwhile.
+        C.retry_shared_file(lambda: os.rename(staging, out))
         staging = None
     except (Rejected, OSError) as error:
         return fail(error)

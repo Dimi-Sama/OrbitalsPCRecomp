@@ -27,8 +27,11 @@ def archive_bytes(files, *, package_kind=0, compressed=None):
     return package_archive([(package_kind, files, compressed or {})])
 
 
-def package_archive(packages):
-    """Encode a small archive using the layouts in the NUP v1 specification."""
+def package_archive(packages, *, metadata_gap=False, title_ids=None):
+    """Encode a small archive using the layouts in the NUP v1 specification.
+
+    metadata_gap: place a per-package TLV metadata block for the base package in the
+    gap between the end of the TOC and blob_start, as real publishers may do."""
     dirs, files, compressed = set(), {}, {}
     for package_index, (_, package_files, frames) in enumerate(packages):
         root = (package_index,)
@@ -59,15 +62,25 @@ def package_archive(packages):
         root = (index,)
         version = index << 16
         flags = int(kind == 1 and not has_base)
-        package_records.extend(struct.pack("<QIIIIBBHIQI20x", 0, dir_ids[root],
+        title_id = title_ids[index] if title_ids is not None else 0
+        package_records.extend(struct.pack("<QIIIIBBHIQI20x", title_id, dir_ids[root],
                                            dir_ids.get(root + ("exefs",), 0xFFFFFFFF),
                                            dir_ids.get(root + ("romfs",), 0xFFFFFFFF),
                                            version, kind, flags, 0, 0, 0, 0))
-        identity.extend(struct.pack("<QIB", 0, version, kind))
+        identity.extend(struct.pack("<QIB", title_id, version, kind))
     file_names = {parts: name(parts) for parts in files}
     pool_offset = 48 + len(package_records) + len(dir_records) + 80 * len(files) + len(slots)
     toc_size = pool_offset + len(pool)
-    blobs_at = (128 + toc_size + 15) & ~15
+    meta_block = b""
+    meta_at = meta_size = 0
+    if metadata_gap:
+        package_struct = struct.Struct("<QIIIIBBHIQI20x")
+        meta_block = struct.pack("<HHI", 1, 0, 8) + b"metadata" + b"\0" * 4
+        meta_at = 128 + toc_size
+        meta_size = len(meta_block)
+        package_records[:package_struct.size] = package_struct.pack(
+            *struct.Struct("<QIIIIBBHIQI20s").unpack_from(package_records)[:9], meta_at, meta_size)
+    blobs_at = (128 + toc_size + meta_size + 15) & ~15
     blobs = bytearray()
     dedup = {}
     for parts, payload in files.items():
@@ -83,7 +96,10 @@ def package_archive(packages):
     uuid = hashlib.sha256(identity).digest()[:16]
     header = struct.pack("<4sHHQQ32sQQII16s32x", b"NUP\x01", 128, 1, 128, len(toc), hashlib.sha256(toc).digest(),
                          blobs_at, blobs_at + len(blobs), len(packages), 0, uuid)
-    return bytearray(header + toc + bytes(blobs_at - 128 - len(toc)) + blobs)
+    gap = bytes(blobs_at - 128 - len(toc))
+    if metadata_gap:
+        gap = gap[:meta_at - 128 - len(toc)] + meta_block + gap[meta_at - 128 - len(toc) + meta_size:]
+    return bytearray(header + toc + gap + blobs)
 
 
 class NupTest(unittest.TestCase):
@@ -111,6 +127,59 @@ class NupTest(unittest.TestCase):
         total = sum(map(len, files.values()))
         self.assertEqual(progress[0], (0, total))
         self.assertEqual(progress[-1], (total, total))
+
+    def test_extracts_when_metadata_sits_between_the_toc_and_the_blob(self):
+        self.extract(package_archive([(0, self.files, {})], metadata_gap=True))
+        self.assertEqual((self.output / "exefs/main").read_bytes(), b"program")
+        self.assertEqual((self.output / "romfs/hello.txt").read_bytes(), b"hello")
+
+    def test_previews_and_extracts_packages_with_metadata_in_both_regions(self):
+        title = nup.ORBITALS_TITLE_IDS[0]
+        blob = package_archive([(0, self.files, {}), (1, self.files, {}), (2, self.files, {})],
+                               metadata_gap=True, title_ids=(title, title + 0x800, title + 0x1001))
+        toc_end = nup.HEADER.size + struct.unpack_from("<Q", blob, 16)[0]
+        blob[toc_end:toc_end + 16] = struct.pack("<HHI", 5, 0, 8) + b"Orbitals"
+        self.extract(with_metadata(blob, 1, [(4, b"1.0.5")]))
+        info = nup.describe(self.archive)
+        self.assertEqual(info.title, "Orbitals")
+        self.assertEqual([package.kind_name for package in info.packages], ["Base game", "Update", "DLC"])
+        self.assertEqual(info.packages[1].version_text, "1.0.5")
+        self.assertEqual(info.problem(), "")
+        self.assertEqual((self.output / "exefs/main").read_bytes(), b"program")
+
+    def test_rejects_invalid_metadata_extents_in_preview_and_extraction(self):
+        blob = archive_bytes(self.files)
+        toc_end = nup.HEADER.size + struct.unpack_from("<Q", blob, 16)[0]
+        for offset, size in ((0, 8), (nup.HEADER.size, 8), (toc_end - 1, 8), (toc_end, 0),
+                             (len(blob) - 1, 8), (2**64 - 1, 8), (toc_end, 2**32 - 1)):
+            with self.subTest(offset=offset, size=size):
+                with self.assertRaisesRegex(nup.NupError, "Invalid NUP metadata extent"):
+                    self.extract(with_metadata_extent(blob, 0, offset, size))
+                with self.assertRaisesRegex(nup.NupError, "Invalid NUP metadata extent"):
+                    nup.describe(self.archive)
+                self.assertFalse(self.output.exists())
+
+    def test_extraction_rejects_metadata_overlapping_a_file_or_other_metadata(self):
+        blob = package_archive([(0, self.files, {}), (1, self.files, {})], metadata_gap=True)
+        toc_end = nup.HEADER.size + struct.unpack_from("<Q", blob, 16)[0]
+        blob_start, = struct.unpack_from("<Q", blob, 56)
+        for offset in (toc_end, blob_start):
+            with self.subTest(offset=offset):
+                with self.assertRaisesRegex(nup.NupError, "extents overlap"):
+                    self.extract(with_metadata_extent(blob, 1, offset, 8))
+                self.assertFalse(self.output.exists())
+
+    def test_rejects_malformed_metadata_records_in_preview_and_extraction(self):
+        blob = with_metadata(archive_bytes(self.files), 0, [(5, b"Orbitals")])
+        meta_at = len(blob) - 16
+        for reserved, payload_size in ((1, 8), (0, 9)):
+            with self.subTest(reserved=reserved, payload_size=payload_size):
+                struct.pack_into("<HHI", blob, meta_at, 5, reserved, payload_size)
+                with self.assertRaisesRegex(nup.NupError, "Invalid NUP metadata record"):
+                    self.extract(blob)
+                with self.assertRaisesRegex(nup.NupError, "Invalid NUP metadata record"):
+                    nup.describe(self.archive)
+                self.assertFalse(self.output.exists())
 
     def test_rejects_bad_toc_payload_and_truncation(self):
         for where, message in ((129, "table of contents"), (-1, "SHA-256")):
@@ -140,6 +209,36 @@ class NupTest(unittest.TestCase):
         total = sum(map(len, self.files.values()))
         self.assertEqual(progress[0], (0, total))
         self.assertEqual(progress[-1], (total, total))
+
+    def test_installs_matching_update_before_base_in_archive_order(self):
+        title = nup.ORBITALS_TITLE_IDS[0]
+        base = self.files | {("exefs", "sdk"): b"shared", ("romfs", "still.txt"): b"retained"}
+        update = {("exefs", "main"): b"updated", ("romfs", "hello.txt"): b"patched",
+                  ("romfs", "nested", "new.txt"): b"new"}
+        addon = {("romfs", "dlc.txt"): b"add-on"}
+        blob = package_archive([(1, update, {}), (0, base, {}), (2, addon, {})],
+                               title_ids=(title + 0x800, title, title + 0x1001))
+        self.archive.write_bytes(with_metadata(blob, 0, [(4, b"1.0.5")]))
+        version = nup.extract_game(self.archive, self.output, lambda: zstd, lambda *_: None)
+        self.assertEqual(version, "1.0.5")
+        for path, expected in (base | update).items():
+            self.assertEqual(self.output.joinpath(*path).read_bytes(), expected)
+        self.assertFalse((self.output / "romfs/dlc.txt").exists())
+
+    def test_install_rejects_wrong_title_multiple_updates_and_case_collision(self):
+        title = nup.ORBITALS_TITLE_IDS[0]
+        base, patch = (0, self.files, {}), (1, {("romfs", "new.txt"): b"new"}, {})
+        case = (1, {("romfs", "HELLO.TXT"): b"new"}, {})
+        for packages, ids, error in (
+            ([base, patch], [title, nup.ORBITALS_TITLE_IDS[1] + 0x800], "does not match"),
+            ([base, patch, patch], [title, title + 0x800, title + 0x800], "several game updates"),
+            ([base, case], [title, title + 0x800], "conflicts with the base"),
+        ):
+            with self.subTest(error=error):
+                self.archive.write_bytes(package_archive(packages, title_ids=ids))
+                with self.assertRaisesRegex(nup.NupError, error):
+                    nup.extract_game(self.archive, self.output, lambda: zstd, lambda *_: None)
+                self.assertFalse(self.output.exists())
 
     def test_rejects_archives_without_exactly_one_base(self):
         for kind in (1, 2):
@@ -205,6 +304,113 @@ class NupTest(unittest.TestCase):
                     self.extract(archive_bytes(files, compressed={member: bad}))
 
 
+def with_metadata_extent(blob, package_index, offset, size):
+    blob = bytearray(blob)
+    record = nup.HEADER.size + nup.TOC.size + package_index * nup.PACKAGE.size
+    struct.pack_into("<QI", blob, record + 0x20, offset, size)
+    toc_size, = struct.unpack_from("<Q", blob, 16)
+    blob[24:56] = hashlib.sha256(blob[nup.HEADER.size:nup.HEADER.size + toc_size]).digest()
+    return blob
+
+
+def with_metadata(blob, package_index, records, title_id=None):
+    """Append a TLV meta block for one package (and optionally set its title ID), keeping the header and TOC hash valid."""
+    blob = bytearray(blob)
+    meta = b"".join(struct.pack("<HHI", kind, 0, len(payload)) + payload for kind, payload in records)
+    meta_at = len(blob) if meta else 0
+    blob += meta
+    record = 128 + 48 + package_index * 64
+    if title_id is not None:
+        struct.pack_into("<Q", blob, record, title_id)
+    struct.pack_into("<Q", blob, 64, len(blob))
+    return with_metadata_extent(blob, package_index, meta_at, len(meta))
+
+
+class DescribeTest(unittest.TestCase):
+    def setUp(self):
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        self.archive = Path(workspace.name) / "local.nup"
+        self.files = {("exefs", "main"): b"program", ("romfs", "hello.txt"): b"hello"}
+
+    def describe(self, blob):
+        self.archive.write_bytes(blob)
+        return nup.describe(self.archive)
+
+    def test_update_only_archive_explains_what_is_missing(self):
+        info = self.describe(archive_bytes(self.files, package_kind=1))
+        self.assertIsNone(info.base)
+        update, = info.packages
+        self.assertEqual((update.kind_name, update.standalone, update.version_text), ("Update", True, "v0"))
+        self.assertIn("no base game, only: update v0", info.problem())
+
+    def test_base_with_update_and_dlc_is_usable(self):
+        title = nup.ORBITALS_TITLE_IDS[0]
+        info = self.describe(package_archive([(1, self.files, {}), (0, self.files, {}), (2, self.files, {})],
+                                             title_ids=(title + 0x800, title, title + 0x1001)))
+        self.assertEqual([package.kind_name for package in info.packages], ["Update", "Base game", "DLC"])
+        self.assertFalse(any(package.standalone for package in info.packages))
+        self.assertEqual(info.problem(), "")
+        self.assertFalse(info.other_game())
+
+    def test_more_than_one_base_is_a_problem(self):
+        info = self.describe(package_archive([(0, self.files, {}), (0, self.files, {})]))
+        self.assertIn("more than one base game", info.problem())
+
+    def test_reads_title_publisher_display_version_and_build_id(self):
+        blob = with_metadata(archive_bytes(self.files), 0, [
+            (0x8001, b"private, skipped"), (5, "Orbitals".encode()), (6, b"Kepler Interactive"),
+            (4, b"1.0.5"), (7, bytes(range(32))), (2, bytes(64))], title_id=nup.ORBITALS_TITLE_IDS[1])
+        info = self.describe(blob)
+        base = info.base
+        self.assertEqual((info.title, info.publisher, base.version_text), ("Orbitals", "Kepler Interactive", "1.0.5"))
+        self.assertEqual(base.build_id, bytes(range(32)).hex().upper())
+        self.assertFalse(info.other_game())
+
+    def test_rejects_another_games_archive_even_with_a_base(self):
+        info = self.describe(with_metadata(archive_bytes(self.files), 0, [(5, b"Other")], title_id=0x0400C3F00006E000))
+        self.assertIsNotNone(info.base)
+        self.assertTrue(info.other_game())
+        self.assertEqual(info.problem(), "This NUP is for another game (Other), not Orbitals. Choose a NUP of Orbitals.")
+
+    def test_reads_metadata_stored_between_the_toc_and_the_blob(self):
+        blob = package_archive([(0, self.files, {})], metadata_gap=True)
+        toc_size, = struct.unpack_from("<Q", blob, 16)
+        at = nup.HEADER.size + toc_size
+        blob[at:at + 16] = struct.pack("<HHI", 5, 0, 8) + b"Orbitals"
+        self.assertEqual(self.describe(blob).title, "Orbitals")
+
+    def test_known_families_unknown_ids_and_names(self):
+        def info(title_id, name=None, kind=0):
+            records = [(5, name.encode())] if name else []
+            return self.describe(with_metadata(archive_bytes(self.files, package_kind=kind), 0, records, title_id=title_id))
+        # Deluxe Edition dump: base ...4000, its update ...4800 and add-on ...5001, without a title name.
+        for title_id, kind in ((0x040032B023CA4000, 0), (0x040032B023CA4800, 1), (0x040032B023CA5001, 2),
+                               (0x040004F027560000, 1)):
+            with self.subTest(title_id=f"{title_id:016X}"):
+                self.assertFalse(info(title_id, kind=kind).other_game())
+        self.assertFalse(info(0x0400AAAA00000000, "Orbitals Deluxe Edition").other_game())  # unknown ID, Orbitals by name
+        self.assertFalse(info(0x0400AAAA00000000).other_game())                             # unknown ID, no name: not judged
+        self.assertTrue(info(0x0400AAAA00000000, "Mario Kart World").other_game())
+
+    def test_rejects_unwritten_header_and_bad_toc(self):
+        blob = archive_bytes(self.files)
+        with self.assertRaisesRegex(nup.NupError, "not a NUP archive"):
+            self.describe(bytes(len(blob)))
+        with self.assertRaisesRegex(nup.NupError, "archive size"):
+            self.describe(blob[:-1])
+        blob[129] ^= 1
+        with self.assertRaisesRegex(nup.NupError, "SHA-256"):
+            self.describe(blob)
+
+    def test_page_summary_reports_unreadable_files(self):
+        from launcher import page_files
+        self.archive.write_bytes(b"not a nup at all" * 16)
+        info, problem = page_files.nup_summary(self.archive)
+        self.assertIsNone(info)
+        self.assertIn("Cannot read this NUP", problem)
+
+
 class CodecTest(unittest.TestCase):
     def test_only_verified_wheel_is_cached_and_reused(self):
         with tempfile.TemporaryDirectory() as work:
@@ -241,7 +447,7 @@ class StagedInstallTest(unittest.TestCase):
         self.files = {path.relative_to(self.source).parts: path.read_bytes() for path in self.source.rglob("*") if path.is_file()}
         self.archive.write_bytes(archive_bytes(self.files))
 
-    def fake_setup(self, data, install_dir, on_progress, *, game_dir):
+    def fake_setup(self, data, install_dir, on_progress, *, game_dir, clang):
         self.assertEqual(install_dir, self.shared)
         if data != game_dir / core.DATA:
             (game_dir / core.DATA).mkdir(parents=True)
@@ -255,19 +461,29 @@ class StagedInstallTest(unittest.TestCase):
 
     def test_nup_custom_folder_is_published_without_data_links_and_remembered(self):
         self.destination.mkdir()
-        update = {("exefs", "main"): b"patched program", ("romfs", "patch.txt"): b"patched data"}
-        self.archive.write_bytes(package_archive([(0, self.files, {}), (1, update, {})]))
+        title = nup.ORBITALS_TITLE_IDS[0]
+        main = self.files["exefs", "main"][:0x40] + bytes.fromhex(core.SUPPORTED_MAIN_BUILD) + bytes(range(16))
+        update = {("exefs", "main"): main, ("romfs", "patch.txt"): b"patched data"}
+        package = package_archive([(0, self.files, {}), (1, update, {})], title_ids=(title, title + 0x800))
+        self.archive.write_bytes(with_metadata(package, 1, [(4, b"1.0.5")]))
         progress = []
         compilation = []
-        with patch.object(core, "install_from_files", side_effect=self.fake_setup) as installer:
-            game = core.stage_install(self.archive, self.destination, from_nup=True, install_dir=self.shared,
+        with (patch.object(core, "install_from_files", side_effect=self.fake_setup) as installer,
+              self.assertLogs(core.LOG) as logged):
+            game = core.stage_install(self.archive, self.destination, from_nup=True, install_dir=self.shared, clang=True,
                                       on_extract=progress.append, on_progress=lambda *event: compilation.append(event))
+        self.assertIn(f"event=install_published source_kind=nup exefs_main_build_id={game.ids['main']}", logged.output[-1])
         self.assertEqual(game.root, self.destination)
         self.assertEqual(game.exefs, self.destination / core.DATA / "exefs")
-        self.assertEqual((game.exefs / "main").read_bytes(), self.files["exefs", "main"])
-        self.assertFalse((game.romfs / "patch.txt").exists())
+        self.assertEqual(game.version, "1.0.5")
+        self.assertEqual((game.exefs / "main").read_bytes(), main)
+        self.assertEqual((game.romfs / "patch.txt").read_bytes(), b"patched data")
+        self.assertEqual({p.relative_to(game.root / core.DATA).parts: p.read_bytes()
+                          for tree in (game.exefs, game.romfs) for p in tree.rglob("*") if p.is_file()},
+                         self.files | update)
         self.assertEqual(core.game_source(game), self.destination / core.DATA)
         self.assertEqual(installer.call_args.args[0], installer.call_args.kwargs["game_dir"] / core.DATA)
+        self.assertTrue(installer.call_args.kwargs["clang"])
         self.assertEqual(list(self.external.glob(".orbitals-stage-*")), [])
         self.assertEqual(progress[-1].done, progress[-1].total)
         self.assertEqual(compilation[-1], (5, 5, "Ready"))

@@ -70,12 +70,22 @@ class ResolutionTest(unittest.TestCase):
 #include "runtime/orbitals_settings.c"
 u8* g_mem; GuestFn* g_disp; u64 g_code_lo, g_code_hi;
 int g_opt_docked=1, g_opt_display_w=3840, g_opt_display_h=2160, g_display_w=0, g_display_h=0;
+int g_frames;
+const SwrModule* g_mod;
 static int capability=1;
 int code_dynamic_call(u64 pc){ return capability; }
 GuestFn swr_interp_entry;
 int guest_span_readable(u64 a,u64 n,u64 align){ return a%align==0 && a+n<=g_code_hi; }
 int guest_span_writable(u64 a,u64 n,u64 align){ return guest_span_readable(a,n,align); }
 void logf_(int level,const char* fmt,...){}
+/* MinGW retains references from other entry points in orbitals_settings.c. */
+void svc_display_changed(void){}
+uint64_t nxrt_nvn_presents(void){ return 0; }
+u64 hle_symbol(const char* name){ (void)name; return 0; }
+void orbitals_input_install(const SwrModInfo* mod){ (void)mod; }
+#ifdef _WIN32
+void backend_game_settings_show(void){}
+#endif
 static int calls, success=1, abort_parse=0; static u32 input_w=1920, input_h=1080;
 static void original(CPU* c,u64 pc){
  calls++; memcpy(GP(c->x[1]),&input_w,4); memcpy(GP(c->x[2]),&input_h,4);

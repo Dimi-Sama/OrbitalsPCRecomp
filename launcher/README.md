@@ -47,10 +47,13 @@ their own data folders.
 
 ## Install and play
 
-1. **GAME FILES** (Windows and Linux x86-64). Choose a `.nup` v1 archive containing the base game, or choose the folder extracted
-   from your copy with `exefs/` and `romfs/`. Use `games/Orbitals` or choose an empty or new installation folder. An existing complete
+1. **GAME FILES** (Windows and Linux x86-64). Choose a `.nup` v1 archive containing the base game with the 1.0.5 update, or choose the
+   folder extracted from your copy with `exefs/` and `romfs/` with 1.0.5 applied. From v0.1.7 only game update 1.0.5 is supported; the base
+   game 1.0.0 is refused (stay on v0.1.6 for it), and saves are kept because they belong to the profile. Use `games/Orbitals` or choose an empty or new installation folder. An existing complete
    installation can be selected in place. Keep the ExeFS/RomFS source folder if you use the folder method. From a NUP with bundled
-   updates or DLC, Liftoff verifies the base package and extracts its ExeFS and RomFS. Keep enough free space for the base game and the build.
+   updates or DLC, Liftoff verifies the base package and extracts its ExeFS and RomFS. Setup leaves the bundled updates and DLC out.
+   To compare this with a folder install, use the base package's ExeFS and RomFS without applying an update.
+   Keep enough free space for the base game and the build.
    **Stop** during NUP extraction removes the temporary extraction and lets you start the import again.
    Windows setup downloads and verifies the build tools. Linux setup uses the dependencies in
    [BUILDING.md](../BUILDING.md#linux--steam-deck). The page shows progress and offers **Try again** on failure. Build output goes to
@@ -90,16 +93,23 @@ runtime come from the first lines of its log, once a session has run.
 
 ## External launchers
 
-**RecompLauncher.** Easy Setup accepts a `.nup` containing the base game or a folder with `exefs/` and `romfs/` from your own copy.
-It builds the base game locally and can prepare the shaders. Keep the source folder in place for folder-based setups. A NUP setup keeps its
-extracted base data in the installation. Play uses Liftoff's profiles in the frontend's data directory and applies settings
-such as TV resolution and ultrawide for that session. Updates are handled by RecompLauncher. [RecompLauncher setup guide](https://github.com/elripalda/RecompLauncher/blob/main/docs/DEVELOPERS.md#prepare-your-own-setup-step)
+**Testing a runtime.** Run `python -m launcher --runtime-override /path/to/runtime` to use a compatible test build for that launcher session.
+Liftoff checks it against the existing recompiled module and copies it into each game session. The installed runtime stays in place.
 
-**Quiver.** When Quiver applies the kit's play manifest, the first Play opens Liftoff. Use Liftoff to install from a `.nup` containing the base game or from
-extracted files. Subsequent Play starts the selected installation with the session settings from Quiver. If Quiver asks for the
+**RecompLauncher.** Easy Setup accepts a `.nup` containing the base game and the 1.0.5 update, or a folder with both applied from your own copy.
+It builds the game locally and can prepare the shaders. Enable **Compile with Clang** to use it when the game code needs to be built.
+Keep the source folder in place for folder-based setups. A NUP setup keeps its
+extracted game data in the installation. Play uses Liftoff's profiles in the frontend's data directory. Button layout, TV resolution,
+and ultrawide overrides apply to the current session. RecompLauncher handles updates. [RecompLauncher setup guide](https://github.com/elripalda/RecompLauncher/blob/main/docs/DEVELOPERS.md#prepare-your-own-setup-step)
+
+**Quiver.** When Quiver applies the kit's play manifest, the first Play opens Liftoff. Set up game update 1.0.5 in Liftoff. Subsequent Play
+starts the selected installation with the session settings from Quiver. If Quiver asks for the
 executable, choose `Orbitals-Launcher.bat` on Windows, `Orbitals-Launcher.sh` in the Linux archive or the Linux AppImage. On versions
 of Quiver that launch the entry point directly, such as Quiver 4.0 beta.9, add the launcher as a local program and press Play inside
 Liftoff. [Quiver launch options](https://github.com/tgeorgiadis/quiver-launcher/releases)
+
+In Liftoff, choose **GCC** or **Clang** under **Game-code compiler** before pressing **Install**. GCC is the default. Liftoff downloads
+Zig for Clang on first use. A Linux source build still needs GCC to build the runtime itself when the kit has no compatible prebuilt runtime.
 
 ## Saves and settings
 

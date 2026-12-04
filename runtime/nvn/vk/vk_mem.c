@@ -898,7 +898,7 @@ static void wd_emit(VkCommandBuffer cb, wb_t *w, VkBuffer bb) {
 // room the device plan never keeps; after the shader each range has exactly the path planned for it. NXRT_VK_WB_BASE_DEVICE_FAIL=<n> (test): every
 // n-th range that could take it gets the host plan
 static VkBuffer g_wrd; static vk_alloc g_wrd_mem; static int g_wrd_state;
-static int wbd_on(void) { static int v = -1; if (v < 0) v = vkc_int("wb_base_device", 0); return v; }
+static int wbd_on(void) { static int v = -1; if (v < 0) { v = vkc_int("wb_base_device", -1); if (v < 0) v = g_vk.wbd_auto; } return v; }
 static int wrd_init(void) {
     if (g_wrd_state) return g_wrd_state > 0;
     g_wrd_state = -1;

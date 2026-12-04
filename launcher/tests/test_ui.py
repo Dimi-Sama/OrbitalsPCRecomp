@@ -4,6 +4,7 @@
 A page that raises while it is built (v0.1.5-preview.1: the home page's shader line passed justify twice) leaves the launcher closed
 for the player; the core tests do not build any widget. Skipped where Tk has no display."""
 import ctypes
+import gc
 import shutil
 import tempfile
 import threading
@@ -36,6 +37,9 @@ class LauncherWindow(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp(prefix="orbitals-ui-"))
         self.callback_errors = []
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        # Tk images and variables freed by a later collection in a job's worker thread abort CPython 3.12 on Linux
+        # ("Tcl_AsyncDelete: async handler deleted by the wrong thread"): collect them here, on the main thread, with the root
+        self.addCleanup(gc.collect)
         self.addCleanup(self.tk.destroy)
         # no network while the pages are built
         for name in ("check_update",):
@@ -229,6 +233,10 @@ class LauncherWindowTest(LauncherWindow):
         app.refresh(); self.spin(0.1)
         install = self.buttons(app.page)["Install"]
         self.assertTrue(install.instate(["!disabled"]))
+        compiler = next(w for w in self.every(app.page) if w.winfo_class() == "TCombobox")
+        self.assertEqual(compiler.get(), "GCC")
+        self.assertEqual(tuple(compiler.cget("values")), ("GCC", "Clang"))
+        compiler.current(1)
         native = self.root / "game"
         build_fixture(native)
         with (native / core.EXE).open("ab") as image:
@@ -237,10 +245,11 @@ class LauncherWindowTest(LauncherWindow):
 
         go_on = threading.Event()
 
-        def setup(source, destination, *, from_nup, local, task, on_extract, on_progress):
+        def setup(source, destination, *, from_nup, local, task, on_extract, on_progress, clang, reuse_game=None):
             self.assertEqual(source, holder / "game")
             self.assertEqual(destination, app.install_target.resolve())
             self.assertFalse(from_nup)
+            self.assertTrue(clang)
             self.assertIsNone(task)
             on_progress(4, 5, "compiled 100/400 (1s)")
             go_on.wait(20)
@@ -283,8 +292,9 @@ class LauncherWindowTest(LauncherWindow):
         self.assertEqual(app.source(), archive)
         self.assertTrue(app.source_is_nup())
 
-        def setup(source, destination, *, from_nup, local, task, on_extract, on_progress):
+        def setup(source, destination, *, from_nup, local, task, on_extract, on_progress, clang, reuse_game=None):
             self.assertTrue(from_nup)
+            self.assertFalse(clang)
             on_extract(core.NupProgress("Extracting and verifying game data", 1, 2))
             while not task.stopped:
                 time.sleep(0.02)
@@ -302,6 +312,21 @@ class LauncherWindowTest(LauncherWindow):
         self.assertIsNone(app.notice, "a stop is not a failure")
         self.assertIn("temporary data was removed", app.page_state.get())
         self.assertEqual(app.card().title, "Shaders are not prepared")
+
+    def test_installation_folder_picker_handles_custom_default_and_cancel(self):
+        app = self.window(game=False)
+        app.show("Files")
+        default = app.install_destination()
+        self.assertTrue(self.buttons(app.page)["Use default"].instate(["disabled"]))
+        custom = self.root / "Custom \u00e9dition"
+        with patch.object(page_files.filedialog, "askdirectory", side_effect=[str(custom), ""]):
+            self.buttons(app.page)["Choose installation folder"].invoke()
+            self.assertEqual(app.install_destination(), custom)
+            self.buttons(app.page)["Choose installation folder"].invoke()
+            self.assertEqual(app.install_destination(), custom)
+        self.buttons(app.page)["Use default"].invoke()
+        self.assertEqual(app.install_destination(), default)
+        self.assertFalse(self.callback_errors)
 
     def test_selected_destination_reuses_existing_installation(self):
         app = self.window(game=False)
@@ -721,6 +746,7 @@ class DemoScreenTest(unittest.TestCase):
             root = tk.Tk()
         except tk.TclError as error:
             self.skipTest(f"no display for Tk: {error}")
+        self.addCleanup(gc.collect)
         self.addCleanup(root.destroy)
         root.geometry("900x500")
         from launcher.demo import DemoScreen, style_for

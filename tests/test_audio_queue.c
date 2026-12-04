@@ -43,6 +43,16 @@ int main(void){
   assert(q.count>=4000 && q.count<=5600);
   swr_aq_free(&q);
 
+  /* Diagnostics distinguish an empty queue from backpressure without changing sample accounting. */
+  assert(swr_aq_init(&q,240));
+  q.prime=1;
+  push_block(&q,.25f);
+  assert(swr_aq_push(&q,block,240)==0 && q.producer_waits==1);
+  swr_aq_render(&q,out,240,0);
+  swr_aq_render(&q,out,240,0);
+  assert(q.underrun_frames>=240 && q.accepted==q.consumed && q.skipped==0);
+  swr_aq_free(&q);
+
   puts("audio queue: ok");
   return 0;
 }

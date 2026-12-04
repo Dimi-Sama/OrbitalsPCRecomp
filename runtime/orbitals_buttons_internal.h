@@ -5,7 +5,7 @@
 #ifndef ORBITALS_BUTTONS_INTERNAL_H
 #define ORBITALS_BUTTONS_INTERNAL_H
 
-/* The icon lookup, main+0x40c5ce0 (asset, const FKey*, EPlatformType, UTexture2D** out) -> bool, returns with c->pc = x30.
+/* The icon lookup (asset, const FKey*, EPlatformType, UTexture2D** out) -> bool returns with c->pc = x30.
    It writes *out only when the key has an entry for the platform, and that entry's texture may be NULL (true, *out = NULL).
    A Switch request (3) and, for PlayStation, the native widget's Xbox fallback (2) ask for the layout's platform first; when that
    finds no entry or a NULL texture, *out and the arguments are put back and the original platform is asked. */
@@ -35,9 +35,9 @@ static void icon_lookup(CPU* c, u64 entry){
   icon_lookup_orig(c,entry);
 }
 
-/* The action prompt, main+0x40c5020 (UInputAction*, asset, UTexture2D** pad, UTexture2D** keyboard, bool* label, FKey* label key,
-   player) -> bool: the path the title / menus / lobby / settings / co-op prompts actually take (both callers, main+0x40c4ed0 and
-   main+0x40d3990, reach it with a direct bl). For each key mapped to the action it looks the key up in the asset's InputIcons itself
+/* The action prompt (UInputAction*, asset, UTexture2D** pad, UTexture2D** keyboard, bool* label, FKey* label key, player) -> bool
+   handles the title, menus, lobby, settings and co-op prompts. Each caller reaches it with a direct bl. For each key mapped to the
+   action it looks the key up in the asset's InputIcons itself
    (the same two-level map as icon_lookup, inlined) with the platform hard-coded: a gamepad key asks Switch 3 and writes the texture
    to *pad; a keyboard key asks Desktop 0 and writes *keyboard, or, without one, the asset's default texture, *label = true and a copy
    of the key into *label key (so that FKey is the keyboard key, never the gamepad one). Nothing it returns names the gamepad key.
@@ -176,8 +176,7 @@ static int ei_clear(u64 obj){
    reading the object's properties and before Enhanced Input reads the map, and a call made while the map is still empty (Serialize)
    finds nothing to do. Nothing reads the object after the original returns, so a callee that retires or frees it (a destructor, a
    ConditionalBeginDestroy chain, a GC hook) cannot make the wrapper touch a dead object; the original gets the registers unchanged.
-   Slots 0 and 1 are the class's complete and deleting destructors (main+0x1684900 / 0x16849b0, the only two entries no other vtable
-   shares; the deleting one frees the object), so they are never wrapped. */
+   Slots 0 and 1 are the class's complete and deleting destructors. The deleting one frees the object, so neither is wrapped. */
 enum { EI_SLOTS=64, EI_FIRST_SLOT=2 };
 static struct { u64 pc; GuestFn orig; } g_eiw[EI_SLOTS]; static int g_neiw;
 static void ei_clear_cb(u64 a, u64 n, void* ctx){ (void)n; (void)ctx; ei_clear(a); }

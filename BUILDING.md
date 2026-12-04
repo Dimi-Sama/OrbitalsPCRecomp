@@ -5,8 +5,9 @@ The recompiled module, shader cache, pipeline cache and saves are generated loca
 
 ## What you need
 
-- A folder with `exefs/` (`main`, `main.npdm`, `sdk`, `rtld`, `subsdk*`) and `romfs/` from your copy of *Orbitals* (Nintendo Switch 2,
-  version 1.0.0). This project does not explain how to dump or decrypt console software and ships no keys.
+- A folder with `exefs/` (`main`, `main.npdm`, `sdk`, `rtld`, `subsdk*`) and `romfs/` from your copy of *Orbitals* (Nintendo Switch 2)
+  with **game update 1.0.5** applied: from v0.1.7 it is the only supported version (main build `D6EFCC0A51C1C792E1A83D986077CE97`); the base
+  game 1.0.0 is refused, stay on v0.1.6 for it. This project does not explain how to dump or decrypt console software and ships no keys.
 - 16 GB of RAM (each compiler job takes about 0.5 GB; 4 jobs are safe), about 30 GB of free disk space (15 GB when the game data is linked
   instead of copied), a GPU with **Vulkan 1.3**.
 - Windows 10/11 x64, or Linux x86-64 (glibc 2.34+). Internet access for the build tools (see the table below), never for the game.

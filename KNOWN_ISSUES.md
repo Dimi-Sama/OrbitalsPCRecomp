@@ -1,6 +1,19 @@
-# Known issues — v0.1.5
+# Known issues — v0.1.7
 
-Measurements and observed issues below come from earlier builds through RC4. Graphics observations marked unverified still need a console comparison.
+## Open in v0.1.7
+
+- **Picture freezes after the first cutscene in co-op on an RX 9070 XT** ([#35](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/35)). The cause is not found. A frozen session now
+  records where the GPU stopped; attach the diagnostic ZIP from Liftoff.
+- **Audio gaps and progressive distortion** on some PCs, and short gaps below about 24 FPS such as co-op on a Steam Deck ([#36](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/36)). The
+  game produces at most one audio buffer ring (2,048 frames) per game frame.
+- **Low frame rates on AMD and on some NVIDIA PCs** ([#11](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11), [#33](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/33)). v0.1.6
+  shipped with the Vulkan validation layer on; v0.1.7 turns it off, which should help, but it is not confirmed on those PCs.
+- **Startup logo colours** ([#4](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/4)) can still be wrong.
+- **NUP and folder installations that differ** ([#24](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/24)), and a **Steam Deck report on v0.1.6** ([#48](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/48)) that needs the reporter's log.
+- Fixed in v0.1.7 and waiting for the reporters to confirm: the Deep Matter Caves door ([#31](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/31)), the reactor
+  cassette glitches ([#47](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/47)) and the controllers that did nothing ([#34](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/34)).
+
+The sections below come from earlier builds through RC4 and v0.1.5. Graphics observations marked unverified still need a console comparison.
 
 ## Performance
 
@@ -38,10 +51,8 @@ Measurements and observed issues below come from earlier builds through RC4. Gra
 - **Pause menu title in Japanese** (e.g. "リアクターカセットを手に入れよう！" above French text): the runtime passes the right language
   (`language=2` changes nothing); the string is likely untranslated in the game's data. Unverified on the console.
 - **Camera close to walls** can move in and fold onto the character. Plausibly Unreal's own camera boom; unverified on the console.
-- The log reports `a buffer texture in a slot a shader samples as an image: it reads 0` once per session: a binding this renderer
-  approximates with an empty image. No visible effect found on the tested path.
-- The log reports `shader e2cd2d78c70fdd98 writes float colour 0 into an integer target` (undefined values in Vulkan; no visible effect
-  found) and a GPU copy into a storage-backed BC3 texture that cannot be read back (no visible effect found).
+- Fixed in v0.1.7: a buffer texture in a slot a shader samples as an image used to read 0 (the log said so once per session). It was the cause of the missing cut trail at the Deep Matter Caves door ([#31](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/31)); such tables are now copied into small images.
+- A GPU copy into a storage-backed BC3 texture that cannot be read back (no visible effect found).
 - Only the scenes listed in GRAPHICS_ACCURACY.md were compared. Later chapters of the game were not tested at all.
 
 ## Video, audio, timing

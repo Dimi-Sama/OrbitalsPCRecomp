@@ -672,13 +672,111 @@ uint32_t *vkspv_alpha_test(const uint32_t *w, size_t n, size_t *out_n) {
     free(ty.w); free(dec.w);
     *out_n = o.n; return o.w;
 }
+// Integer render targets: NVN writes a fragment output's raw 32-bit register values into the target, so a shader whose colour l is declared float
+// but drawn into an integer (R8UI…) target means those bits as integers. Vulkan leaves a float output into an integer target undefined (the
+// "writes float colour into an integer target" warning; Unreal's lighting channel copy writes R8UI this way, #47). The variant gives each such
+// output an integer Output variable at its Location, keeps the float one as a Private variable and stores its value bit-cast before each return.
+// umask / smask: the locations of unsigned / signed integer targets. New words or NULL
+enum { OP_TYPE_INT_ = 21, OP_TYPE_FLOAT_ = 22, OP_TYPE_VECTOR_ = 23, OP_TYPE_POINTER_ = 32, OP_VARIABLE_ = 59, OP_LOAD_ = 61, OP_STORE_ = 62,
+       OP_ACCESS_CHAIN_ = 65, OP_IN_BOUNDS_ACCESS_CHAIN_ = 66, OP_DECORATE_ = 71, OP_BITCAST_ = 124, SC_PRIVATE = 6 };
+uint32_t *vkspv_int_outputs(const uint32_t *w, size_t n, unsigned umask, unsigned smask, size_t *out_n) {
+    if (!spv_ok(w, n)) return NULL;
+    int32_t at[8]; spv_outputs(w, n, at);
+    uint32_t bound = w[3], *def = calloc(bound, sizeof *def), entry = 0, f32 = 0, ity[2] = {0, 0};
+    size_t first_fn = 0;
+    if (!def) return NULL;
+    for (size_t i = 5; i < n; ) {
+        uint32_t wc = w[i] >> 16, op = w[i] & 0xffff;
+        if (!wc || i + wc > n) { free(def); return NULL; }
+        if (((op >= OP_TYPE_VOID && op <= OP_TYPE_POINTER_) || op == OP_VARIABLE_) && wc >= 2) { uint32_t id = op == OP_VARIABLE_ ? w[i + 2] : w[i + 1]; if (id < bound) def[id] = (uint32_t)i; }
+        if (op == OP_ENTRY_POINT && wc >= 3 && !entry) entry = w[i + 2];
+        if (op == OP_TYPE_FLOAT_ && wc == 3 && w[i + 2] == 32) f32 = w[i + 1];
+        if (op == OP_TYPE_INT_ && wc == 4 && w[i + 2] == 32 && w[i + 3] <= 1) ity[w[i + 3]] = w[i + 1];
+        if (op == OP_FUNCTION && !first_fn) first_fn = i;
+        i += wc;
+    }
+    // the outputs to retype: a float scalar or vector at a location the targets want as integers
+    struct { uint32_t var, ft, k, sign, ivec, pio, ppriv, pprivf, nv; } o_[8]; int no = 0;
+    for (int l = 0; l < 8 && entry && f32 && first_fn; l++) {
+        if (!(((umask | smask) >> l) & 1) || at[l] < 0) continue;
+        uint32_t vi = def[at[l]], pt = vi ? w[vi + 1] : 0, pti = pt < bound ? def[pt] : 0;
+        if (!pti || (w[pti] & 0xffff) != OP_TYPE_POINTER_) continue;
+        uint32_t t = w[pti + 3], ti = t < bound ? def[t] : 0, k = 0;
+        if (t == f32) k = 1;
+        else if (ti && (w[ti] & 0xffff) == OP_TYPE_VECTOR_ && w[ti + 2] == f32) k = w[ti + 3];
+        if (!k) continue;
+        o_[no].var = (uint32_t)at[l]; o_[no].ft = t; o_[no].k = k; o_[no].sign = (smask >> l) & 1; no++;
+    }
+    if (!no) { free(def); return NULL; }
+    // types: found when the module has them (a second declaration of a non-aggregate type is invalid), else new
+    // tp: the Private pointers, placed before the first retyped variable (they need only its float types); ty: the rest, before the first function
+    wbuf ty = {0}, tp = {0};
+    #define T_(...) do { uint32_t t_[] = {__VA_ARGS__}; wput(&ty, t_, sizeof t_ / 4); } while (0)
+    #define TP_(...) do { uint32_t t_[] = {__VA_ARGS__}; wput(&tp, t_, sizeof t_ / 4); } while (0)
+    #define FIND_(cond) ({ uint32_t r_ = 0; for (size_t j = 5; j < first_fn && !r_; j += w[j] >> 16) { const uint32_t *q = w + j; if (cond) r_ = q[1]; } r_; })
+    for (int s = 0; s < 2; s++) if (!ity[s]) { int need = 0; for (int x = 0; x < no; x++) need |= (int)o_[x].sign == s; if (need) { ity[s] = bound++; T_(4u << 16 | OP_TYPE_INT_, ity[s], 32, (uint32_t)s); } }
+    uint32_t pprivf = FIND_((q[0] & 0xffff) == OP_TYPE_POINTER_ && q[2] == SC_PRIVATE && q[3] == f32);
+    if (!pprivf) { pprivf = bound++; TP_(4u << 16 | OP_TYPE_POINTER_, pprivf, SC_PRIVATE, f32); }
+    for (int x = 0; x < no; x++) {
+        uint32_t it = ity[o_[x].sign], k = o_[x].k, ft = o_[x].ft;
+        uint32_t ivec = k == 1 ? it : FIND_((q[0] & 0xffff) == OP_TYPE_VECTOR_ && q[2] == it && q[3] == k);
+        for (int y = 0; y < x && !ivec; y++) if (o_[y].sign == o_[x].sign && o_[y].k == k) ivec = o_[y].ivec;
+        if (!ivec) { ivec = bound++; T_(4u << 16 | OP_TYPE_VECTOR_, ivec, it, k); }
+        uint32_t pio = FIND_((q[0] & 0xffff) == OP_TYPE_POINTER_ && q[2] == SC_OUTPUT && q[3] == ivec);
+        for (int y = 0; y < x && !pio; y++) if (o_[y].ivec == ivec) pio = o_[y].pio;
+        if (!pio) { pio = bound++; T_(4u << 16 | OP_TYPE_POINTER_, pio, SC_OUTPUT, ivec); }
+        uint32_t ppriv = ft == f32 ? pprivf : FIND_((q[0] & 0xffff) == OP_TYPE_POINTER_ && q[2] == SC_PRIVATE && q[3] == ft);
+        for (int y = 0; y < x && !ppriv; y++) if (o_[y].ft == ft) ppriv = o_[y].ppriv;
+        if (!ppriv) { ppriv = bound++; TP_(4u << 16 | OP_TYPE_POINTER_, ppriv, SC_PRIVATE, ft); }
+        o_[x].ivec = ivec; o_[x].pio = pio; o_[x].ppriv = ppriv; o_[x].pprivf = pprivf; o_[x].nv = bound++;
+        T_(4u << 16 | OP_VARIABLE_, pio, o_[x].nv, SC_OUTPUT);
+    }
+    #undef FIND_
+    #undef T_
+    #undef TP_
+    free(def);
+    // the rewrite
+    wbuf o = {0}; wput(&o, w, 5);
+    uint32_t in_fn = 0; int tp_done = 0;
+    for (size_t i = 5; i < n; i += w[i] >> 16) {
+        uint32_t wc = w[i] >> 16, op = w[i] & 0xffff; int x = -1;
+        if (i == first_fn) wput(&o, ty.w, ty.n);
+        if (!tp_done && op == OP_VARIABLE_ && wc >= 4) for (int y = 0; y < no; y++) if (w[i + 2] == o_[y].var) { wput(&o, tp.w, tp.n); tp_done = 1; break; }
+        if (op == OP_FUNCTION) in_fn = w[i + 2];
+        if (op == OP_VARIABLE_ && wc >= 4) for (int y = 0; y < no; y++) if (w[i + 2] == o_[y].var) x = y;
+        if (x >= 0) { uint32_t v[4] = {4u << 16 | OP_VARIABLE_, o_[x].ppriv, o_[x].var, SC_PRIVATE}; wput(&o, v, 4); continue; }
+        if ((op == OP_ACCESS_CHAIN_ || op == OP_IN_BOUNDS_ACCESS_CHAIN_) && wc >= 4) for (int y = 0; y < no; y++) if (w[i + 3] == o_[y].var) x = y;
+        if (x >= 0) { uint32_t h[2] = {w[i], o_[x].pprivf}; wput(&o, h, 2); wput(&o, w + i + 2, wc - 2); continue; }
+        if (op == OP_DECORATE_ && wc >= 3) for (int y = 0; y < no; y++) if (w[i + 1] == o_[y].var) x = y;
+        if (x >= 0) { wput(&o, w + i, 1); wput(&o, &o_[x].nv, 1); wput(&o, w + i + 2, wc - 2); continue; }   // Location (and any Index) on the new output
+        if (op == OP_RETURN && in_fn == entry)
+            for (int y = 0; y < no; y++) {
+                uint32_t ld = bound++, bc = bound++;
+                uint32_t s[] = {4u << 16 | OP_LOAD_, o_[y].ft, ld, o_[y].var, 4u << 16 | OP_BITCAST_, o_[y].ivec, bc, ld, 3u << 16 | OP_STORE_, o_[y].nv, bc};
+                wput(&o, s, sizeof s / 4);
+            }
+        if (op == OP_FUNCTION_END) in_fn = 0;
+        if (op == OP_ENTRY_POINT && w[i + 2] == entry) {   // the interface: the new outputs; before SPIR-V 1.4 it lists only Input / Output variables
+            int v14 = w[1] >= 0x00010400; wbuf e = {0};
+            size_t j0 = i + 3; while (j0 < i + wc) { uint32_t c4 = w[j0++]; if (!(c4 & 0xff) || !(c4 & 0xff00) || !(c4 & 0xff0000) || !(c4 & 0xff000000)) break; }   // after the name
+            wput(&e, w + i + 1, j0 - (i + 1));
+            for (size_t j = j0; j < i + wc; j++) { int r = -1; for (int y = 0; y < no; y++) if (w[j] == o_[y].var) r = y; wput(&e, r >= 0 && !v14 ? &o_[r].nv : w + j, 1); }
+            if (v14) for (int y = 0; y < no; y++) wput(&e, &o_[y].nv, 1);
+            uint32_t h = (uint32_t)(e.n + 1) << 16 | op; wput(&o, &h, 1); wput(&o, e.w, e.n); free(e.w); continue;
+        }
+        wput(&o, w + i, wc);
+    }
+    o.w[3] = bound;
+    free(ty.w); free(tp.w);
+    *out_n = o.n; return o.w;
+}
 static const vks_shader *fs_variant_l(const vks_shader *fs_, int flags) {
     vks_shader *fs = (vks_shader *)fs_;
     if (!flags || !fs->words || fs->stage != VKS_FS) return fs;
-    uint64_t key = 0x100u | (unsigned)flags;
+    uint64_t key = 1ull << 32 | (unsigned)flags;
     for (int i = 0; i < fs->nvar; i++) if (fs->var[i].key == key) return fs->var[i].s;
     if (fs->nvar == 8) return fs;
-    size_t n = fs->nwords, nn = 0; uint32_t *w = NULL; int dual = 0, alpha = 0;
+    size_t n = fs->nwords, nn = 0; uint32_t *w = NULL; int dual = 0, alpha = 0, intout = 0;
     if (flags & VKSH_FS_DUAL) {
         if ((w = vkspv_dual_source(fs->words, n, &nn))) { n = nn; dual = 1; }
         else { static int k; if (k++ < 8) VKRED("shader %s: no dual-source variant (it does not write exactly outputs 0 and 1): the second source counts as zero", fs->key); }
@@ -688,14 +786,21 @@ static const vks_shader *fs_variant_l(const vks_shader *fs_, int flags) {
         if (a) { free(w); w = a; n = nn; alpha = 1; }
         else { static int k; if (k++ < 8) VKRED("shader %s: no alpha test variant (its colour 0 is not a float vec4): drawn without the test", fs->key); }
     }
+    if (flags & VKSH_FS_INT) {
+        uint32_t *a = vkspv_int_outputs(w ? w : fs->words, n, (unsigned)(flags >> 8) & 0xff, (unsigned)(flags >> 16) & 0xff, &nn);
+        if (a) { free(w); w = a; n = nn; intout = 1; }
+        else { static int k; if (k++ < 8) VKRED("shader %s: no integer output variant: its float colour goes into an integer target undefined", fs->key); }
+    }
     VkShaderModule mod = VK_NULL_HANDLE;
     VkShaderModuleCreateInfo mci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, n * 4, w};
-    if (!w || vk_module(&mci, &mod, fs->key, dual && alpha ? "dual source + alpha test" : dual ? "dual source" : "alpha test") != VK_SUCCESS) { free(w); fs->var[fs->nvar].key = key; fs->var[fs->nvar].s = fs; fs->nvar++; return fs; }   // the base, remembered
+    if (!w || vk_module(&mci, &mod, fs->key, intout ? "integer outputs" : dual && alpha ? "dual source + alpha test" : dual ? "dual source" : "alpha test") != VK_SUCCESS) { free(w); fs->var[fs->nvar].key = key; fs->var[fs->nvar].s = fs; fs->nvar++; return fs; }   // the base, remembered
     vks_shader *s = malloc(sizeof *s); *s = *fs;
-    s->mod = mod; s->words = w; s->nwords = n; s->base = fs; s->nvar = 0; s->dual = dual; s->alpha = alpha; s->fs_flags = (uint8_t)flags;
+    s->mod = mod; s->words = w; s->nwords = n; s->base = fs; s->nvar = 0; s->dual = dual; s->alpha = alpha; s->fs_flags = (uint32_t)flags;
+    if (intout) for (int l = 0; l < 8; l++) { if ((flags >> (8 + l)) & 1) s->out_ct[l] = VKS_CT_UINT; if ((flags >> (16 + l)) & 1) s->out_ct[l] = VKS_CT_INT; }
     if (dual) s->out_mask = fs->out_mask & ~2u;   // output 1 is target 0's second source now, not a target of its own
     fs->var[fs->nvar].key = key; fs->var[fs->nvar].s = s; fs->nvar++;
-    static int nl; if (nl++ < 16) VKLOG("fragment shader %s: %s%s%s variant", fs->key, dual ? "dual-source" : "", dual && alpha ? " + " : "", alpha ? "alpha test" : "");
+    static int nl; if (nl++ < 16) VKLOG("fragment shader %s: %s%s%s%s variant", fs->key, dual ? "dual-source" : "", dual && alpha ? " + " : "", alpha ? "alpha test" : "",
+                                         intout ? (dual || alpha ? " + integer outputs" : "integer outputs") : "");
     return s;
 }
 // A pixel shader that draws a number as a flat colour: 1 + n / 32 in each channel, 5 bits a channel, which R11G11B10F keeps exactly (NXRT_VK_DUMP_AT_S, tools/pass_pair.py)

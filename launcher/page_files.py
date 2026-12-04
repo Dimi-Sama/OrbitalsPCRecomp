@@ -3,10 +3,11 @@
 
 import shutil
 import tkinter as tk
+from pathlib import Path
 from tkinter import filedialog, ttk
 
 from .core import REPO, WINDOWS, game_release, game_source, outdated_release, setup_log, shader_preparation, source_lacks
-from . import paint
+from . import dialogs, nup, paint
 from .look import BG, BLUE, CYAN, INK, MUTED, PANEL, PEACH, RED, card, headline, label, px
 
 DISK_GIB = 5
@@ -15,6 +16,21 @@ SETUP_NAMES = (("Python and GCC", "g++, the Vulkan tools, .NET and SDL", "The Vu
                 "The game's folder") if WINDOWS else
                ("The build tools and your files, checked", "The links to your files", "The Vulkan layer and the runtime",
                 "Your copy's code, the longest", "The game's folder"))
+_NUP_SUMMARIES = {}
+
+
+def nup_summary(path):
+    """(ArchiveInfo or None, problem text) for a chosen NUP, cached per file version since the page redraws often."""
+    try:
+        stat = path.stat()
+        key = (str(path), stat.st_size, stat.st_mtime_ns)
+        if key not in _NUP_SUMMARIES:
+            info = nup.describe(path)
+            _NUP_SUMMARIES.clear()
+            _NUP_SUMMARIES[key] = info, info.problem()
+        return _NUP_SUMMARIES[key]
+    except (OSError, nup.NupError) as error:
+        return None, f"Cannot read this NUP: {error}"
 
 
 class FilesPage:
@@ -109,15 +125,26 @@ class FilesPage:
         source = app.source()
         from_nup = app.source_is_nup()
         lacks = (["a readable NUP archive"] if not source.is_file() else []) if from_nup else source_lacks(source) if source else None
+        info, problem = nup_summary(source) if from_nup and lacks == [] else (None, "")
         if not app.game:
             self.text(self.page, "Setup recompiles your own copy of Orbitals on this PC.", color=INK, pady=(0, px(12)))
-        body = self.step(1, "Your copy", lacks == [])
+        body = self.step(1, "Your copy", lacks == [] and not problem)
         if source:
             self.text(body, str(source), color=INK)
+        if info:
+            self.nup_contents(body, info)
         if lacks:
             self.text(body, "Missing " + ", ".join(lacks) + ".", color=PEACH)
+        elif problem:
+            self.text(body, problem, color=PEACH)
         elif from_nup:
-            self.text(body, "Liftoff verifies and extracts the base game into the installation folder.")
+            update = info.update()
+            if update:
+                self.text(body, f"Liftoff applies update {update.version_text} and builds from the resulting ExeFS and RomFS.")
+            else:
+                self.text(body, "Liftoff verifies and extracts the base game into the installation folder.")
+            if any(package.kind not in (nup.KIND_BASE, nup.KIND_UPDATE) for package in info.packages):
+                self.text(body, "DLC and other extra packages are skipped.", color=PEACH)
         else:
             self.text(body, "Keep this folder in place: the installation links to it." if source else
                       "Choose a NUP containing the base game or the folder that holds exefs and romfs.")
@@ -133,14 +160,41 @@ class FilesPage:
                   color=MUTED if free >= DISK_GIB else PEACH)
         self.buttons(body, ("Choose installation folder", self.choose_destination, False, not busy),
                      ("Use default", self.default_destination, False, not busy and app.install_target is not None))
-        self.text(body, "The build tools are downloaded from their official servers and checked (SHA-256), into the launcher's folder; nothing is "
-                  "installed system-wide." if WINDOWS else "GCC, SPIRV-Tools and the .NET 10 runtime come from your distribution; if one is "
-                  "missing, its package is named.")
+        self.text(body, "Liftoff downloads and checks the Windows build tools in its own folder." if WINDOWS else
+                  "Install SPIRV-Tools and the .NET 10 runtime from your distribution. The GCC option also needs your distribution's GCC.")
 
         body = self.step(3, "Set up again" if app.game else "Set up", False)
+        row = tk.Frame(body, bg=body.cget("bg"))
+        row.pack(anchor="w", pady=(px(4), px(6)))
+        label(row, "Game-code compiler", bg=body.cget("bg"), color=INK).pack(side="left", padx=(0, px(10)))
+        compiler = ttk.Combobox(row, textvariable=app.install_compiler, values=("GCC", "Clang"), width=12,
+                                state="disabled" if busy else "readonly")
+        compiler.pack(side="left")
+
+        def select(index):
+            compiler.current(index)
+            return "break"
+
+        compiler.bind("<Left>", lambda _: select(0))
+        compiler.bind("<Right>", lambda _: select(1))
+        compiler.bind("<Up>", lambda _: dialogs.toward(compiler, 0, -1, app.page) and "break")
+        compiler.bind("<Down>", lambda _: dialogs.toward(compiler, 0, 1, app.page) and "break")
+        self.text(body, "GCC is the default. Clang usually compiles faster and downloads Zig on first use.")
         self.text(body, "Allow 20 to 60 minutes for recompilation. You can stop a NUP extraction before recompilation starts.")
-        self.buttons(body, ("INSTALL", app.start_install, True, lacks == [] and not busy),
+        self.buttons(body, ("INSTALL", app.start_install, True, lacks == [] and not problem and not busy),
                      *((("Select an existing installation folder", app.locate, False, not busy),) if not app.game else ()), first=lacks == [])
+
+    def nup_contents(self, body, info):
+        """The game, publisher and one line per package, read from the archive's metadata."""
+        heading = " · ".join(part for part in (info.title, info.publisher) if part)
+        if heading:
+            self.text(body, heading, color=INK)
+        for package in info.packages:
+            notes = [f"title {package.title_id:016X}"] if package.title_id else []
+            if package.standalone:
+                notes.append("needs the base game")
+            self.text(body, f"{package.kind_name} {package.version_text}" + (f"  ({', '.join(notes)})" if notes else ""),
+                      color=CYAN if package.kind == nup.KIND_BASE else MUTED)
 
     def step(self, number, title, done):
         frame, inside = card(self.page, CYAN if done else PEACH)

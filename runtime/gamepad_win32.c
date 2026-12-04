@@ -40,6 +40,19 @@ enum { MOTION_RING=256 };
 static struct { PadMotion s[MOTION_RING]; int head, n; float accel[3]; int sensors, events; u64 last_event_ns; } motion[WIN_GAMEPAD_SLOTS];
 static bool sdl_active;
 static struct { u32 id; SDL_Gamepad* handle; } sdl_slots[WIN_GAMEPAD_SLOTS];
+/* #34: a 2.4 GHz receiver, a virtual pad (Steam Input, DS4Windows) or a dead interface can be listed before the real
+   gamepad and take player 1 while sending nothing. The other listed gamepads stay open here, and the first one that
+   is used takes the slot of a device that has never sent any input. */
+enum { SDL_SPARES=8 };
+static struct { u32 id; SDL_Gamepad* handle; } sdl_spare[SDL_SPARES];
+static int slot_used[WIN_GAMEPAD_SLOTS];
+static ULONGLONG slot_since[WIN_GAMEPAD_SLOTS];   /* when the slot got its device */
+/* A device that has sent nothing for 30 s since it got its slot gives the slot to a controller that is used, once a session.
+   A receiver's empty interface never sends anything; two real players have both pressed something by then, so a second
+   player who presses first does not take player 1 (5 s did). An empty slot is still taken at once */
+enum { SLOT_SILENT_MS=30000 };
+static int slot_taken_over;
+static int slot_silent(int i, ULONGLONG now){ return !slot_used[i] && !slot_taken_over && now-slot_since[i]>=SLOT_SILENT_MS; }
 static ULONGLONG next_scan;
 static DWORD (WINAPI *xinput_get)(DWORD, XINPUT_STATE*);
 static DWORD (WINAPI *xinput_set)(DWORD, XINPUT_VIBRATION*);
@@ -105,23 +118,93 @@ static void sdl_scan(void){
     sdl.CloseGamepad(sdl_slots[i].handle);
     sdl_slots[i].handle=NULL;
     sdl_slots[i].id=0;
+    slot_used[i]=0;
     memset(&motion[i],0,sizeof motion[i]);
+  }
+  for(int k=0;k<SDL_SPARES;k++){
+    if(!sdl_spare[k].handle || sdl.GamepadConnected(sdl_spare[k].handle)) continue;
+    sdl.CloseGamepad(sdl_spare[k].handle);
+    sdl_spare[k].handle=NULL; sdl_spare[k].id=0;
   }
   u32* ids=sdl.GetGamepads(NULL);
   if(!ids) return;
+  { /* every gamepad SDL offers, once per change of the list: a 2.4 GHz receiver can add an interface that reports
+       nothing, and the slots take the first ones in this order (#34) */
+    static u32 seen[16]; static int nseen=-1; u32 now[16]; int n=0;
+    for(const u32* id=ids;*id && n<16;id++) now[n++]=*id;
+    if(n!=nseen || memcmp(now,seen,sizeof(u32)*(size_t)n)){
+      nseen=n; memcpy(seen,now,sizeof(u32)*(size_t)n);
+      LOG("gamepads: SDL lists %d\n",n);
+      for(int k=0;k<n;k++){ const char* name=sdl.GetJoystickNameForID(now[k]);
+        LOG("gamepads:   %d. id=%u %s VID:PID=%04x:%04x\n",k+1,now[k],name? name : "(no name)",
+            (unsigned)sdl.GetJoystickVendorForID(now[k]),(unsigned)sdl.GetJoystickProductForID(now[k])); } } }
   for(int i=0;i<WIN_GAMEPAD_SLOTS;i++){
     if(sdl_slots[i].id) continue;
     for(const u32* id=ids;*id;id++){
       if(*id==sdl_slots[1-i].id) continue;
-      SDL_Gamepad* handle=sdl.OpenGamepad(*id);
+      SDL_Gamepad* handle=NULL;
+      for(int k=0;k<SDL_SPARES && !handle;k++) if(sdl_spare[k].id==*id){ handle=sdl_spare[k].handle; sdl_spare[k].id=0; sdl_spare[k].handle=NULL; }
+      if(!handle) handle=sdl.OpenGamepad(*id);
       if(!handle) continue;
       sdl_slots[i].id=*id;
       sdl_slots[i].handle=handle;
+      slot_used[i]=0; slot_since[i]=GetTickCount64();
       memset(&motion[i],0,sizeof motion[i]);
       break;
     }
   }
+  for(const u32* id=ids;*id;id++){   /* the others stay open as spares */
+    int known=*id==sdl_slots[0].id || *id==sdl_slots[1].id;
+    for(int k=0;k<SDL_SPARES && !known;k++) known=sdl_spare[k].id==*id;
+    if(known) continue;
+    for(int k=0;k<SDL_SPARES;k++) if(!sdl_spare[k].id){
+      SDL_Gamepad* handle=sdl.OpenGamepad(*id);
+      if(handle){ sdl_spare[k].id=*id; sdl_spare[k].handle=handle; }
+      break;
+    }
+  }
   sdl.free(ids);
+}
+
+static int sdl_in_use(SDL_Gamepad* pad){
+  for(int b=0;b<15;b++) if(sdl.GetGamepadButton(pad,b)) return 1;
+  for(int a=0;a<6;a++){ int v=sdl.GetGamepadAxis(pad,a); if(v>16000 || v<-16000) return 1; }
+  return 0;
+}
+static void sdl_promote(void){
+  ULONGLONG now=GetTickCount64();
+  for(int i=0;i<WIN_GAMEPAD_SLOTS;i++){
+    if(!sdl_slots[i].id) slot_since[i]=now;
+    if(sdl_slots[i].handle && !slot_used[i] && sdl_in_use(sdl_slots[i].handle)) slot_used[i]=1;
+  }
+  for(int j=1;j<WIN_GAMEPAD_SLOTS;j++) for(int i=0;i<j;i++)
+    if(sdl_slots[j].id && slot_used[j] && sdl_slots[i].id && slot_silent(i,now)){
+      const char* name=sdl.GetJoystickNameForID(sdl_slots[j].id);
+      LOG("gamepad: %s moves from P%d to P%d: the P%d device has sent no input\n",name? name : "SDL gamepad",j+1,i+1,i+1);
+      for(int q=0;q<2;q++){ int r=q? j : i; SDL_Gamepad* h=sdl_slots[r].handle;
+        if(h && motion[r].sensors==1 && sdl.SetGamepadSensorEnabled){ sdl.SetGamepadSensorEnabled(h,SDL_GYRO,false); sdl.SetGamepadSensorEnabled(h,SDL_ACCEL,false); }
+        memset(&motion[r],0,sizeof motion[r]); }
+      u32 id=sdl_slots[i].id; SDL_Gamepad* h=sdl_slots[i].handle;
+      sdl_slots[i]=sdl_slots[j]; sdl_slots[j].id=id; sdl_slots[j].handle=h;
+      slot_used[i]=1; slot_used[j]=0; slot_since[j]=now; slot_taken_over=1;
+    }
+  for(int k=0;k<SDL_SPARES;k++){
+    if(!sdl_spare[k].handle || !sdl_in_use(sdl_spare[k].handle)) continue;
+    int i=0; while(i<WIN_GAMEPAD_SLOTS && sdl_slots[i].id && !slot_silent(i,now)) i++;
+    if(i==WIN_GAMEPAD_SLOTS) continue;
+    const char* name=sdl.GetJoystickNameForID(sdl_spare[k].id);
+    const char* old=sdl_slots[i].id? sdl.GetJoystickNameForID(sdl_slots[i].id) : NULL;
+    LOG("gamepad: %s (id=%u) is used, it takes P%d%s%s%s\n",name? name : "SDL gamepad",sdl_spare[k].id,i+1,
+        old? " from " : "",old? old : "",old? ", which has sent no input" : "");
+    if(sdl_slots[i].handle && motion[i].sensors==1 && sdl.SetGamepadSensorEnabled){
+      sdl.SetGamepadSensorEnabled(sdl_slots[i].handle,SDL_GYRO,false); sdl.SetGamepadSensorEnabled(sdl_slots[i].handle,SDL_ACCEL,false); }
+    u32 id=sdl_slots[i].id; SDL_Gamepad* h=sdl_slots[i].handle;
+    sdl_slots[i].id=sdl_spare[k].id; sdl_slots[i].handle=sdl_spare[k].handle;
+    sdl_spare[k].id=id; sdl_spare[k].handle=h;
+    if(id) slot_taken_over=1;
+    slot_used[i]=1; slot_since[i]=now;
+    memset(&motion[i],0,sizeof motion[i]);
+  }
 }
 
 static void sdl_pad(int i, WinGamepad* out){
@@ -155,11 +238,32 @@ static void xinput_poll(WinGamepad pads[WIN_GAMEPAD_SLOTS]){
   bool connected[XUSER_MAX_COUNT];
   for(DWORD i=0;i<XUSER_MAX_COUNT;i++) connected[i]=xinput_get(i,&states[i])==ERROR_SUCCESS;
   for(int i=0;i<WIN_GAMEPAD_SLOTS;i++)
-    if(slots[i] && !connected[slots[i]-1]) slots[i]=0;
+    if(slots[i] && !connected[slots[i]-1]){ slots[i]=0; slot_used[i]=0; }
+  /* #34: a used controller takes the slot of one that has sent nothing */
+  for(u32 id=1;id<=XUSER_MAX_COUNT;id++){
+    if(!connected[id-1]) continue;
+    const XINPUT_GAMEPAD* g=&states[id-1].Gamepad;
+    int used=g->wButtons || g->bLeftTrigger>64 || g->bRightTrigger>64 || g->sThumbLX>16000 || g->sThumbLX<-16000 ||
+             g->sThumbLY>16000 || g->sThumbLY<-16000 || g->sThumbRX>16000 || g->sThumbRX<-16000 || g->sThumbRY>16000 || g->sThumbRY<-16000;
+    if(!used) continue;
+    int at=-1; for(int i=0;i<WIN_GAMEPAD_SLOTS;i++) if(slots[i]==id) at=i;
+    ULONGLONG now=GetTickCount64();
+    if(at>=0){
+      slot_used[at]=1;
+      for(int i=0;i<at;i++) if(slots[i] && slot_silent(i,now)){
+        LOG("gamepad: XInput %u moves from P%d to P%d: the P%d controller has sent no input\n",id-1,at+1,i+1,i+1);
+        slots[at]=slots[i]; slot_used[at]=0; slot_since[at]=now; slots[i]=id; slot_used[i]=1; slot_taken_over=1; break; }
+      continue;
+    }
+    for(int i=0;i<WIN_GAMEPAD_SLOTS;i++) if(!slots[i] || slot_silent(i,now)){
+      LOG("gamepad: XInput %u is used, it takes P%d%s\n",id-1,i+1,slots[i]? " from a controller that has sent no input" : "");
+      if(slots[i]) slot_taken_over=1;
+      slots[i]=id; slot_used[i]=1; slot_since[i]=now; break; }
+  }
   for(int i=0;i<WIN_GAMEPAD_SLOTS;i++){
     if(!slots[i]){
       for(u32 id=1;id<=XUSER_MAX_COUNT;id++)
-        if(connected[id-1] && id!=slots[1-i]){ slots[i]=id; break; }
+        if(connected[id-1] && id!=slots[1-i]){ slots[i]=id; slot_used[i]=0; slot_since[i]=GetTickCount64(); break; }
     }
     if(!slots[i]) continue;
     WinGamepad* out=&pads[i];
@@ -247,6 +351,7 @@ void win_gamepads_poll(WinGamepad pads[WIN_GAMEPAD_SLOTS]){
     sdl.UpdateGamepads();
     ULONGLONG now=GetTickCount64();
     if(now>=next_scan){ sdl_scan(); next_scan=now+250; }
+    sdl_promote();
     if(motion_on) motion_poll();
     for(int i=0;i<WIN_GAMEPAD_SLOTS;i++) sdl_pad(i,&pads[i]);
   }else xinput_poll(pads);

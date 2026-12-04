@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -21,8 +22,9 @@ def build_fixture(path, build_byte=b"n"):
     paks = data / "romfs" / core.PAK_DIR
     exefs.mkdir(parents=True)
     paks.mkdir(parents=True)
-    for name in ("main", "rtld", "sdk"):
-        (exefs / name).write_bytes(b"NSO0" + bytes(60) + build_byte * 32)
+    for name in ("main", "rtld", "sdk"):   # main: game update 1.0.5's build (the only one v0.1.7 installs), then the fixture's bytes
+        ident = bytes.fromhex(core.SUPPORTED_MAIN_BUILD) + build_byte * 16 if name == "main" else build_byte * 32
+        (exefs / name).write_bytes(b"NSO0" + bytes(60) + ident)
     (exefs / "main.npdm").write_bytes(b"META")
     for pak in core.PAKS:
         (paks / pak).write_bytes(b"Empty test container")
@@ -30,6 +32,37 @@ def build_fixture(path, build_byte=b"n"):
     (path / core.EXE).chmod(0o755)
     (path / core.MODULE).write_bytes(b"Fixture, no game code")
     return data
+
+
+class SupportedGameTest(unittest.TestCase):
+    def test_only_game_update_1_0_5_is_installed(self):
+        core.require_supported_game({"main": core.SUPPORTED_MAIN_BUILD + "0" * 32})
+        with self.assertRaisesRegex(core.LauncherError, "version 1.0.0.*1.0.5.*saves.*v0.1.6"):
+            core.require_supported_game({"main": core.BASE_GAME_MAIN_BUILD + "0" * 32})
+        with self.assertRaisesRegex(core.LauncherError, "not supported"):
+            core.require_supported_game({"main": "ab" * 32})
+        self.assertFalse(core.game_supported({"main": core.BASE_GAME_MAIN_BUILD + "0" * 32}))
+
+    def test_a_1_0_0_folder_is_refused_before_setup_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = build_fixture(Path(tmp) / "dump")
+            main = data / "exefs" / "main"
+            main.write_bytes(b"NSO0" + bytes(60) + bytes.fromhex(core.BASE_GAME_MAIN_BUILD) + bytes(16))
+            with self.assertRaisesRegex(core.LauncherError, "1.0.5"):
+                core.install_from_files(data, Path(tmp) / "games", command=["unused"])
+
+
+class InstallJobsTest(unittest.TestCase):
+    def test_jobs_follow_the_usable_processors_and_the_override(self):
+        with patch.dict(os.environ, {"ORBITALS_COMPILE_JOBS": ""}):
+            jobs = core.install_jobs()
+            self.assertTrue(1 <= jobs <= 16)
+            with patch.object(core.os, "process_cpu_count", return_value=4, create=True):
+                self.assertLessEqual(core.install_jobs(), 4)
+        with patch.dict(os.environ, {"ORBITALS_COMPILE_JOBS": "3"}):
+            self.assertEqual(core.install_jobs(), 3)
+        with patch.dict(os.environ, {"ORBITALS_COMPILE_JOBS": "0"}):
+            self.assertTrue(1 <= core.install_jobs() <= 16)
 
 
 class LocalStateTest(unittest.TestCase):
@@ -51,7 +84,7 @@ class LocalStateTest(unittest.TestCase):
         moved = self.native.with_name("moved installation")
         self.native.rename(moved)
         module = moved / core.MODULE
-        native_code = b"compiled metadata" + b"n" * 32
+        native_code = b"compiled metadata" + bytes.fromhex(core.SUPPORTED_MAIN_BUILD) + b"n" * 16 + b"n" * 32
         module.write_bytes(native_code)
         with self.assertRaisesRegex(core.LauncherError, "folder could not be found"):
             core.installation(self.native)
@@ -159,6 +192,36 @@ class LocalStateTest(unittest.TestCase):
         args, _ = core.launch_options(core.installation(self.native), run, self.root / "cache", self.profiles.settings)
         self.assertIn("--mouse_sensitivity=1.75", args)
 
+    def test_in_game_upscaling_filter_updates_the_next_launch(self):
+        run = self.profiles.directory / "runs" / "session"
+        run.mkdir(parents=True)
+        config = run / "orbitals-pc-settings.ini"
+        config.write_text("[Settings]\nupscale=2\n", encoding="ascii")
+        core.import_pc_settings(run, self.profiles)
+        self.assertEqual(self.profiles.settings["upscale"], "FSR1")
+        config.write_text("[Settings]\nupscale=3\n", encoding="ascii")
+        core.import_pc_settings(run, self.profiles)
+        _, env = core.launch_options(core.installation(self.native), run, self.root / "cache", self.profiles.settings)
+        self.assertEqual(env["NXRT_VK_UPSCALE"], "fsr1")
+
+    def test_fps_counter_reaches_the_game_and_comes_back_from_it(self):
+        game = core.installation(self.native)
+        run = self.profiles.directory / "runs" / "session"
+        run.mkdir(parents=True)
+        _, env = core.launch_options(game, run, self.root / "cache", self.profiles.settings)
+        self.assertEqual((env["SWR_FPS_COUNTER"], env["SWR_FPS_COUNTER_CORNER"]), ("0", "0"))
+        self.profiles.update_active(settings={"fps_counter": True, "fps_counter_corner": "Bottom right"})
+        _, env = core.launch_options(game, run, self.root / "cache", self.profiles.settings)
+        self.assertEqual((env["SWR_FPS_COUNTER"], env["SWR_FPS_COUNTER_CORNER"]), ("1", "3"))
+        with self.assertRaises(core.LauncherError):
+            core.validate_settings(self.profiles.settings | {"fps_counter_corner": "Middle"})
+        (run / "orbitals-pc-settings.ini").write_text("[Settings]\nfps_counter=0\nfps_counter_corner=1\n", encoding="ascii")
+        core.import_pc_settings(run, self.profiles)
+        self.assertEqual((self.profiles.settings["fps_counter"], self.profiles.settings["fps_counter_corner"]), (False, "Top right"))
+        (run / "orbitals-pc-settings.ini").write_text("[Settings]\nfps_counter=1\nfps_counter_corner=7\n", encoding="ascii")
+        core.import_pc_settings(run, self.profiles)
+        self.assertEqual((self.profiles.settings["fps_counter"], self.profiles.settings["fps_counter_corner"]), (True, "Top right"))
+
     def fake_shader_tools(self, prepare_body):
         tools = self.native / "nxshader"
         tools.mkdir()
@@ -238,6 +301,17 @@ class LocalStateTest(unittest.TestCase):
                 _, env = core.launch_options(game, run, self.root / "cache", self.profiles.settings)
                 self.assertEqual({key: env[key] for key in config}, config)
 
+    def test_vulkan_validation_requires_explicit_opt_in(self):
+        game = core.installation(self.native)
+        for value, expected in ((None, "0"), ("0", "0"), ("1", "1"), ("bad", "0")):
+            with self.subTest(value=value), patch.dict(core.os.environ):
+                if value is None:
+                    core.os.environ.pop("NXRT_VK_VALIDATION", None)
+                else:
+                    core.os.environ["NXRT_VK_VALIDATION"] = value
+                _, env = core.launch_options(game, self.root / "run", self.root / "cache", self.profiles.settings)
+                self.assertEqual(env["NXRT_VK_VALIDATION"], expected)
+
     def test_flight_recorder_is_off_for_players_unless_asked(self):
         game = core.installation(self.native)
         run = self.root / "run"
@@ -251,7 +325,7 @@ class LocalStateTest(unittest.TestCase):
     def test_only_valid_graphics_test_overrides_are_forwarded(self):
         game = core.installation(self.native)
         flags = ("NXRT_VK_SHARED_VOLATILE", "NXRT_VK_SUBGROUP32", "NXRT_VK_SHADOW_LAZY",
-                 "NXRT_VK_WARP_SYNC", "NXRT_VK_NO_CONTRACT")
+                 "NXRT_VK_WARP_SYNC", "NXRT_VK_NO_CONTRACT", "NXRT_VK_CB_RELEASE")
         for value in ("0", "1", "", "bad"):
             overrides = {name: value for name in flags}
             with self.subTest(value=value), patch.dict(core.os.environ, overrides | {"NXRT_EXIT_AT_PRESENT": "1"}):

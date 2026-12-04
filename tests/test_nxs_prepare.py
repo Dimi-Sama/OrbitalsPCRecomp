@@ -31,7 +31,20 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(sorted(P.current_keys(cache, 'bbbbbbbbbbbbbbbb')), ['0000000000000002', '0000000000000003'])
         self.assertFalse(os.path.exists(os.path.join(vk, '0000000000000001.json')))
         self.assertTrue(os.path.exists(os.path.join(cache, 'dumps', 'k.ctl')))
-        self.assertEqual(P.summary(cache, 'bbbbbbbbbbbbbbbb'), (1, 1))
+        self.assertEqual(P.summary(cache, 'bbbbbbbbbbbbbbbb', {'0000000000000002', '0000000000000003'}), (1, 1))
+
+    def test_summary_counts_only_current_game_shaders(self):
+        cache = os.path.join(self.root, 'cache')
+        vk = os.path.join(cache, 'vk')
+        os.makedirs(vk)
+        chain = 'aaaaaaaaaaaaaaaa'
+        entry(vk, '0000000000000001', chain)
+        entry(vk, '0000000000000002', chain)
+        entry(vk, '0000000000000003', chain)
+        os.remove(os.path.join(vk, '0000000000000003.spv'))
+        game_keys = {'0000000000000001', '0000000000000003'}
+        self.assertEqual(P.summary(cache, chain, game_keys), (1, 0))
+        self.assertTrue(os.path.exists(os.path.join(vk, '0000000000000002.spv')))
 
     def test_current_keys_needs_the_chain(self):
         cache = os.path.join(self.root, 'cache'); vk = os.path.join(cache, 'vk'); os.makedirs(vk)

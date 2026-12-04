@@ -11,12 +11,16 @@
 const char *nxrt_log_path(void);
 
 enum { NIMG = 120, IW = 1280, IH = 720, NROW = 1 << 20, NARG = 1 << 18, NFRM = 512, NPEND = 8192, ARG_B = 24 };
-typedef struct { uint64_t ind, cnt; uint32_t i, len; } pend_t;
+typedef struct { uint64_t ind, cnt, sequence; uint32_t len; } pend_t;
+typedef struct { uint64_t sequence; uint32_t flags; } arg_capture;
+typedef struct { int count; arg_capture copies[]; } arg_batch;
+enum { ARG_RECORD = 1, ARG_COUNT = 2, ARG_BITS = ARG_RECORD | ARG_COUNT };
 static struct {
     int state;   // 0 not started, 1 on, -1 off
     VkImage img; vk_alloc img_mem; VkFormat fmt; int fresh; VkBuffer buf; vk_alloc buf_mem; VkBuffer abuf; vk_alloc amem;
     vkf_row *rows; uint64_t row_head, row_open, arg_head;
     pend_t pend[NPEND]; int npend;
+    _Atomic uint64_t args[NARG];
     struct { uint64_t frame, first, n, t; } fr[NFRM]; uint64_t fr_head;
     struct { uint64_t frame, t; } im[NIMG]; uint64_t im_head;
     _Atomic int frozen, want; char label[64]; char last[1024]; _Atomic uint64_t serial;
@@ -61,17 +65,72 @@ vkf_row *vkf_row_next(void) {
 }
 void vkf_note_args(vkf_row *r, uint64_t ind, uint32_t len, uint64_t cnt) {
     if (!r || F.npend == NPEND) return;
-    uint32_t i = (uint32_t)(F.arg_head++ % NARG);
-    F.pend[F.npend++] = (pend_t){ind, cnt, i, len}; r->args_i = i + 1;
+    uint64_t sequence = ++F.arg_head;
+    F.pend[F.npend++] = (pend_t){ind, cnt, sequence, len};
+    r->args_i = (uint32_t)sequence;
+    r->args_hi = (uint32_t)(sequence >> 32);
+}
+// The slot is unavailable until its submission completes. A newer capture
+// can take the same slot before an older submission's callback runs.
+static void args_complete(void *data) {
+    arg_batch *batch = data;
+    if (atomic_load(&g_vk.lost)) { free(batch); return; }
+    for (int i = 0; i < batch->count; i++) {
+        const arg_capture *capture = &batch->copies[i];
+        uint64_t pending = capture->sequence << 2;
+        atomic_compare_exchange_strong(&F.args[capture->sequence % NARG], &pending, pending | capture->flags);
+    }
+    free(batch);
 }
 void vkf_args_flush(VkCommandBuffer cb) {
     if (!F.npend) return;
-    for (int i = 0; i < F.npend; i++) { const pend_t *p = &F.pend[i]; VkBuffer b; VkDeviceSize o;
-        if (p->ind && vkm_addr(p->ind, p->len, &b, &o)) { VkBufferCopy c = {o, (VkDeviceSize)p->i * ARG_B, p->len}; vkCmdCopyBuffer(cb, b, F.abuf, 1, &c); }
-        if (p->cnt && vkm_addr(p->cnt, 4, &b, &o)) { VkBufferCopy c = {o, (VkDeviceSize)p->i * ARG_B + 20, 4}; vkCmdCopyBuffer(cb, b, F.abuf, 1, &c); }
+    if (atomic_load(&F.frozen)) { F.npend = 0; return; }
+    arg_batch *batch = malloc(sizeof *batch + (size_t)F.npend * sizeof *batch->copies);
+    if (!batch) { F.npend = 0; return; }
+    batch->count = 0;
+    // Compute or transfer may have produced the arguments in this submission.
+    vk_mem_barrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+                   VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    for (int i = 0; i < F.npend; i++) {
+        const pend_t *p = &F.pend[i];
+        uint32_t slot = (uint32_t)(p->sequence % NARG);
+        VkDeviceSize dst = (VkDeviceSize)slot * ARG_B, offset;
+        VkBuffer buffer;
+        uint32_t flags = 0;
+        atomic_store(&F.args[slot], p->sequence << 2);
+        if (p->ind && vkm_addr(p->ind, p->len, &buffer, &offset)) {
+            VkBufferCopy copy = {offset, dst, p->len};
+            vkCmdCopyBuffer(cb, buffer, F.abuf, 1, &copy);
+            flags |= ARG_RECORD;
+        }
+        if (p->cnt && vkm_addr(p->cnt, 4, &buffer, &offset)) {
+            VkBufferCopy copy = {offset, dst + 20, 4};
+            vkCmdCopyBuffer(cb, buffer, F.abuf, 1, &copy);
+            flags |= ARG_COUNT;
+        }
+        if (flags) batch->copies[batch->count++] = (arg_capture){p->sequence, flags};
     }
     vk_mem_barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
     F.npend = 0;
+    vks_post_fn(args_complete, batch);
+}
+
+static void export_args(vkf_row *row) {
+    uint64_t sequence = ((uint64_t)row->args_hi << 32) | row->args_i;
+    uint32_t slot = (uint32_t)(sequence % NARG);
+    row->args_i = row->args_hi = 0;
+    uint64_t captured = atomic_load(&F.args[slot]);
+    if (!sequence || captured >> 2 != sequence || !(captured & ARG_BITS)) return;
+    const uint8_t *record = (const uint8_t *)F.amem.map + (size_t)slot * ARG_B;
+    row->args_i = slot + 1;
+    if (captured & ARG_RECORD) {
+        row->flags |= FL_GPU_ARGS;
+        memcpy(row->g, record, row->flags & FL_INDEXED ? 20 : 16);
+    }
+    if (captured & ARG_COUNT) {
+        row->flags |= FL_GPU_COUNT;
+        memcpy(&row->g[5], record + 20, 4);
+    }
 }
 void vkf_frame(uint64_t frame) {
     if (F.state != 1 || atomic_load(&F.frozen)) return;
@@ -117,7 +176,7 @@ static unsigned __stdcall writer(void *arg) {
         if (F.row_head - first > NROW) continue;   // the ring has passed it
         if (ix) fprintf(ix, "f %llu %llu %llu %llu\n", (unsigned long long)F.fr[k].frame, (unsigned long long)rows, (unsigned long long)cnt, (unsigned long long)F.fr[k].t);
         for (uint64_t r = 0; r < cnt; r++) { vkf_row v = F.rows[(first + r) % NROW];
-            if (v.args_i) memcpy(v.g, (const uint8_t *)F.amem.map + (size_t)(v.args_i - 1) * ARG_B, ARG_B);
+            export_args(&v);
             fwrite(&v, sizeof v, 1, f); }
         rows += cnt; }
     if (f) fclose(f);
