@@ -1,5 +1,9 @@
 // Optional Windows GPU smoke test with the vendor SDKs and synthetic input frames.
 // Build and run with tools/test-temporal-vulkan.ps1.
+#ifdef LIFTOFF_TEST_TEMPORAL_PRESENT
+#define VK_USE_PLATFORM_WIN32_KHR
+#include <windows.h>
+#endif
 extern "C" {
 #include "../vk_fn.h"
 }
@@ -13,6 +17,9 @@ extern "C" {
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <algorithm>
+#include <chrono>
+#include <thread>
 #include <stdexcept>
 #include <vector>
 
@@ -39,6 +46,7 @@ struct Device {
     VkQueue queue{};
     VkCommandPool pool{};
     VkCommandBuffer cmd{};
+    VkSurfaceKHR surface{};
     VkPhysicalDeviceMemoryProperties memory{};
 #ifdef LIFTOFF_TEST_DLSS
     liftoff::Dlss *streamline = nullptr;
@@ -52,9 +60,10 @@ struct Device {
             if (pool) vkDestroyCommandPool(device, pool, nullptr);
             vkDestroyDevice(device, nullptr);
         }
+        if (surface) vkDestroySurfaceKHR(instance, surface, nullptr);
         if (instance) vkDestroyInstance(instance, nullptr);
     }
-    void start(PFN_vkGetInstanceProcAddr proxy = nullptr, bool fsr_device = false) {
+    void start(PFN_vkGetInstanceProcAddr proxy = nullptr, bool fsr_device = false, void *window = nullptr) {
         if (proxy) {
             vkGetInstanceProcAddr = proxy;
             vkCreateInstance = reinterpret_cast<PFN_vkCreateInstance>(proxy(nullptr, "vkCreateInstance"));
@@ -67,8 +76,28 @@ struct Device {
         app.apiVersion = VK_API_VERSION_1_3;
         VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
         info.pApplicationInfo = &app;
+#ifdef LIFTOFF_TEST_TEMPORAL_PRESENT
+        const char *surface_extensions[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
+        if (window) {
+            info.enabledExtensionCount = 2;
+            info.ppEnabledExtensionNames = surface_extensions;
+        }
+#else
+        (void)window;
+#endif
         check(vkCreateInstance(&info, nullptr, &instance), "vkCreateInstance");
         if (vkf_load_instance(instance)) throw std::runtime_error("Vulkan instance functions");
+#ifdef LIFTOFF_TEST_TEMPORAL_PRESENT
+        if (window) {
+            auto create_surface = reinterpret_cast<PFN_vkCreateWin32SurfaceKHR>(
+                vkGetInstanceProcAddr(instance, "vkCreateWin32SurfaceKHR"));
+            if (!create_surface) throw std::runtime_error("Win32 Vulkan surface function");
+            VkWin32SurfaceCreateInfoKHR surface_info{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
+            surface_info.hinstance = GetModuleHandleW(nullptr);
+            surface_info.hwnd = static_cast<HWND>(window);
+            check(create_surface(instance, &surface_info, nullptr, &surface), "vkCreateWin32SurfaceKHR");
+        }
+#endif
         uint32_t count = 0;
         check(vkEnumeratePhysicalDevices(instance, &count, nullptr), "Enumerate Vulkan devices");
         if (!count) throw std::runtime_error("No Vulkan GPU");
@@ -92,7 +121,16 @@ struct Device {
         vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, families.data());
         uint32_t family = 0;
         const VkQueueFlags required = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
-        while (family < count && (families[family].queueFlags & required) != required) family++;
+        for (; family < count; ++family) {
+            if ((families[family].queueFlags & required) != required) continue;
+            if (surface) {
+                VkBool32 present = VK_FALSE;
+                check(vkGetPhysicalDeviceSurfaceSupportKHR(physical, family, surface, &present),
+                      "Check presentation queue");
+                if (!present) continue;
+            }
+            break;
+        }
         if (family == count) throw std::runtime_error("No graphics/compute queue");
         float priority = 1.0f;
         VkDeviceQueueCreateInfo q{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -124,10 +162,16 @@ struct Device {
         VkDeviceCreateInfo device_info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &features};
         device_info.queueCreateInfoCount = 1;
         device_info.pQueueCreateInfos = &q;
-        if (f13.pNext) {
-            device_info.enabledExtensionCount = 1;
-            device_info.ppEnabledExtensionNames = &derivatives_extension;
+        const char *device_extensions[3];
+        if (f13.pNext) device_extensions[device_info.enabledExtensionCount++] = derivatives_extension;
+        if (surface) {
+            device_extensions[device_info.enabledExtensionCount++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+            if (proxy) {
+                // Vulkan requires a present-ID extension alongside Streamline's VK_NV_low_latency2.
+                device_extensions[device_info.enabledExtensionCount++] = VK_KHR_PRESENT_ID_EXTENSION_NAME;
+            }
         }
+        device_info.ppEnabledExtensionNames = device_extensions;
         check(vkCreateDevice(physical, &device_info, nullptr, &device), "vkCreateDevice");
         if (vkf_load_device(device)) throw std::runtime_error("Vulkan device functions");
         vkGetDeviceQueue(device, family, 0, &queue);
@@ -142,12 +186,26 @@ struct Device {
         VkCommandBufferBeginInfo info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         check(vkBeginCommandBuffer(cmd, &info), "vkBeginCommandBuffer");
     }
-    void finish() {
+    void finish(VkSemaphore acquired = {}, VkSemaphore ready = {}) {
         check(vkEndCommandBuffer(cmd), "vkEndCommandBuffer");
         VkCommandBufferSubmitInfo command{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, nullptr, cmd};
+        VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+        wait.semaphore = acquired;
+        wait.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        VkSemaphoreSubmitInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+        signal.semaphore = ready;
+        signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
         VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
         submit.commandBufferInfoCount = 1;
         submit.pCommandBufferInfos = &command;
+        if (acquired) {
+            submit.waitSemaphoreInfoCount = 1;
+            submit.pWaitSemaphoreInfos = &wait;
+        }
+        if (ready) {
+            submit.signalSemaphoreInfoCount = 1;
+            submit.pSignalSemaphoreInfos = &signal;
+        }
         check(vkQueueSubmit2(queue, 1, &submit, VK_NULL_HANDLE), "vkQueueSubmit2");
         check(vkQueueWaitIdle(queue), "vkQueueWaitIdle");
     }
@@ -526,21 +584,42 @@ void run_dlss(Device &gpu, liftoff::Dlss &dlss, FfxApiDimensions2D render, FfxAp
 }
 #include "temporal_switch_test.inc"
 #endif
+#ifdef LIFTOFF_TEST_TEMPORAL_PRESENT
+#include "temporal_present_test.inc"
+#endif
 
 } // namespace
 
 int wmain(int argc, wchar_t **argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-#ifdef LIFTOFF_TEST_DLSS
+#if defined(LIFTOFF_TEST_DLSS) || defined(LIFTOFF_TEST_TEMPORAL_PRESENT)
     constexpr int max_args = 3;
 #else
     constexpr int max_args = 2;
 #endif
     if (argc < 2 || argc > max_args) {
         std::fputs("Usage: temporal-vulkan-test <absolute AMD DLL folder> [absolute NVIDIA DLL folder]\n", stderr);
+#ifdef LIFTOFF_TEST_TEMPORAL_PRESENT
+        std::fputs("       temporal-vulkan-test --fsr-present <absolute AMD DLL folder>\n", stderr);
+#ifdef LIFTOFF_TEST_DLSS
+        std::fputs("       temporal-vulkan-test --dlssg-present <absolute NVIDIA DLL folder>\n", stderr);
+#endif
+#endif
         return 2;
     }
     try {
+#ifdef LIFTOFF_TEST_TEMPORAL_PRESENT
+        if (argc == 3 && std::wcscmp(argv[1], L"--fsr-present") == 0) {
+            run_fsr_present(argv[2]);
+            return 0;
+        }
+#endif
+#if defined(LIFTOFF_TEST_TEMPORAL_PRESENT) && defined(LIFTOFF_TEST_DLSS)
+        if (argc == 3 && std::wcscmp(argv[1], L"--dlssg-present") == 0) {
+            run_dlssg_present(argv[2]);
+            return 0;
+        }
+#endif
 #ifdef LIFTOFF_TEST_CAMERA_MOTION
         if (argc == 2 && std::wcscmp(argv[1], L"--camera-motion") == 0) {
             Device gpu;

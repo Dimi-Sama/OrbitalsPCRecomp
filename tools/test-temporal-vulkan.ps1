@@ -1,12 +1,21 @@
-# Builds the optional Windows Vulkan test. CameraMotionGlslang runs only the camera reprojection test.
+# Builds the optional Windows Vulkan test. The Present switches run windowed tests.
 param(
     [Parameter(Mandatory)][string]$Zig,
     [Parameter(Mandatory)][string]$AmdSdk,
     [string]$NvidiaSdk,
     [string]$ValidationLayerDir,
-    [string]$CameraMotionGlslang
+    [string]$CameraMotionGlslang,
+    [switch]$NvidiaPresent,
+    [switch]$AmdPresent
 )
 $ErrorActionPreference = 'Stop'
+if ($NvidiaPresent -and (-not $NvidiaSdk -or $CameraMotionGlslang)) {
+    throw 'NvidiaPresent requires NvidiaSdk and runs independently of the camera motion test'
+}
+if ($AmdPresent -and ($NvidiaPresent -or $CameraMotionGlslang)) {
+    throw 'AmdPresent runs independently of the NVIDIA and camera motion tests'
+}
+$present = $NvidiaPresent -or $AmdPresent
 $zigExe = (Resolve-Path -LiteralPath $Zig).Path
 $amd = (Resolve-Path -LiteralPath $AmdSdk).Path
 $amdBinaries = Join-Path $amd 'signedbin'
@@ -27,9 +36,11 @@ function Confirm-SdkSignatures($directory, $files, $publisher) {
 }
 
 if (-not $glslang) {
-    Confirm-SdkSignatures $amdBinaries @('amd_fidelityfx_loader_vk.dll', 'amd_fidelityfx_upscaler_vk.dll',
-                                        'amd_fidelityfx_framegeneration_vk.dll') 'CN=Advanced Micro Devices'
-    if ($nvidia) {
+    if (-not $NvidiaPresent) {
+        Confirm-SdkSignatures $amdBinaries @('amd_fidelityfx_loader_vk.dll', 'amd_fidelityfx_upscaler_vk.dll',
+                                            'amd_fidelityfx_framegeneration_vk.dll') 'CN=Advanced Micro Devices'
+    }
+    if ($nvidia -and -not $AmdPresent) {
         # Streamline enumerates the DLLs in this directory before selecting plugins.
         $files = @(Get-ChildItem -LiteralPath $nvidiaBinaries -Filter '*.dll' -File | Select-Object -ExpandProperty Name)
         if ('sl.interposer.dll' -notin $files) { throw 'Streamline Vulkan interposer is missing' }
@@ -51,9 +62,12 @@ try {
     $cpp = @("-I$vulkan", "-I$amd/api/include", "-I$amd/framegeneration/include", "-I$amd/upscalers/include",
              'runtime/nvn/vk/temporal/fsr.cpp', 'runtime/nvn/vk/tests/t_temporal_vulkan.cpp', $object)
     $testArgs = @($amdBinaries)
-    if ($nvidia -and -not $glslang) {
+    if ($nvidia -and -not $glslang -and -not $AmdPresent) {
         $cpp += '-DLIFTOFF_TEST_DLSS', "-I$nvidia/include", 'runtime/nvn/vk/temporal/dlss.cpp'
         $testArgs += $nvidiaBinaries
+    }
+    if ($present) {
+        $cpp += '-DLIFTOFF_TEST_TEMPORAL_PRESENT', '-luser32'
     }
     if ($glslang) {
         $header = Join-Path $output 'camera_motion_spv.h'
@@ -69,11 +83,34 @@ try {
         $env:VK_LAYER_PATH = $layers
         $env:VK_INSTANCE_LAYERS = 'VK_LAYER_KHRONOS_validation'
     }
-    $report = Join-Path $output $(if ($glslang) { 'camera-motion.log' } else { 'run.log' })
-    & $exe @testArgs *> $report
-    $code = $LASTEXITCODE
-    Get-Content -LiteralPath $report
-    if ($code -or (Select-String -Quiet -LiteralPath $report -Pattern 'Validation Error|VUID-|Undefined-Value-StorageImage-FormatMismatch-ImageView')) {
+    $testName = if ($glslang) { 'camera-motion' } elseif ($NvidiaPresent) { 'dlssg-present' } elseif ($AmdPresent) { 'fsr-present' } else { 'run' }
+    $report = Join-Path $output "$testName.log"
+    if ($present) {
+        $stderr = Join-Path $output "$testName.stderr.log"
+        $sdkFolder = if ($NvidiaPresent) { $nvidiaBinaries } else { $amdBinaries }
+        $test = Start-Process -FilePath $exe -WorkingDirectory $output -ArgumentList @("--$testName", ('"{0}"' -f $sdkFolder)) `
+            -RedirectStandardOutput $report -RedirectStandardError $stderr -WindowStyle Hidden -PassThru
+        $completed = $test.WaitForExit(60000)
+        if (-not $completed) {
+            $test.Kill()
+            $test.WaitForExit()
+            Add-Content -LiteralPath $report 'Presentation test timed out after 60 seconds'
+        }
+        Get-Content -LiteralPath $stderr | Add-Content -LiteralPath $report
+        $code = if ($completed) { $test.ExitCode } else { 124 }
+    } else {
+        & $exe @testArgs *> $report
+        $code = $LASTEXITCODE
+    }
+    if ($present) {
+        Select-String -LiteralPath $report -Pattern '^GPU |^DLSS-G |^FSR |^Swapchain |disabled:|Validation Error|VUID-|VK_LAYER_KHRONOS_validation.*not found' |
+            Select-Object -First 30 -ExpandProperty Line
+    } else {
+        Get-Content -LiteralPath $report
+    }
+    $diagnostics = Select-String -LiteralPath $report -Pattern 'Validation Error|VUID-|Undefined-Value-StorageImage-FormatMismatch-ImageView|VK_LAYER_KHRONOS_validation.*not found' |
+        Where-Object { $_.Line -notmatch '^Streamline \[0\] .*\[info\]' }
+    if ($code -or $diagnostics) {
         throw "Temporal Vulkan smoke test failed. See $report"
     }
 } finally {
