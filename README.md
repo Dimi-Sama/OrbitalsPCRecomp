@@ -134,6 +134,8 @@ The Debian launcher and native runtime checks used synthetic game data. [Known i
   Windows driver and fixed the save dates, and **`mario841859784`** fixed the NUP metadata offsets.
   [PR #25](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/25) · [PR #26](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/26) · [PR #27](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/27) ·
   [PR #30](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/30) · [PR #37](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/37) · [PR #46](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/46)
+- **`KingsmanZer0`** added the in-game FPS counter with a corner choice and made it visible in borderless fullscreen.
+  [Issue #23](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/23)
 - **`overling`** found and measured the validation layer that v0.1.6 shipped enabled. **`Gertjan777`** reported the Deep Matter Caves door with a
   checkpoint and a detailed reproduction. **`ViniciusStanula`** gathered diagnostics for the RX 9070 XT freeze.
   [Issue #45](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45) · [Issue #31](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/31) · [Issue #35](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/35)
