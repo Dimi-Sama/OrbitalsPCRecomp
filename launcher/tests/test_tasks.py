@@ -49,23 +49,39 @@ class StopTest(unittest.TestCase):
 
     @unittest.skipUnless(core.WINDOWS, "Windows PowerShell")
     def test_stop_includes_powershell_and_its_child(self):
-        task, ticks = Task(), self.root / "ticks with spaces"
+        import _winapi
+
+        task, ready = Task(), self.root / "child pid with spaces"
         child = self.root / "child.ps1"
-        child.write_text("param($Ticks)\nwhile ($true) { [IO.File]::AppendAllText($Ticks, 'x'); Start-Sleep -Milliseconds 50 }\n")
+        child.write_text(
+            "param($Ready)\n"
+            "[IO.File]::WriteAllText($Ready + '.tmp', [string]$PID)\n"
+            "[IO.File]::Move($Ready + '.tmp', $Ready)\n"
+            "Start-Sleep -Seconds 120\n",
+            encoding="ascii",
+        )
         parent = self.root / "parent.ps1"
-        parent.write_text("param($Child, $Ticks)\n& (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File $Child $Ticks\n")
+        parent.write_text(
+            "param($Child, $Ready)\n"
+            "& (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File $Child $Ready\n",
+            encoding="ascii",
+        )
         with task.process(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(parent),
-                           str(child), str(ticks)]) as process:
-            deadline = time.monotonic() + 10
-            while not ticks.exists() and time.monotonic() < deadline:
-                time.sleep(0.05)
+                           str(child), str(ready)]) as process:
             try:
-                self.assertTrue(ticks.exists())
-                self.assertTrue(self.alive(ticks))
+                deadline = time.monotonic() + 45
+                while not ready.is_file() and process.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(ready.is_file(), f"Nested PowerShell did not report its PID (exit code {process.poll()})")
+                pid = int(ready.read_text(encoding="ascii"))
+                handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+                self.addCleanup(_winapi.CloseHandle, handle)
+                self.assertEqual(_winapi.WaitForSingleObject(handle, 0), _winapi.WAIT_TIMEOUT)
             finally:
                 task.stop()
                 process.wait(10)
-        self.assertFalse(self.alive(ticks))
+            # The Job Object is still open, so this observes Stop before close can end the child.
+            self.assertEqual(_winapi.WaitForSingleObject(handle, 10_000), _winapi.WAIT_OBJECT_0)
 
     def test_a_held_task_stops_when_it_is_let_go(self):
         task = Task()
