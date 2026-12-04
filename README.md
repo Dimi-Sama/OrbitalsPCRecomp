@@ -84,23 +84,23 @@ Temporal FSR, DLSS and frame generation are planned for a future version.
 
 ## Issue status
 
-Open reports and changes included in v0.1.7. Follow the linked issues for reports from other configurations.
-
-| Issue | Status in v0.1.7 | Details |
+| Issue | GitHub status | In v0.1.7 |
 |---|---|---|
-| [#31 · Deep Matter Caves door](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/31) | Fixed | The door opens on the reporter's checkpoint. |
-| [#45 · Validation layer on by default](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45) | Fixed | Validation is off by default. |
-| [#33 · Low frame rate on RTX 5070 Ti](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/33) | Awaiting confirmation | Frame rates on the reported PC still need to be measured. |
-| [#47 · Reactor cassette glitches](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/47) | Awaiting confirmation | A float colour written into an integer target now keeps its bits. The reactor cassette mission still needs a retest. |
-| [#34 · Controllers do nothing](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/34) | Detection confirmed | The reporter tested six controllers. The updated Xbox and PlayStation menu buttons still need a retest on their hardware. |
-| [#28 · NUP metadata](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/28) | Fixed | Metadata between the table of contents and the file data is accepted. |
-| [#22 · Shader decoder](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/22) | Awaiting confirmation | Downloads are retried and verified. The reported CachyOS installation still needs a retest. |
-| [#35 · Freeze after the first cutscene (RX 9070 XT)](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/35) | Open | The cause is not found. Reports now record where the GPU stops. |
-| [#36 · Audio](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/36) | Open | Gaps and distortion are being investigated; the output reopens a stalled device. |
-| [#8 · Ultrawide and update feedback](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/8) | Implemented | Native 21:9 and 32:9 output with a Hor+ gameplay camera and centred menus. Feedback in this thread also led to quick updates. |
-| [#11 · Low frame rate](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11) | Awaiting confirmation | Validation is off by default and the diagnostic runner compares replay and fence-wait modes. A performance improvement on the reported setup still needs confirmation. |
-| [#4 · Startup logo colours](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/4) | Resolved in v0.1.7 | The required game update 1.0.5 supplies the corrected startup movie. |
-| [#23 · Optional FPS counter](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/23) | Implemented in v0.1.7 | The counter can be toggled and moved between corners from F10 on Windows and Linux. |
+| [#4 · Startup logo colours](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/4) | Closed | The required game update 1.0.5 supplies the corrected startup movie. |
+| [#8 · Ultrawide support](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/8) | Closed | Native 21:9 and 32:9 gameplay with a Hor+ camera, centred menus and live F10 display settings. |
+| [#22 · Shader decoder download](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/22) | Closed | Shader preparation retries interrupted downloads and caches the verified decoder source. |
+| [#23 · Optional FPS counter](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/23) | Closed | F10 toggles the counter and changes its corner on Windows and Linux. |
+| [#24 · NUP and extracted-folder differences](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/24) | Closed | Closure cites fixes for startup colours, the tether and PlayStation prompts. A same-profile comparison of shader counts is still pending. |
+| [#28 · NUP metadata](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/28) | Closed | Setup accepts metadata between the table of contents and the file data. |
+| [#31 · Deep Matter Caves door](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/31) | Closed | The door opens on the reporter's checkpoint. |
+| [#32 · Missing grappling hook tether](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/32) | Closed | Reported fixed at closure. The original scene still needs a matched retest. |
+| [#34 · Controllers do nothing](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/34) | Closed | The reporter confirmed detection with six controllers. The final build also fixes Xbox and PlayStation menu buttons. |
+| [#45 · Validation layer on by default](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45) | Closed | Vulkan validation is off by default on Windows and Linux. |
+| [#11 · Low frame rate](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11) | Open | Follow-up reports on AMD and NVIDIA performance go here. |
+| [#35 · Co-op freeze on RX 9070 XT](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/35) | Open | New diagnostics record where the GPU stops. The affected scene still needs a retest. |
+| [#36 · Audio gaps and distortion](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/36) | Open | Audio output can reopen a stalled device. Gaps and distortion are still under investigation. |
+| [#47 · Reactor cassette glitches](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/47) | Open | The shader now preserves the bits written to the integer target. The reported mission still needs a retest. |
+| [#48 · Steam Deck launch report](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/48) | Open | Awaiting a retest on v0.1.7 with game update 1.0.5. |
 
 The campaign opening reached playable co-op on an RTX 5070 Laptop and on Steam Deck. The successful Deck session used VSync off.
 The Debian launcher and native runtime checks used synthetic game data. [Known issues from earlier builds](KNOWN_ISSUES.md)
