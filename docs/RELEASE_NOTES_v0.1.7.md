@@ -97,9 +97,9 @@ Gains depend on the PC and the scene. The measurements, the method and what was 
   sound has short gaps; progressive distortion and gaps reported on some PCs are still being investigated. [#36](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/36)
 - **Picture freezes after the first cutscene in co-op on an RX 9070 XT** ([#35](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/35)): the cause is not found; this
   version records more where the GPU stops.
-- **AMD and low-frame-rate reports** ([#11](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11), [#33](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/33)) still need testing on the affected PCs. Several original reports already showed Vulkan validation off.
+- **Low frame rates** still need testing on the affected PCs. Follow-up reports from AMD and NVIDIA systems are tracked in [#11](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11), including the RTX 5070 Ti report moved from [#33](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/33).
 - **NVIDIA on Linux.** The performance and stutter report on an RTX 5080 with shaders already prepared still needs a same-scene comparison.
-- **Differences between NUP and folder installations** ([#24](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/24)) are still under investigation.
+- **NUP and folder installs.** The closure of [#24](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/24) cites fixes for startup colours, the tether and PlayStation prompts. A same-profile comparison of shader counts is still pending.
 - **Steam Deck report on v0.1.6** ([#48](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/48)) needs the reporter's log.
 - The game's online and LAN modes are not part of this project.
 
