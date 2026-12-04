@@ -49,6 +49,9 @@ The recompiled code used to round a few operations differently from the console'
   window, TV and 3D resolutions. TV includes 2560×1440, 2880×1620 and 3200×1800 alongside 1080p, 4K and ultrawide modes.
   Window and TV previews show **Keep** and **Revert** buttons and return to the previous setting after 15 seconds.
   The Linux menu keeps keyboard focus on the game window, which avoids an X11 error on Steam Deck Desktop Mode.
+- **Upscaling filter.** Switch between Standard, Sharp and FSR 1 in F10 on Windows and Linux. The filter applies when the window
+  enlarges the game's picture. Experimental Windows Vulkan developer tests exercise FSR 3, DLSS and frame generation, including
+  fixed NVIDIA Multi Frame Generation. The developer tests run separately from gameplay.
 - **Optimize compiled game** (Liftoff Tools). Recompiles the game code with the functions this PC actually ran in the interpreter, and with a
   processor level of your choice: "For any processor" or "For this processor" (x86-64-v3, AVX2) where the CPU and the OS allow it. It can be stopped, and the
   old code stays in use until the new code passes its checks.

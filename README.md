@@ -64,10 +64,12 @@ Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
 - **Controller layouts and gyro.** Xbox and PlayStation layouts show their own prompts. Bottom-button accept requires the generated
   configuration overlay to load from directory-backed RomFS. Nintendo controls remain the default. Windows supports opt-in gyro aiming
   per player with a motion-capable SDL3 controller. [PlayStation screenshot](#playstation-button-prompts) · [Button layouts](docs/BUTTON_LAYOUT.md) · [Gyro guide](docs/gyro.md)
+- **Live upscaling filter.** Choose Standard, Sharp or FSR 1 in F10 while playing on Windows or Linux.
+  FSR 1 applies when the window enlarges the game's picture. Temporal FSR, DLSS and frame generation are experimental developer tests. [Release notes](docs/RELEASE_NOTES_v0.1.7.md#new)
 - **Vulkan rendering and diagnostics.** The runtime includes fixes for NVIDIA cockpit flashes and hull outlines, expanded shader
   precision handling, and targeted buffer robustness on RADV GFX10. It keeps GPU write-back snapshots alive until completion and offers
-  optional device-local snapshots, off by default. Reports include the driver, Mesa version when available, subgroup sizes and renderer
-  options. [Vulkan write-backs](docs/vulkan-writeback.md) · [NVN replay comparison](TEST-ISSUE11.md)
+  device-local snapshots on qualifying NVIDIA cards on Windows. Linux uses host snapshots by default. Reports include the driver,
+  Mesa version when available, subgroup sizes and renderer options. [Vulkan write-backs](docs/vulkan-writeback.md) · [NVN replay comparison](TEST-ISSUE11.md)
 - **RDNA1 support.** On RADV NAVI10 and NAVI14, the runtime requests 32-lane subgroups for fragment shaders and the three particle-sort compute
   passes. **Settings → General → Diagnostics** offers a **GPU write-back comparison** switch (`wb_gpu`) that applies on the next launch.
 

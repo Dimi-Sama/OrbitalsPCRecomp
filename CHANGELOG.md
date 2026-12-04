@@ -35,6 +35,7 @@ camera, and cuts the time the game code takes to recompile. Game update 1.0.5 on
 - Ultrawide (Hor+): the gameplay camera keeps its vertical view and shows more at the sides. The title screen, the main menu and full-screen movies are shown at 16:9, centred.
 - The TV resolution works on game update 1.0.5 and can change while playing from F10, without recompiling.
 - F10 on Windows and Linux lists the window, TV and 3D resolutions and shows a timed confirmation for window and TV previews.
+- F10 switches between Standard, Sharp and FSR 1 upscaling while playing on Windows and Linux.
 - Opening F10 on Linux keeps keyboard focus on the game window and avoids an X11 error in Steam Deck Desktop Mode.
 - Liftoff > Tools > **Optimize compiled game**: recompiles with the functions this PC ran in the interpreter and a processor level of your choice (x86-64-v3 where the CPU and OS allow it); it can be stopped and keeps the old code until the new code passes its checks.
 - Optional **Clang** (zig cc) for the game code, on Windows and Linux (also on the Steam Deck, which has no compiler): about 2-3 times faster to compile, the same speed in game. GCC stays the default.
@@ -43,6 +44,7 @@ camera, and cuts the time the game code takes to recompile. Game update 1.0.5 on
 - Liftoff previews a NUP's game, publisher and packages and explains when the base game is required. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/26).
 - Unlocked frame rate (benchmark) in Diagnostics, two opt-in GPU synchronization tests, and the optional FPS counter with four corners. The FPS counter was initially contributed by KingsmanZer0.
 - Added launcher checks on Windows and Linux with Python 3.12 and 3.14. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/27).
+- Added experimental Windows Vulkan developer tests for FSR 3, DLSS, AMD Frame Generation and NVIDIA Multi Frame Generation.
 
 **Faster**
 
