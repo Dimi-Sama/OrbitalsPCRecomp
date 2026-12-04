@@ -14,7 +14,7 @@ struct FsrFrame {
     // Per-view images. Depth is reversed. Motion is current-to-previous,
     // with jitter excluded. The scale converts it to render-resolution pixels.
     VkCommandBuffer commands;
-    FfxApiResource color;
+    FfxApiResource color; // Only upscaling uses the render-resolution color and pre-exposure.
     FfxApiResource depth;
     FfxApiResource motion;
     FfxApiFloatCoords2D jitter;
@@ -54,7 +54,8 @@ public:
     bool load(const wchar_t *sdk_directory, VkDeviceContext device);
     ffxReturnCode_t create_upscaler(FsrUpscaler mode, FfxApiDimensions2D render, FfxApiDimensions2D output,
                                    FsrUpscaleInput input = {});
-    ffxReturnCode_t create_generator(FfxApiDimensions2D render, FfxApiDimensions2D output, FfxApiSurfaceFormat format);
+    ffxReturnCode_t create_generator(FfxApiDimensions2D render, FfxApiDimensions2D output,
+                                    FfxApiSurfaceFormat format, bool infinite_depth = false);
     const char *upscaler_version();
     const char *generator_version();
 
@@ -81,6 +82,8 @@ private:
     ffxContext generate_ = nullptr;
     FfxApiDimensions2D up_render_{}, up_output_{};
     FfxApiDimensions2D fg_render_{}, fg_output_{};
+    uint64_t fg_frame_id_ = 0;
+    bool fg_history_ = false;
 };
 
 } // namespace liftoff

@@ -358,7 +358,8 @@ void run_fsr_hdr(Device &gpu, liftoff::Fsr &fsr) {
     std::puts("FSR HDR highlight and reversed infinite depth passed");
 }
 
-void run(Device &gpu, liftoff::Fsr &fsr, FfxApiDimensions2D render, FfxApiDimensions2D output) {
+void run(Device &gpu, liftoff::Fsr &fsr, FfxApiDimensions2D render, FfxApiDimensions2D output,
+         bool infinite_depth = false) {
     constexpr VkFormat color_format = VK_FORMAT_R8G8B8A8_UNORM;
     constexpr uint32_t read = FFX_API_RESOURCE_STATE_COMPUTE_READ;
     constexpr uint32_t write = FFX_API_RESOURCE_STATE_UNORDERED_ACCESS;
@@ -373,8 +374,10 @@ void run(Device &gpu, liftoff::Fsr &fsr, FfxApiDimensions2D render, FfxApiDimens
     HostBuffer upload(gpu), result(gpu);
     upload.create(input_plane * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
     result.create(output_plane * 2, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-    check_fsr(fsr.create_upscaler(liftoff::FsrUpscaler::Fsr3, render, output), "Create FSR upscaling context");
-    check_fsr(fsr.create_generator(render, output, FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM), "Create FSR interpolation context");
+    check_fsr(fsr.create_upscaler(liftoff::FsrUpscaler::Fsr3, render, output, {false, infinite_depth}),
+              "Create FSR upscaling context");
+    check_fsr(fsr.create_generator(render, output, FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM, infinite_depth),
+              "Create FSR interpolation context");
     const char *up = fsr.upscaler_version(), *fg = fsr.generator_version();
     std::printf("Rendering %ux%u -> %ux%u through FSR %s and FG %s\n",
                 render.width, render.height, output.width, output.height, up ? up : "unknown", fg ? fg : "unknown");
@@ -382,31 +385,55 @@ void run(Device &gpu, liftoff::Fsr &fsr, FfxApiDimensions2D render, FfxApiDimens
     constexpr auto srv = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
     double previous_x = 0;
-    for (uint64_t id = 1; id <= 4; id++) {
-        draw_test_pattern(upload, render, id);
+    for (uint64_t id = 1; id <= 9; id++) {
+        if (id == 8) continue; // Drop a native frame without replacing the generator.
+        const bool reset = id == 1 || id == 5;
+        const bool interpolate = id != 6;
+        const uint64_t position = id >= 5 ? id + 8 : id;
+        if (id == 6) fsr.destroy_generator();
+        if (id == 7)
+            check_fsr(fsr.create_generator(render, output, FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM, infinite_depth),
+                      "Re-enable frame generation");
+        draw_test_pattern(upload, render, position);
         gpu.begin();
         upload.upload(color, 0);
         upload.upload(depth, input_plane);
         upload.upload(motion, input_plane * 2);
         upscaled.clear(1, 0, 1, 1, VK_IMAGE_LAYOUT_GENERAL);
-        interpolated.clear(1, 0, 1, 1, VK_IMAGE_LAYOUT_GENERAL);
         const liftoff::FsrFrame frame{gpu.cmd, color.resource(read), depth.resource(read), motion.resource(read),
                                       {0, 0}, {1, 1}, 1000.0f / 60.0f, 0.1f, 1000.0f, 1.0f, 1.0f, 1.0f,
-                                      id, id == 1};
+                                      id, reset};
         check_fsr(fsr.upscale(frame, upscaled.resource(write)), "Dispatch FSR upscaling");
-        upscaled.transition(srv);
-        check_fsr(fsr.generate(frame, camera, upscaled.resource(read), interpolated.resource(write)), "Dispatch FSR interpolation");
+        if (interpolate) {
+            interpolated.clear(1, 0, 1, 1, VK_IMAGE_LAYOUT_GENERAL);
+            upscaled.transition(srv);
+            auto generation_frame = frame;
+            generation_frame.color = {};
+            generation_frame.pre_exposure = 0;
+            check_fsr(fsr.generate(generation_frame, camera, upscaled.resource(read), interpolated.resource(write)),
+                      "Dispatch FSR interpolation");
+            result.read(interpolated, output_plane);
+        }
         result.read(upscaled, 0);
-        result.read(interpolated, output_plane);
         gpu.finish();
         const auto pixels = result.map();
         const double current_x = marker_x(pixels, output);
-        const double generated_x = marker_x(pixels + output_plane, output);
+        const double generated_x = interpolate ? marker_x(pixels + output_plane, output) : current_x;
         result.unmap();
+        if (!interpolate) {
+            const double expected = (render.width / 4.0 + position * 8 + 40) * output.width / render.width - 0.5;
+            if (std::abs(current_x - expected) > 4)
+                throw std::runtime_error("Upscaling changed when frame generation was disabled");
+            std::printf("frame %llu marker x %.2f (framegen disabled)\n", static_cast<unsigned long long>(id), current_x);
+            continue;
+        }
         std::printf("frame %llu marker x %.2f (upscaled), %.2f (generated)\n",
                     static_cast<unsigned long long>(id), current_x, generated_x);
-        if (id > 1 && (previous_x + 1.0 >= generated_x || generated_x >= current_x - 1.0 ||
-                       std::abs(generated_x - (previous_x + current_x) * 0.5) > 4.0))
+        const bool generation_reset = reset || id == 7 || id == 9;
+        if (generation_reset && std::abs(generated_x - current_x) > 0.5)
+            throw std::runtime_error("Frame generation kept stale history at a camera cut");
+        if (!generation_reset && (previous_x + 1.0 >= generated_x || generated_x >= current_x - 1.0 ||
+                                   std::abs(generated_x - (previous_x + current_x) * 0.5) > 4.0))
             throw std::runtime_error("The generated marker is not between the two native frames");
         previous_x = current_x;
     }
@@ -525,7 +552,7 @@ int wmain(int argc, wchar_t **argv) {
                 throw std::runtime_error("Could not load the AMD Vulkan SDK");
             run_fsr_hdr(gpu, fsr);
             run(gpu, fsr, {640, 360}, {1280, 720});
-            run(gpu, fsr, {960, 540}, {1920, 1080});
+            run(gpu, fsr, {960, 540}, {1920, 1080}, true);
             const auto fsr4 = fsr.create_upscaler(liftoff::FsrUpscaler::Fsr4, {960, 540}, {1920, 1080});
             if (fsr4 == FFX_API_RETURN_NO_PROVIDER) std::puts("FSR 4 is unavailable on the selected GPU");
             else {
