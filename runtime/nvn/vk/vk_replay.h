@@ -20,6 +20,11 @@ void vkr_queue_forget(uint64_t serial);
 void vkr_set_origin_lower_left(int on);
 void vkr_set_queue_origin_lower_left(int on);
 void vkr_set_depth_zero(int on);
+typedef struct {
+    uint64_t resolve_shader;
+    uint32_t frames, uniform_bytes, rect, projection, clip_to_previous, view_to_world, position;
+} vkr_temporal_layout;
+int vkr_temporal_capture_next(const vkr_temporal_layout *layout);
 // The in-order GPU operations the recording layer also asks for outside a record walk (gfx_sub_copy / gfx_sub_fill)
 void vkr_copy(uint64_t src, uint64_t dst, uint64_t n);
 void vkr_fill(uint64_t dst, uint64_t n, uint32_t value);

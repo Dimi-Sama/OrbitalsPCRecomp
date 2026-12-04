@@ -2,6 +2,9 @@
 
   gamectl.py status | flight [label] | flashes [frames] [min_blocks] | pause | resume | step [n] | hide KEY... | show KEY... | showall
              set NAME VALUE | get NAME | switches | shot [path] | gputime | passdump [n] | passview [n] | drawstats [n] | quit ...
+             temporalcap FRAMES RESOLVE_KEY UBO_BYTES RECT PROJECTION REPROJECTION VIEW_TO_WORLD POSITION
+
+The temporal capture uses a developer's locally inspected shader and uniform offsets and writes private captures beside the log.
 
 Usable as a module: ctl('status') returns the reply text.
 """

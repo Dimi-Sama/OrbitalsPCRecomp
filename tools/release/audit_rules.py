@@ -16,7 +16,9 @@ FORBIDDEN_NAMES = [
     ('*.nxs', 'shader binary (derived from the game)'), ('*.hints', 'recompiler hints generated from the game code'),
     ('*_code.dll', 'recompiled game code'), ('*_code.so', 'recompiled game code'), ('Orbitals_code*', 'recompiled game code'),
     ('*.log', 'log (may hold local paths)'), ('frames.csv', 'run output'), ('telemetry.csv', 'run output'), ('*.dmp', 'crash dump'),
-    ('pipelines-*.bin', 'driver pipeline cache'), ('*.pem', 'private key / certificate'), ('id_ed25519*', 'SSH key'), ('id_rsa*', 'SSH key'),
+    ('pipelines-*.bin', 'driver pipeline cache'), ('*.temporal-frame', 'game render capture'),
+    ('*.log.img-*.raw', 'game image readback'),
+    ('*.pem', 'private key / certificate'), ('id_ed25519*', 'SSH key'), ('id_rsa*', 'SSH key'),
     ('*_ed25519', 'SSH key'), ('*.ppk', 'SSH key'), ('.env', 'environment secrets'),
 ]
 FORBIDDEN_DIRS = [

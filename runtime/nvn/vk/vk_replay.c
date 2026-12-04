@@ -1517,6 +1517,8 @@ static int read_u32(uint64_t a, uint32_t *v) {   // guest memory, guarded
     NVN_GUARDED(return 0);
     memcpy(v, (const void *)(uintptr_t)a, 4); NVN_GUARD_END(); return 1;
 }
+static int rawdump_images(uint64_t frame, const uint64_t *serials, int count);
+#include "vk_temporal_capture.inc"
 // A draw's row in the flight recording: the program it would use and its arguments, whether or not it is made
 static vkf_row *fl_draw(const p_draw *dw, const p_draw_idx *di) {
     vkf_row *r = vkf_row_next(); if (!r) return NULL;
@@ -1774,6 +1776,10 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
         g_st.queries++;
     }
     // the draw
+    if (g_temporal_frames) {
+        temporal_capture_camera(sh[0], sh[1], vp);
+        temporal_capture_color(sh[1], vp);
+    }
     uint32_t inst = (uint32_t)((dw ? dw->instances : di->instances) > 0 ? (dw ? dw->instances : di->instances) : 1);
     if (g_vk.has.checkpoints >= 2) { char ck[48]; const vks_shader *vt = sh[0] ? sh[0] : sh[4];   // the pixel shader, and the vertex (or mesh) shader in brackets
         snprintf(ck, sizeof ck, "%s%s%.16s%s", sh[1] ? sh[1]->key : "", sh[1] && vt ? " (vs " : "", vt ? vt->key : "", sh[1] && vt ? ")" : "");
@@ -2700,11 +2706,11 @@ void vkr_texdump_next(void) { atomic_store(&g_td_req, 1); }
 // gamectl rawdump: named images, every layer of level 0, at the end of each of the next frames, beside the log, read with tools/image_raw.py
 static uint64_t g_rd_ser[16]; static volatile long g_rd_n, g_rd_frames;
 void vkr_rawdump(const uint64_t *ser, int n, long frames) { g_rd_frames = 0; g_rd_n = n > 16 ? 16 : n; for (int i = 0; i < g_rd_n; i++) g_rd_ser[i] = ser[i]; g_rd_frames = frames; }
-static void rawdump_frame(uint64_t frame) {
-    if (g_rd_frames <= 0) return;
-    g_rd_frames--; vks_finish();
+static int rawdump_images(uint64_t frame, const uint64_t *serials, int count) {
+    vks_finish();
+    int saved = 0;
     const char *lp = nxrt_log_path();
-    for (int i = 0; i < g_rd_n; i++) { vkt_image *im = vkt_by_serial(g_rd_ser[i]);
+    for (int i = 0; i < count; i++) { vkt_image *im = vkt_by_serial(serials[i]);
         if (!im || (im->fi->flags & VKF_COMPRESSED)) continue;
         size_t bytes = (size_t)im->w * im->h * im->fi->vbpb; uint8_t *b = malloc(bytes);
         int volume = im->vtype == VK_IMAGE_VIEW_TYPE_3D;
@@ -2712,8 +2718,20 @@ static void rawdump_frame(uint64_t frame) {
         for (unsigned l = 0; b && l < slices && l < 16; l++) { NVNcopyRegion rg = {0, 0, volume ? (int)l : 0, (int)im->w, (int)im->h, 1}; char path[1200];
             if (vkt_readback_region(im, 0, volume ? 0 : l, &rg, b, bytes)) continue;
             snprintf(path, sizeof path, "%s.img-%llu-ser%llu-%s-%ux%u-l%u.raw", lp && *lp ? lp : "nxrt", (unsigned long long)frame, (unsigned long long)im->serial, im->fi->name, im->w, im->h, l);
-            FILE *f = fopen(path, "wb"); if (f) { fwrite(b, 1, bytes, f); fclose(f); } }
+            FILE *f = fopen(path, "wb");
+            if (f) {
+                int ok = fwrite(b, 1, bytes, f) == bytes;
+                if (fclose(f)) ok = 0;
+                if (ok) saved += l == 0;
+                else remove(path);
+            } }
         free(b); }
+    return saved;
+}
+static void rawdump_frame(uint64_t frame) {
+    if (g_rd_frames <= 0) return;
+    g_rd_frames--;
+    rawdump_images(frame, g_rd_ser, g_rd_n);
 }
 // A frame over 120 ms says what took the time: a stop has one cause or a few, and an average hides them
 static void slow_frame(uint64_t frame) {
@@ -2731,6 +2749,7 @@ void vkr_frame(uint64_t frame) {
     g_raster_probe = vkc_int("raster_probe", 0);
     { void vkc_rdoc_frame(uint64_t); vkc_rdoc_frame(frame); }   // NXRT_VK_RDOC_AT: a RenderDoc capture of the frame after that present
     slow_frame(frame);
+    temporal_capture_frame(frame);
     rawdump_frame(frame);
     vkv_frame(frame);
     vkw_frame(frame);
