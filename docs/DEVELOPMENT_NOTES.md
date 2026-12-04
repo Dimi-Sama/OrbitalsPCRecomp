@@ -37,9 +37,9 @@ replacement would have to drive Unreal's video textures and playback states from
 
 ## Upscaling
 
-The finished picture can be scaled by the presentation pass (bilinear, sharp, or FSR 1 EASU when the window is larger than the picture).
-DLSS / XeSS / frame generation were studied (motion vectors and depth are available in the game's passes) and are not part of v0.1: no
-spatial filter is presented as DLSS.
+F10 can switch the Vulkan presentation filter between Standard, Sharp and FSR 1 while the game runs.
+The experimental Vulkan tests cover DLSS, FSR 3 and frame generation. Replay captures provide scene color, depth and camera motion for
+each view. Motion from animated objects and presentation of generated frames with the HUD still need validation.
 
 ## Shaders on a first session
 

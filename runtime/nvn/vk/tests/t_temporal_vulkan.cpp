@@ -449,27 +449,7 @@ void check_sl(sl::Result result, const char *what) {
     }
 }
 
-void run_dlss(Device &gpu, liftoff::Dlss &dlss, FfxApiDimensions2D render, FfxApiDimensions2D output,
-              uint32_t &frame_id) {
-    Image color(gpu), depth(gpu), motion(gpu), upscaled(gpu);
-    color.create(VK_FORMAT_R8G8B8A8_UNORM, render);
-    depth.create(VK_FORMAT_R32_SFLOAT, render);
-    motion.create(VK_FORMAT_R32G32_SFLOAT, render);
-    upscaled.create(VK_FORMAT_R8G8B8A8_UNORM, output);
-    const VkDeviceSize input_plane = VkDeviceSize(render.width) * render.height * 4;
-    HostBuffer upload(gpu), readback(gpu);
-    upload.create(input_plane * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
-    readback.create(VkDeviceSize(output.width) * output.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-    const sl::ViewportHandle view(0);
-    sl::DLSSOptions options{};
-    options.mode = sl::DLSSMode::eMaxPerformance;
-    options.outputWidth = output.width;
-    options.outputHeight = output.height;
-    options.colorBuffersHDR = sl::Boolean::eFalse;
-    options.useAutoExposure = sl::Boolean::eTrue;
-    check_sl(dlss.options(view, options), "Select DLSS Performance");
-    std::printf("Rendering %ux%u -> %ux%u through DLSS\n", render.width, render.height, output.width, output.height);
-
+sl::Constants dlss_constants(FfxApiDimensions2D render) {
     sl::Constants constants{};
     auto identity = sl::float4x4{{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}}};
     constants.cameraNear = 0.1f;
@@ -496,6 +476,32 @@ void run_dlss(Device &gpu, liftoff::Dlss &dlss, FfxApiDimensions2D render, FfxAp
     constants.cameraMotionIncluded = sl::Boolean::eTrue;
     constants.motionVectors3D = sl::Boolean::eFalse;
 
+    return constants;
+}
+
+void run_dlss(Device &gpu, liftoff::Dlss &dlss, FfxApiDimensions2D render, FfxApiDimensions2D output,
+              uint32_t &frame_id) {
+    Image color(gpu), depth(gpu), motion(gpu), upscaled(gpu);
+    color.create(VK_FORMAT_R8G8B8A8_UNORM, render);
+    depth.create(VK_FORMAT_R32_SFLOAT, render);
+    motion.create(VK_FORMAT_R32G32_SFLOAT, render);
+    upscaled.create(VK_FORMAT_R8G8B8A8_UNORM, output);
+    const VkDeviceSize input_plane = VkDeviceSize(render.width) * render.height * 4;
+    HostBuffer upload(gpu), readback(gpu);
+    upload.create(input_plane * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    readback.create(VkDeviceSize(output.width) * output.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    const sl::ViewportHandle view(0);
+    sl::DLSSOptions options{};
+    options.mode = sl::DLSSMode::eMaxPerformance;
+    options.outputWidth = output.width;
+    options.outputHeight = output.height;
+    options.colorBuffersHDR = sl::Boolean::eFalse;
+    options.useAutoExposure = sl::Boolean::eTrue;
+    check_sl(dlss.options(view, options), "Select DLSS Performance");
+    std::printf("Rendering %ux%u -> %ux%u through DLSS\n", render.width, render.height, output.width, output.height);
+
+    auto constants = dlss_constants(render);
+
     for (uint32_t id = 1; id <= 4; id++) {
         draw_test_pattern(upload, render, id);
         gpu.begin();
@@ -516,10 +522,9 @@ void run_dlss(Device &gpu, liftoff::Dlss &dlss, FfxApiDimensions2D render, FfxAp
         std::printf("DLSS frame %u marker x %.2f (expected %.2f)\n", id, x, expected);
         if (std::abs(x - expected) > 4) throw std::runtime_error("DLSS moved the test marker");
     }
-    options.mode = sl::DLSSMode::eOff;
-    check_sl(dlss.options(view, options), "Turn DLSS off");
-    check_sl(dlss.release(view), "Release DLSS viewport resources");
+    check_sl(dlss.disable(view), "Turn DLSS off and release the viewport");
 }
+#include "temporal_switch_test.inc"
 #endif
 
 } // namespace
@@ -567,11 +572,15 @@ int wmain(int argc, wchar_t **argv) {
             if (!dlss.load(argv[2])) throw std::runtime_error("Could not load NVIDIA Streamline");
             Device gpu;
             gpu.streamline = &dlss;
-            gpu.start(dlss.vulkan_loader());
+            gpu.start(dlss.vulkan_loader(), true);
             check_sl(dlss.supported(gpu.physical), "Check DLSS support");
+            liftoff::Fsr fsr;
+            if (!fsr.load(argv[1], {gpu.device, gpu.physical, vkGetDeviceProcAddr}))
+                throw std::runtime_error("Could not load the AMD Vulkan SDK for the mode switch test");
             uint32_t frame_id = 0;
             run_dlss(gpu, dlss, {640, 360}, {1280, 720}, frame_id);
             run_dlss(gpu, dlss, {960, 540}, {1920, 1080}, frame_id);
+            run_temporal_switch(gpu, fsr, dlss, frame_id);
         }
 #endif
         return 0;

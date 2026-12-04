@@ -91,6 +91,13 @@ sl::Result Dlss::release(const sl::ViewportHandle &view) {
     return free_(sl::kFeatureDLSS, view);
 }
 
+sl::Result Dlss::disable(const sl::ViewportHandle &view) {
+    sl::DLSSOptions off{};
+    off.mode = sl::DLSSMode::eOff;
+    const auto result = options(view, off);
+    return result == sl::Result::eOk ? release(view) : result;
+}
+
 void Dlss::shutdown() {
     if (initialized_) shutdown_();
     initialized_ = false;

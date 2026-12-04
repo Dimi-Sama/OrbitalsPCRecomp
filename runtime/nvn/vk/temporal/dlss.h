@@ -25,6 +25,8 @@ public:
                        VkCommandBuffer commands, sl::Resource &color, sl::Resource &depth,
                        sl::Resource &motion, sl::Resource &output);
     sl::Result release(const sl::ViewportHandle &view);
+    // At a frame boundary after submitted work stops using this viewport.
+    sl::Result disable(const sl::ViewportHandle &view);
     // Flush GPU work before shutdown or release. Shutdown before destroying the Vulkan device.
     void shutdown();
 
