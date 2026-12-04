@@ -73,7 +73,7 @@ try {
     & $exe @testArgs *> $report
     $code = $LASTEXITCODE
     Get-Content -LiteralPath $report
-    if ($code -or (Select-String -Quiet -LiteralPath $report -Pattern 'Validation Error|VUID-')) {
+    if ($code -or (Select-String -Quiet -LiteralPath $report -Pattern 'Validation Error|VUID-|Undefined-Value-StorageImage-FormatMismatch-ImageView')) {
         throw "Temporal Vulkan smoke test failed. See $report"
     }
 } finally {

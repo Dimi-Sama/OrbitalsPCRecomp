@@ -11,7 +11,7 @@
 namespace liftoff {
 
 struct FsrFrame {
-    // Per-view images. Depth is reversed and finite. Motion is current-to-previous,
+    // Per-view images. Depth is reversed. Motion is current-to-previous,
     // with jitter excluded. The scale converts it to render-resolution pixels.
     VkCommandBuffer commands;
     FfxApiResource color;
@@ -38,6 +38,11 @@ struct FsrCamera {
 
 enum class FsrUpscaler { Fsr3, Fsr4 };
 
+struct FsrUpscaleInput {
+    bool hdr = false;
+    bool infinite_depth = false;
+};
+
 class Fsr {
 public:
     Fsr() = default;
@@ -47,7 +52,8 @@ public:
 
     // The development caller supplies the directory of a verified SDK copy.
     bool load(const wchar_t *sdk_directory, VkDeviceContext device);
-    ffxReturnCode_t create_upscaler(FsrUpscaler mode, FfxApiDimensions2D render, FfxApiDimensions2D output);
+    ffxReturnCode_t create_upscaler(FsrUpscaler mode, FfxApiDimensions2D render, FfxApiDimensions2D output,
+                                   FsrUpscaleInput input = {});
     ffxReturnCode_t create_generator(FfxApiDimensions2D render, FfxApiDimensions2D output, FfxApiSurfaceFormat format);
     const char *upscaler_version();
     const char *generator_version();

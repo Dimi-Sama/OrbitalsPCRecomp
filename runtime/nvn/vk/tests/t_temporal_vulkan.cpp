@@ -11,6 +11,7 @@ extern "C" {
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <cwchar>
 #include <stdexcept>
 #include <vector>
@@ -53,7 +54,7 @@ struct Device {
         }
         if (instance) vkDestroyInstance(instance, nullptr);
     }
-    void start(PFN_vkGetInstanceProcAddr proxy = nullptr) {
+    void start(PFN_vkGetInstanceProcAddr proxy = nullptr, bool fsr_device = false) {
         if (proxy) {
             vkGetInstanceProcAddr = proxy;
             vkCreateInstance = reinterpret_cast<PFN_vkCreateInstance>(proxy(nullptr, "vkCreateInstance"));
@@ -102,11 +103,31 @@ struct Device {
         VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &f13};
         VkPhysicalDeviceVulkan11Features f11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &f12};
         VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f11};
+        VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR derivatives{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR};
+        const char *derivatives_extension = VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME;
+        if (fsr_device) {
+            uint32_t extension_count = 0;
+            check(vkEnumerateDeviceExtensionProperties(physical, nullptr, &extension_count, nullptr), "Count device extensions");
+            std::vector<VkExtensionProperties> extensions(extension_count);
+            check(vkEnumerateDeviceExtensionProperties(physical, nullptr, &extension_count, extensions.data()),
+                  "Read device extensions");
+            for (const auto &extension : extensions) {
+                if (std::strcmp(extension.extensionName, derivatives_extension) == 0) {
+                    f13.pNext = &derivatives;
+                    break;
+                }
+            }
+        }
         vkGetPhysicalDeviceFeatures2(physical, &features);
         if (!f13.synchronization2) throw std::runtime_error("Vulkan synchronization2 required");
         VkDeviceCreateInfo device_info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &features};
         device_info.queueCreateInfoCount = 1;
         device_info.pQueueCreateInfos = &q;
+        if (f13.pNext) {
+            device_info.enabledExtensionCount = 1;
+            device_info.ppEnabledExtensionNames = &derivatives_extension;
+        }
         check(vkCreateDevice(physical, &device_info, nullptr, &device), "vkCreateDevice");
         if (vkf_load_device(device)) throw std::runtime_error("Vulkan device functions");
         vkGetDeviceQueue(device, family, 0, &queue);
@@ -303,6 +324,40 @@ double marker_x(const unsigned char *rgba, FfxApiDimensions2D size) {
     return double(x_sum) / double(count);
 }
 
+void run_fsr_hdr(Device &gpu, liftoff::Fsr &fsr) {
+    constexpr FfxApiDimensions2D render{480, 540}, output{960, 1080};
+    constexpr auto srv = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    constexpr auto uav = VK_IMAGE_LAYOUT_GENERAL;
+    constexpr auto read = FFX_API_RESOURCE_STATE_COMPUTE_READ;
+    Image color(gpu), depth(gpu), motion(gpu), upscaled(gpu);
+    color.create(VK_FORMAT_R16G16B16A16_SFLOAT, render);
+    depth.create(VK_FORMAT_R32_SFLOAT, render);
+    motion.create(VK_FORMAT_R32G32_SFLOAT, render);
+    upscaled.create(VK_FORMAT_R16G16B16A16_SFLOAT, output);
+    HostBuffer result(gpu);
+    result.create(VkDeviceSize(output.width) * output.height * 8, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    check_fsr(fsr.create_upscaler(liftoff::FsrUpscaler::Fsr3, render, output, {true, true}), "Create HDR FSR");
+
+    gpu.begin();
+    color.clear(1.5f, 0.25f, 0.5f, 1, srv);
+    depth.clear(0.375f, 0, 0, 0, srv);
+    motion.clear(0, 0, 0, 0, srv);
+    upscaled.clear(0, 0, 0, 0, uav);
+    const liftoff::FsrFrame frame{gpu.cmd, color.resource(read), depth.resource(read), motion.resource(read),
+                                  {0, 0}, {1, 1}, 1000.0f / 60.0f, 0.1f, 1000.0f, 1.0f, 1.0f, 1.0f, 1, true};
+    check_fsr(fsr.upscale(frame, upscaled.resource(FFX_API_RESOURCE_STATE_UNORDERED_ACCESS)), "Dispatch HDR FSR");
+    result.read(upscaled, 0);
+    gpu.finish();
+
+    const size_t center = (size_t(output.height / 2) * output.width + output.width / 2) * 4;
+    const auto *pixels = reinterpret_cast<const uint16_t *>(result.map());
+    const uint16_t red = pixels[center];
+    result.unmap();
+    if (red < 0x3d00 || red > 0x3f00) throw std::runtime_error("HDR FSR lost the highlight above 1.0");
+    fsr.destroy_upscaler();
+    std::puts("FSR HDR highlight and reversed infinite depth passed");
+}
+
 void run(Device &gpu, liftoff::Fsr &fsr, FfxApiDimensions2D render, FfxApiDimensions2D output) {
     constexpr VkFormat color_format = VK_FORMAT_R8G8B8A8_UNORM;
     constexpr uint32_t read = FFX_API_RESOURCE_STATE_COMPUTE_READ;
@@ -367,7 +422,8 @@ void check_sl(sl::Result result, const char *what) {
     }
 }
 
-void run_dlss(Device &gpu, liftoff::Dlss &dlss, FfxApiDimensions2D render, FfxApiDimensions2D output) {
+void run_dlss(Device &gpu, liftoff::Dlss &dlss, FfxApiDimensions2D render, FfxApiDimensions2D output,
+              uint32_t &frame_id) {
     Image color(gpu), depth(gpu), motion(gpu), upscaled(gpu);
     color.create(VK_FORMAT_R8G8B8A8_UNORM, render);
     depth.create(VK_FORMAT_R32_SFLOAT, render);
@@ -423,7 +479,7 @@ void run_dlss(Device &gpu, liftoff::Dlss &dlss, FfxApiDimensions2D render, FfxAp
         auto source = color.streamline_resource(), depth_input = depth.streamline_resource();
         auto motion_input = motion.streamline_resource(), out = upscaled.streamline_resource();
         constants.reset = id == 1 ? sl::Boolean::eTrue : sl::Boolean::eFalse;
-        check_sl(dlss.upscale(id, view, constants, gpu.cmd, source, depth_input, motion_input, out), "Evaluate DLSS");
+        check_sl(dlss.upscale(++frame_id, view, constants, gpu.cmd, source, depth_input, motion_input, out), "Evaluate DLSS");
         readback.read(upscaled, 0);
         gpu.finish();
         const auto data = readback.map();
@@ -442,6 +498,7 @@ void run_dlss(Device &gpu, liftoff::Dlss &dlss, FfxApiDimensions2D render, FfxAp
 } // namespace
 
 int wmain(int argc, wchar_t **argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
 #ifdef LIFTOFF_TEST_DLSS
     constexpr int max_args = 3;
 #else
@@ -462,10 +519,11 @@ int wmain(int argc, wchar_t **argv) {
 #endif
         {
             Device gpu;
-            gpu.start();
+            gpu.start(nullptr, true);
             liftoff::Fsr fsr;
             if (!fsr.load(argv[1], {gpu.device, gpu.physical, vkGetDeviceProcAddr}))
                 throw std::runtime_error("Could not load the AMD Vulkan SDK");
+            run_fsr_hdr(gpu, fsr);
             run(gpu, fsr, {640, 360}, {1280, 720});
             run(gpu, fsr, {960, 540}, {1920, 1080});
             const auto fsr4 = fsr.create_upscaler(liftoff::FsrUpscaler::Fsr4, {960, 540}, {1920, 1080});
@@ -484,8 +542,9 @@ int wmain(int argc, wchar_t **argv) {
             gpu.streamline = &dlss;
             gpu.start(dlss.vulkan_loader());
             check_sl(dlss.supported(gpu.physical), "Check DLSS support");
-            run_dlss(gpu, dlss, {640, 360}, {1280, 720});
-            run_dlss(gpu, dlss, {960, 540}, {1920, 1080});
+            uint32_t frame_id = 0;
+            run_dlss(gpu, dlss, {640, 360}, {1280, 720}, frame_id);
+            run_dlss(gpu, dlss, {960, 540}, {1920, 1080}, frame_id);
         }
 #endif
         return 0;

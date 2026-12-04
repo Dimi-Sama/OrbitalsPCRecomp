@@ -86,7 +86,8 @@ uint64_t Fsr::find_upscaler_version(FsrUpscaler mode) {
     return 0;
 }
 
-ffxReturnCode_t Fsr::create_upscaler(FsrUpscaler mode, FfxApiDimensions2D render, FfxApiDimensions2D output) {
+ffxReturnCode_t Fsr::create_upscaler(FsrUpscaler mode, FfxApiDimensions2D render, FfxApiDimensions2D output,
+                                    FsrUpscaleInput input) {
     if (!loader_ || upscale_ || !render.width || !render.height ||
         output.width < render.width || output.height < render.height) return FFX_API_RETURN_ERROR_PARAMETER;
     const uint64_t id = find_upscaler_version(mode);
@@ -96,6 +97,8 @@ ffxReturnCode_t Fsr::create_upscaler(FsrUpscaler mode, FfxApiDimensions2D render
     ffxOverrideVersion provider{{FFX_API_DESC_TYPE_OVERRIDE_VERSION, &api.header}, id};
     ffxCreateContextDescUpscale desc{{FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE, &provider.header}};
     desc.flags = FFX_UPSCALE_ENABLE_DEPTH_INVERTED | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
+    if (input.hdr) desc.flags |= FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE;
+    if (input.infinite_depth) desc.flags |= FFX_UPSCALE_ENABLE_DEPTH_INFINITE;
     desc.maxRenderSize = render;
     desc.maxUpscaleSize = output;
     const auto result = create_(&upscale_, &desc.header, nullptr);
