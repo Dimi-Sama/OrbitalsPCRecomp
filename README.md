@@ -32,6 +32,9 @@ Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
 - **Floating-point accuracy.** Fused multiply-add rounds once as on the console, and the helpers follow the console's flush-to-zero and NaN rules.
 - **Display settings while playing.** F10 lists window, TV and 3D resolutions on Windows and Linux. **Keep** and **Revert** are shown during display
   previews. The menu works in Steam Deck Desktop Mode. Gameplay supports a 70–150% field of view and a wider view at 21:9 and 32:9.
+- **Live upscaling.** Switch between Standard, Sharp and FSR 1 in F10 on Windows and Linux. FSR 1 applies when the window enlarges the game's picture.
+- **Experimental FSR 3, DLSS and frame generation.** The Windows Vulkan developer tests cover AMD FSR 3 upscaling and frame generation,
+  NVIDIA DLSS Super Resolution and fixed Multi Frame Generation. These tests run separately from gameplay. [Release notes](docs/RELEASE_NOTES_v0.1.7.md#new)
 - **Choose GCC or Clang before setup.** GCC is the default. Clang also works on Steam Deck with the prebuilt runtime. **Optimize compiled game**
   in Liftoff's Tools can rebuild using code paths recorded on your PC and target x86-64-v3 where supported.
 - **Controllers.** A silent device gives up its player slot. With the Xbox layout, A confirms and B goes back. With PlayStation, Cross confirms and Circle goes back.
@@ -64,8 +67,6 @@ Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
 - **Controller layouts and gyro.** Xbox and PlayStation layouts show their own prompts. Bottom-button accept requires the generated
   configuration overlay to load from directory-backed RomFS. Nintendo controls remain the default. Windows supports opt-in gyro aiming
   per player with a motion-capable SDL3 controller. [PlayStation screenshot](#playstation-button-prompts) · [Button layouts](docs/BUTTON_LAYOUT.md) · [Gyro guide](docs/gyro.md)
-- **Live upscaling filter.** Choose Standard, Sharp or FSR 1 in F10 while playing on Windows or Linux.
-  FSR 1 applies when the window enlarges the game's picture. Temporal FSR, DLSS and frame generation are experimental developer tests. [Release notes](docs/RELEASE_NOTES_v0.1.7.md#new)
 - **Vulkan rendering and diagnostics.** The runtime includes fixes for NVIDIA cockpit flashes and hull outlines, expanded shader
   precision handling, and targeted buffer robustness on RADV GFX10. It keeps GPU write-back snapshots alive until completion and offers
   device-local snapshots on qualifying NVIDIA cards on Windows. Linux uses host snapshots by default. Reports include the driver,
