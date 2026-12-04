@@ -33,14 +33,16 @@ Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
 - **Display settings while playing.** F10 lists window, TV and 3D resolutions on Windows and Linux. **Keep** and **Revert** are shown during display
   previews. The menu works in Steam Deck Desktop Mode. Gameplay supports a 70–150% field of view and a wider view at 21:9 and 32:9.
 - **Live upscaling.** Switch between Standard, Sharp and FSR 1 in F10 on Windows and Linux. FSR 1 applies when the window enlarges the game's picture.
-- **Experimental FSR 3, DLSS and frame generation.** The Windows Vulkan developer tests cover AMD FSR 3 upscaling and frame generation,
-  NVIDIA DLSS Super Resolution and fixed Multi Frame Generation. These tests run separately from gameplay. [Release notes](docs/RELEASE_NOTES_v0.1.7.md#new)
 - **Choose GCC or Clang before setup.** GCC is the default. Clang also works on Steam Deck with the prebuilt runtime. **Optimize compiled game**
   in Liftoff's Tools can rebuild using code paths recorded on your PC and target x86-64-v3 where supported.
 - **Controllers.** A silent device gives up its player slot. With the Xbox layout, A confirms and B goes back. With PlayStation, Cross confirms and Circle goes back.
   [Issue #34](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/34)
+- **RecompLauncher and Quiver.** Choose Nintendo, Xbox or PlayStation controls for a session. RecompLauncher can reuse compatible game code during setup.
+  [External launcher setup](#recomplauncher-and-quiver)
 - **Installation and saves.** Liftoff previews NUP contents, accepts metadata between the contents table and the file data, and shows the real save date.
   [Release notes and credits](docs/RELEASE_NOTES_v0.1.7.md)
+
+Temporal FSR, DLSS and frame generation are planned for a future version.
 
 ## What was new in 0.1.6
 

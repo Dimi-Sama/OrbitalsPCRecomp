@@ -44,7 +44,6 @@ camera, and cuts the time the game code takes to recompile. Game update 1.0.5 on
 - Liftoff previews a NUP's game, publisher and packages and explains when the base game is required. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/26).
 - Unlocked frame rate (benchmark) in Diagnostics, two opt-in GPU synchronization tests, and the optional FPS counter with four corners. The FPS counter was initially contributed by KingsmanZer0.
 - Added launcher checks on Windows and Linux with Python 3.12 and 3.14. Thanks to [pherrymason](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/27).
-- Added experimental Windows Vulkan developer tests for FSR 3, DLSS, AMD Frame Generation and NVIDIA Multi Frame Generation.
 
 **Faster**
 
@@ -193,4 +192,4 @@ These are the features and measurements that preceded the release candidates. [K
 
 ### Not included
 
-Online and LAN play (postponed; experimental branches are kept apart), DLSS / XeSS / frame generation, 120 FPS.
+Online and LAN play (postponed; experimental branches are kept apart), temporal FSR, DLSS, XeSS, frame generation, 120 FPS.

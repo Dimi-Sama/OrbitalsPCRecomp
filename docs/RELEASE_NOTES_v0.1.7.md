@@ -51,8 +51,6 @@ The recompiled code used to round a few operations differently from the console'
   The Linux menu keeps keyboard focus on the game window, which avoids an X11 error on Steam Deck Desktop Mode.
 - **Upscaling filter.** Switch between Standard, Sharp and FSR 1 in F10 on Windows and Linux. The filter applies when the window
   enlarges the game's picture.
-- **Experimental FSR 3, DLSS and frame generation.** The Windows Vulkan developer tests cover AMD FSR 3 upscaling and frame generation,
-  NVIDIA DLSS Super Resolution and fixed Multi Frame Generation. The developer tests run separately from gameplay.
 - **Optimize compiled game** (Liftoff Tools). Recompiles the game code with the functions this PC actually ran in the interpreter, and with a
   processor level of your choice: "For any processor" or "For this processor" (x86-64-v3, AVX2) where the CPU and the OS allow it. It can be stopped, and the
   old code stays in use until the new code passes its checks.
@@ -104,6 +102,10 @@ Gains depend on the PC and the scene. The measurements, the method and what was 
 - **Differences between NUP and folder installations** ([#24](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/24)) are still under investigation.
 - **Steam Deck report on v0.1.6** ([#48](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/48)) needs the reporter's log.
 - The game's online and LAN modes are not part of this project.
+
+## Planned for a future version
+
+Temporal FSR, DLSS and frame generation.
 
 ## Credits
 
