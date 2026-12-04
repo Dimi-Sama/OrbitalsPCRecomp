@@ -9,7 +9,9 @@ extern "C" {
 #endif
 
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
+#include <cwchar>
 #include <stdexcept>
 #include <vector>
 
@@ -259,6 +261,10 @@ struct HostBuffer {
     void unmap() { vkUnmapMemory(gpu.device, memory); }
 };
 
+#ifdef LIFTOFF_TEST_CAMERA_MOTION
+#include "camera_motion_test.inc"
+#endif
+
 void draw_test_pattern(HostBuffer &upload, FfxApiDimensions2D size, uint64_t frame) {
     const size_t count = size_t(size.width) * size.height;
     auto *color = upload.map();
@@ -446,6 +452,14 @@ int wmain(int argc, wchar_t **argv) {
         return 2;
     }
     try {
+#ifdef LIFTOFF_TEST_CAMERA_MOTION
+        if (argc == 2 && std::wcscmp(argv[1], L"--camera-motion") == 0) {
+            Device gpu;
+            gpu.start();
+            run_camera_motion(gpu);
+            return 0;
+        }
+#endif
         {
             Device gpu;
             gpu.start();
