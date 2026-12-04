@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace liftoff {
@@ -29,10 +30,18 @@ bool matches(const FsrFrame &frame, FfxApiDimensions2D size) {
     return valid(frame) && matches(frame.color, size) && matches(frame.depth, size) && matches(frame.motion, size);
 }
 
-bool provider_matches(const char *provider, FsrUpscaler mode) {
+constexpr bool provider_matches(std::string_view version, FsrUpscaler mode) {
+    if (version.substr(0, 4) == "FSR ") version.remove_prefix(4);
     const char major = mode == FsrUpscaler::Fsr3 ? '3' : '4';
-    return provider && provider[0] == major && provider[1] == '.';
+    return version.size() >= 3 && version[0] == major && version[1] == '.' &&
+           version[2] >= '0' && version[2] <= '9';
 }
+
+static_assert(provider_matches("3.1.6", FsrUpscaler::Fsr3));
+static_assert(provider_matches("4.1.2", FsrUpscaler::Fsr4));
+static_assert(provider_matches("FSR 4.1.2 *", FsrUpscaler::Fsr4));
+static_assert(!provider_matches("FSR 3.1.6 *", FsrUpscaler::Fsr4));
+static_assert(!provider_matches("FSR 4.", FsrUpscaler::Fsr4));
 
 } // namespace
 
@@ -73,7 +82,7 @@ uint64_t Fsr::find_upscaler_version(FsrUpscaler mode) {
     versions.versionNames = names.data();
     if (query_(nullptr, &versions.header) != FFX_API_RETURN_OK) return 0;
     for (size_t i = 0; i < std::min<size_t>(count, names.size()); i++)
-        if (provider_matches(names[i], mode)) return ids[i];
+        if (names[i] && provider_matches(names[i], mode)) return ids[i];
     return 0;
 }
 
@@ -91,7 +100,8 @@ ffxReturnCode_t Fsr::create_upscaler(FsrUpscaler mode, FfxApiDimensions2D render
     desc.maxUpscaleSize = output;
     const auto result = create_(&upscale_, &desc.header, nullptr);
     if (result == FFX_API_RETURN_OK) {
-        if (!provider_matches(upscaler_version(), mode)) {
+        const char *selected = upscaler_version();
+        if (!selected || !provider_matches(selected, mode)) {
             destroy_upscaler();
             return FFX_API_RETURN_NO_PROVIDER;
         }
