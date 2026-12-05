@@ -447,7 +447,7 @@ class StagedInstallTest(unittest.TestCase):
         self.files = {path.relative_to(self.source).parts: path.read_bytes() for path in self.source.rglob("*") if path.is_file()}
         self.archive.write_bytes(archive_bytes(self.files))
 
-    def fake_setup(self, data, install_dir, on_progress, *, game_dir, clang):
+    def fake_setup(self, data, install_dir, on_progress, *, game_dir, clang, local=None):
         self.assertEqual(install_dir, self.shared)
         if data != game_dir / core.DATA:
             (game_dir / core.DATA).mkdir(parents=True)

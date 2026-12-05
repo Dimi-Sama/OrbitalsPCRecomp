@@ -97,22 +97,17 @@ Make `build\steamdeck-game\Orbitals_data\{exefs,romfs}` junctions to your game d
 
 ### On Linux
 
-Extract the Linux x86-64 release archive and open `Orbitals-Launcher.sh`. **GAME FILES → INSTALL** uses the included Linux runtime
-and recompiles the game module with GCC. Keep your ExeFS and RomFS in place. The installation links to them by default.
+Extract the Linux x86-64 release archive and open `Orbitals-Launcher.sh`, or use Easy Setup in RecompLauncher.
+Setup uses the included Linux runtime and recompiles the game module with GCC when available, or downloads Zig to compile with Clang.
+The launcher downloads and verifies .NET 10 and SPIRV-Tools for live shader translation and offline shader preparation. The tools
+are reused from the launcher's data folder across kit updates. Keep your ExeFS and RomFS in place. The installation links to them by default.
 
-On Debian or Ubuntu with Python 3.12 or later, install the launcher, compiler and graphics dependencies using your distribution's packages.
-Install the [.NET 10 runtime](https://learn.microsoft.com/en-us/dotnet/core/install/linux) for the live shader translator. You also need a
-working Vulkan driver for your GPU. For example, on Ubuntu 24.04 you can install the remaining dependencies with:
+The archive uses an existing Python where suitable and can download a verified copy with Tk to the user's cache. You need internet
+access on the first setup and a desktop with a working Vulkan driver. Setup runs as the current user.
 
-```sh
-sudo apt install build-essential python3-tk libx11-6 libgl1 libsdl2-2.0-0 libvulkan1 spirv-tools
-bash Orbitals-Launcher.sh
-```
-
-**AppImage:** `chmod +x OrbitalsPCRecomp-<version>-x86_64.AppImage` and open it; it copies the kit to
-`~/.local/share/OrbitalsPCRecomp/kit-<version>` and starts the launcher there (Python with Tk included). The other dependencies above
-are still needed. Release managers build it from the Linux archive with `bash tools/release/make_appimage.sh <linux tar.gz> <version>
-<out folder>` on any x86-64 Linux (WSL included).
+**AppImage:** `chmod +x OrbitalsPCRecomp-<version>-x86_64.AppImage` and open it. It copies the kit under
+`~/.local/share/OrbitalsPCRecomp` and includes Python with Tk. Release managers build it with
+`bash tools/release/make_appimage.sh <linux tar.gz> <version> <out folder>` on Linux x86-64.
 
 For a source-only checkout, install `libx11-dev`, `libgl-dev`, `libopus-dev` and `glslang-tools` to build the runtime too. The same setup
 can be run directly with `bash tools/build-orbitals-linux.sh /path/to/Orbitals games/Orbitals 4`.
@@ -131,9 +126,8 @@ Then `bash tools/steamdeck/install-profile.sh <folder> steam_deck_720p30` writes
 game (desktop mode, or Steam → Add a Non-Steam Game in game mode). Nothing outside the folder is changed; SteamOS stays read-only.
 Copy `Orbitals_code.build.json` alongside `Orbitals_code.so`. The fingerprint verifies the bytes of the module as built.
 
-**Shaders on the Deck:** the live translator needs Python 3, the .NET 10 runtime and SPIRV-Tools, which SteamOS does not have. Play the
-same scenes once on Windows and copy that game folder's `Orbitals_nvn/cache` to the Deck (it is made from your copy; do not share it).
-A shader missing from the cache is skipped (that object is not drawn) and written to `Orbitals_nvn/cache/dumps` for a later translation.
+For live translation and shader preparation on the Deck, launch through Liftoff or RecompLauncher so the local tools are discovered.
+You can also copy the shader cache from your own Windows installation into `Orbitals_nvn/cache`.
 
 ## Checks after a build
 

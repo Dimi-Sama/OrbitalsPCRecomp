@@ -25,15 +25,6 @@ class ClangTest(unittest.TestCase):
         self.assertFalse(code_update.module_clang(gcc))
         self.assertFalse(code_update.module_clang(None))
 
-    def test_linux_clang_needs_no_gcc(self):
-        have = {"bash": "/bin/bash", "dotnet": "/usr/bin/dotnet", "spirv-val": "/usr/bin/spirv-val", "spirv-opt": "/usr/bin/spirv-opt"}
-        runtimes = mock.Mock(returncode=0, stdout="Microsoft.NETCore.App 10.0.0 [/usr/share/dotnet]" + chr(10))
-        with mock.patch.object(core.shutil, "which", side_effect=have.get), mock.patch.object(core.subprocess, "run", return_value=runtimes),                 tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(core.LauncherError):   # GCC is still required without Clang
-                core.linux_install_command(Path(tmp), Path(tmp))
-            command = core.linux_install_command(Path(tmp), Path(tmp), clang=True)
-        self.assertEqual(command[0], "/bin/bash")
-
     @unittest.skipUnless(core.WINDOWS, "the Windows setup script")
     def test_setup_gets_the_switch_only_when_asked(self):
         seen = []
@@ -49,18 +40,25 @@ class ClangTest(unittest.TestCase):
                     core.install_from_files(tmp, Path(tmp) / "games", clang=clang)
         self.assertEqual(seen, [False, True])
 
-    def test_linux_setup_passes_the_choice_to_the_build_script(self):
+    def test_linux_setup_provisions_shader_tools_and_uses_zig_when_needed(self):
         command = ["bash", "build-orbitals-linux.sh", "data", "games", "4"]
+        ready = {"cxx": "/local/zig/zig"}
         with (tempfile.TemporaryDirectory() as tmp, mock.patch.object(core, "WINDOWS", False),
-              mock.patch.object(core.sys, "platform", "linux"), mock.patch.dict("os.environ", {"ORBITALS_CLANG": "1"}),
-              mock.patch.object(core, "linux_install_command", return_value=command) as make_command,
+              mock.patch.object(core.sys, "platform", "linux"),
+              mock.patch.object(core, "linux_install_command", return_value=command),
+              mock.patch.object(core, "linux_dependencies", return_value=ready) as deps,
+              mock.patch.object(core.os, "access", return_value=False),
               mock.patch.object(core, "source_lacks", return_value=()), mock.patch.object(core, "check_game_version"),
               mock.patch.object(core.subprocess, "Popen", side_effect=OSError("stop")) as spawn):
-            for clang in (False, True):
-                with self.subTest(clang=clang), self.assertRaises(OSError):
-                    core.install_from_files(tmp, Path(tmp) / "games", clang=clang)
-                self.assertEqual(make_command.call_args.kwargs["clang"], clang)
-                self.assertEqual(spawn.call_args.kwargs["env"].get("ORBITALS_CLANG"), "1" if clang else None)
+            local = Path(tmp) / "player data"
+            for clang, gcc in ((False, None), (False, "/usr/bin/gcc"), (True, "/usr/bin/gcc")):
+                with (self.subTest(clang=clang, gcc=gcc), self.assertRaises(OSError),
+                      mock.patch.object(core.shutil, "which", return_value=gcc)):
+                    core.install_from_files(tmp, Path(tmp) / "games", clang=clang, local=local)
+                using_zig = clang or not gcc
+                self.assertEqual(deps.call_args.args[:2], (local, ["dotnet", "spirv"] + (["zig"] if using_zig else [])))
+                self.assertEqual(spawn.call_args.kwargs["env"].get("ORBITALS_CLANG"), "1" if using_zig else None)
+                self.assertEqual(spawn.call_args.kwargs["env"].get("ORBITALS_ZIG"), ready["cxx"] if using_zig else None)
 
 
 if __name__ == "__main__":

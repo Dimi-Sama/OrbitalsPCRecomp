@@ -10,8 +10,8 @@ against a pinned SHA-256 (BUILDING.md). Nothing is installed on the system: ever
   dotnet   .NET runtime 10.0.15 (Microsoft): runs the shader translator (dmsh_xlate, Ryujinx's)         -> <toolchain>/dotnet10
   sdl3     SDL 3.4.16 (libsdl.org release): window, input and audio of the Windows runtime              -> <toolchain>/SDL3.dll
 
-Windows x64 only for now (the Linux build uses the distribution's packages, BUILDING.md). The toolchain folder defaults to
-<repo>/external/orbitals-toolchain; the launcher and tools/release/setup-windows.ps1 look for it there.
+Windows x64 uses the toolchain layout below. On Linux x86-64, select dotnet, spirv and/or zig with --only
+(default: all three). Linux uses the same verified installer as the launcher.
 """
 import argparse, hashlib, io, os, shutil, sys, tarfile, zipfile
 
@@ -49,11 +49,21 @@ def conda_files(data):
 
 
 def main():
-    if sys.platform != 'win32': raise SystemExit('Windows only: on Linux install g++, glslang, spirv-tools, SDL3 and the .NET 10 runtime from the distribution (BUILDING.md)')
+    if sys.platform not in ('win32', 'linux'):
+        raise SystemExit('The dependency downloader supports Windows and Linux x86-64.')
     ap = argparse.ArgumentParser()
-    ap.add_argument('--only', default='gxx,spirv,glslang,dotnet,sdl3')
-    ap.add_argument('--toolchain', default=os.path.join(REPO, 'external', 'orbitals-toolchain'))
+    ap.add_argument('--only', default='gxx,spirv,glslang,dotnet,sdl3' if sys.platform == 'win32' else 'dotnet,spirv,zig')
+    if sys.platform == 'linux':
+        data = os.environ.get('XDG_DATA_HOME') or os.path.expanduser('~/.local/share')
+        default_toolchain = os.path.join(data, 'orbitals-launcher', 'tools', 'shader-deps')
+    else:
+        default_toolchain = os.path.join(REPO, 'external', 'orbitals-toolchain')
+    ap.add_argument('--toolchain', default=default_toolchain)
     a = ap.parse_args()
+    if sys.platform == 'linux':
+        sys.path.insert(0, os.path.join(REPO, 'tools', 'nxshader'))
+        import nxs_deps
+        raise SystemExit(nxs_deps.main(['--dest', a.toolchain, '--only', a.only]))
     what = [w.strip() for w in a.only.split(',') if w.strip()]
     tc = os.path.abspath(a.toolchain); dl = os.path.join(tc, '_downloads'); os.makedirs(dl, exist_ok=True)
     print(f'Orbitals build dependencies -> {tc}')

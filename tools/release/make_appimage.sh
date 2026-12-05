@@ -9,15 +9,14 @@
 #     AppRun        copies the kit once into ${XDG_DATA_HOME:-~/.local/share}/OrbitalsPCRecomp/kit-<VERSION> (an AppImage is read-only;
 #                   the game is compiled and installed beside the kit) and starts the launcher there with the bundled Python
 #
-# Still from the system, as with the tar.gz: gcc, SPIRV-Tools, the .NET 10 runtime (the launcher names the packages), a Vulkan driver.
+# The launcher provisions .NET, SPIRV-Tools and Zig as needed. A working system Vulkan driver is required.
 # Every download is pinned and checked against its SHA-256 here; they are kept in CACHE (default: ./appimage-cache).
-# Runs on any x86-64 Linux (WSL included) with bash, curl, tar, sha256sum; no FUSE needed (APPIMAGE_EXTRACT_AND_RUN).
+# Runs on any x86-64 Linux (WSL included) with bash, curl, file, tar and sha256sum; no FUSE needed (APPIMAGE_EXTRACT_AND_RUN).
 set -euo pipefail
 kit=${1:?kit tar.gz}; version=${2:?version}; out=${3:?output folder}; cache=${4:-appimage-cache}
 kit=$(readlink -f "$kit"); mkdir -p "$out" "$cache"; out=$(readlink -f "$out"); cache=$(readlink -f "$cache")
 
-PY_URL=https://github.com/astral-sh/python-build-standalone/releases/download/20261026/cpython-3.12.16+20261026-x86_64-unknown-linux-gnu-install_only.tar.gz
-PY_SHA=6a79e922e50006b601f29e688407659da1c2b86ebcd4e9c7254cf234be8b89de
+source "$(dirname -- "${BASH_SOURCE[0]}")/linux-python.sh"
 TOOL_URL=https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
 TOOL_SHA=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
 RT_URL=https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
@@ -28,7 +27,7 @@ fetch() {   # url sha file: download once, refuse a file whose SHA-256 differs
   [[ -f "$f" ]] || curl -fsSL --retry 3 -o "$f.part" "$1" && { [[ -f "$f" ]] || mv "$f.part" "$f"; }
   echo "$2  $f" | sha256sum -c --quiet - || { echo "SHA-256 mismatch: $3 (removed)" >&2; rm -f "$f"; exit 1; }
 }
-fetch "$PY_URL" "$PY_SHA" python.tar.gz
+fetch "$ORBITALS_PYTHON_URL" "$ORBITALS_PYTHON_SHA" python.tar.gz
 fetch "$TOOL_URL" "$TOOL_SHA" appimagetool.AppImage
 fetch "$RT_URL" "$RT_SHA" runtime-x86_64
 chmod +x "$cache/appimagetool.AppImage"
@@ -77,7 +76,7 @@ say() {
   elif command -v zenity >/dev/null 2>&1; then zenity --error --title="Orbitals PC Recomp" --width=480 --text="$1"
   else echo "$1" >&2; fi
 }
-if [[ "${RECOMPLAUNCHER:-}" == 1 && -w "$here/usr/kit" ]]; then
+if [[ "${RECOMPLAUNCHER:-}" == 1 && -z "${APPIMAGE:-}" && -w "$here/usr/kit" ]]; then
   case "${1:-}" in
     --prepare|--play) cd "$here/usr/kit" && exec "$here/usr/python/bin/python3" -B -m launcher "$@" ;;
   esac

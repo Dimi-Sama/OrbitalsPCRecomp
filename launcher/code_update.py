@@ -86,10 +86,10 @@ def plan(game, source=None):
     runtime = available_runtime()
     if build.marker_value(runtime, build.RUNTIME_MARKER) != contract:
         return RECOMPILE
-    cc = (core.REPO / "gcc/Library/bin/x86_64-w64-mingw32-gcc.exe" if core.WINDOWS
-          else shutil.which("gcc"))
-    if module_clang(saved):   # compiled by Clang (Optimize compiled game): compared with the same compiler, else with what it recorded
-        cc = zig_path() if zig_path().is_file() else None
+    # On Linux the installed module retains its verified compiler identity even when a local compiler changes.
+    cc = core.REPO / "gcc/Library/bin/x86_64-w64-mingw32-gcc.exe" if core.WINDOWS else None
+    if core.WINDOWS and module_clang(saved):
+        cc = zig_path()
     try:
         flags = sw.extra_cflags("gcc")
         if flags:
@@ -259,7 +259,7 @@ def zig_path():
     return core.REPO / "tools/linux-cross/zig-x86_64-linux-0.15.2/zig"
 
 
-def apply(game, choice, *, install_dir=None, on_progress=lambda *args: None, managed=None, cpu_flags=None, task=None, clang=None):
+def apply(game, choice, *, install_dir=None, on_progress=lambda *args: None, managed=None, cpu_flags=None, task=None, clang=None, local=None):
     """Stage everything on the selected volume before replacing individual program files.
     cpu_flags: the processor level of a recompilation ([] portable, [cpu_level.LEVEL_FLAG]); None keeps the installed module's
     where this PC runs it."""
@@ -299,7 +299,7 @@ def apply(game, choice, *, install_dir=None, on_progress=lambda *args: None, man
                     if cpu_flags and not cpu_level.supports_v3():
                         raise core.LauncherError("This processor lacks AVX2: choose game code for any processor.")
                     core.install_from_files(data, install_dir, on_progress, game_dir=stage, cflags=cpu_flags, task=task, clang=clang,
-                                            object_cache=root / "Orbitals_build/objects-v1")
+                                            object_cache=root / "Orbitals_build/objects-v1", local=local)
                 assert_launchable(core.installation(stage), require_identity=True)
                 _check_native_pair(stage)
             else:

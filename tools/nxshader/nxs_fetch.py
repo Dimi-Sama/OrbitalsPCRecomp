@@ -13,7 +13,8 @@ import urllib.parse
 import urllib.request
 
 
-def verified_download(url, component, algorithm, expected, *, timeout, progress):
+def verified_download(url, component, algorithm, expected, *, timeout, progress,
+                      retry_message="Check your connection and choose Prepare shaders again."):
     attempts = 3
     for attempt in range(1, attempts + 1):
         progress("downloading" if attempt == 1 else f"retrying ({attempt}/{attempts})")
@@ -34,7 +35,7 @@ def verified_download(url, component, algorithm, expected, *, timeout, progress)
             time.sleep(attempt)
     host = urllib.parse.urlsplit(url).hostname
     raise RuntimeError(f"{component}: download from {host} failed after {attempt} attempt(s): {detail}. "
-                       "Check your connection and choose Prepare shaders again.")
+                       + retry_message)
 
 
 def publish_download(path, data):

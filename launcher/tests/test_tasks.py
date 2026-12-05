@@ -148,7 +148,7 @@ class ShaderStopTest(unittest.TestCase):
         task = Task()
         profiles = core.Profiles(root / "launcher")
         with patch.object(core, "shader_decoder", return_value=root / "decoder"), \
-                patch.object(core, "linux_shader_deps", side_effect=lambda profiles, tools, env, *_: (env, None)):
+                patch.object(core, "linux_shader_environment", side_effect=lambda local, env, *_, **kw: (env, None)):
             with self.assertRaisesRegex(Stopped, "translations are kept"):
                 core.prepare_shaders(core.installation(native), profiles, on_progress=lambda _: task.stop(), task=task)
 
@@ -183,7 +183,7 @@ class ShaderStopTest(unittest.TestCase):
                 task.stop()
 
         with patch.object(core, "shader_decoder", return_value=root / "decoder"), \
-                patch.object(core, "linux_shader_deps", side_effect=lambda profiles, tools, env, *_: (env, None)):
+                patch.object(core, "linux_shader_environment", side_effect=lambda local, env, *_, **kw: (env, None)):
             result = core.prepare_shaders(game, profiles, on_progress=stop_in_publish, task=task)
         self.assertEqual(result["validated"], 1)
 
