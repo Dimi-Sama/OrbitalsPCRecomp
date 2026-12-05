@@ -67,7 +67,14 @@ class InstallJobsTest(unittest.TestCase):
 
 class LocalStateTest(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.object(core, "linux_shader_environment", side_effect=lambda local, env: (env, None)))
+        def shader_dependencies(local, components, env, on_progress=lambda event: None, task=None):
+            tools = local / "tools/shader-deps"
+            ready = {"phase": "deps_ready", "dotnet": str(tools / "dotnet10/dotnet"),
+                     "spirv_tools": str(tools / "spirv-tools/bin"), "cxx": str(tools / "zig/zig")}
+            on_progress(ready)
+            return ready
+
+        self.enterContext(patch.object(core, "linux_dependencies", autospec=True, side_effect=shader_dependencies))
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name).resolve()
@@ -227,9 +234,6 @@ class LocalStateTest(unittest.TestCase):
         tools = self.native / "nxshader"
         tools.mkdir()
         (tools / "nxs_live.py").write_text("", encoding="utf-8")
-        (tools / "nxs_deps.py").write_text(
-            "import json\nprint(json.dumps({'phase': 'deps_ready', 'dotnet': 'dotnet', "
-            "'spirv_tools': '.', 'cxx': 'g++'}))\n", encoding="utf-8")
         (tools / "nxs_kraken.py").write_text(
             "import json, os, sys\nout = sys.argv[sys.argv.index('--out') + 1]\nos.makedirs(out, exist_ok=True)\n"
             "open(os.path.join(out, 'ooz_kraken.dll' if os.name == 'nt' else 'libooz_kraken.so'), 'wb').write(b'x')\n"
