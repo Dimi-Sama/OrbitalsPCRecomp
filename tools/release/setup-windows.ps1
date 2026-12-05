@@ -45,20 +45,60 @@ if ($ShaderCaptures) {   # checked before the long steps; a native program gets 
   }
   $steps = 6
 }
-New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-$InstallDir = (Resolve-Path -LiteralPath $InstallDir).Path
-$game = if ($GameDir) { [IO.Path]::GetFullPath($GameDir) } else { Join-Path $InstallDir 'Orbitals' }
+$InstallDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDir)
+$game = if ($GameDir) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($GameDir) } else { Join-Path $InstallDir 'Orbitals' }
 $tc = Join-Path $InstallDir 'toolchain'
 $py = Join-Path $repo 'python\python.exe'
 $gbin = Join-Path $repo 'gcc\Library\bin'
 function Step($n, $what) { Write-Host ""; Write-Host "[$n/$steps] $what" -ForegroundColor Cyan }
 function Check($what) { if ($LASTEXITCODE) { throw "$what failed (exit code $LASTEXITCODE)" } }
 
+function Ensure-Junction($path, $target) {
+  if (Test-Path -LiteralPath $path -PathType Container) { return }
+  # Windows PowerShell treats brackets in a New-Item junction target as wildcards.
+  $start = [Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'cmd.exe'))
+  $start.Arguments = '/D /V:OFF /C mklink /J "%ORBITALS_LINK%" "%ORBITALS_TARGET%"'
+  $start.UseShellExecute = $false
+  $start.CreateNoWindow = $true
+  $start.RedirectStandardOutput = $true
+  $start.RedirectStandardError = $true
+  $start.EnvironmentVariables['ORBITALS_LINK'] = $path
+  $start.EnvironmentVariables['ORBITALS_TARGET'] = $target
+  try {
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+      $output = $process.StandardOutput.ReadToEnd()
+      $details = $process.StandardError.ReadToEnd()
+      $process.WaitForExit()
+      if ($process.ExitCode) { throw ("mklink failed (exit code {0}). {1}" -f $process.ExitCode, ($output + $details).Trim()) }
+    } finally { $process.Dispose() }
+  } catch {
+    throw "Cannot create the directory junction '$path' to '$target'. Use a writable local NTFS location for the kit and game. $($_.Exception.Message)"
+  }
+}
+
+# Verify the actual game volume supports junctions used by updates and repairs.
+try {
+  [IO.Directory]::CreateDirectory($InstallDir) | Out-Null
+  [IO.Directory]::CreateDirectory($game) | Out-Null
+  $probe = Join-Path $game ('.orbitals-probe-' + [Guid]::NewGuid().ToString('N'))
+  Ensure-Junction $probe $game
+  [IO.Directory]::Delete($probe)
+  foreach ($name in 'Orbitals.exe', 'Orbitals_code.dll', 'SDL3.dll', 'Play-Orbitals.ps1') {
+    $path = Join-Path $game $name
+    if ([IO.File]::Exists($path)) { [IO.File]::Open($path, 'Open', 'Write', 'ReadWrite').Dispose() }
+  }
+} catch {
+  throw "Windows setup cannot write to '$game' or '$InstallDir'. Close Orbitals and other apps using those folders, or choose a writable local NTFS location. $($_.Exception.Message)"
+}
+Ensure-Junction (Join-Path $InstallDir 'nxshader') (Join-Path $repo 'tools\nxshader')
+
 Step 1 'Python and GCC'
 if (-not (Test-Path -LiteralPath $py) -or -not (Test-Path -LiteralPath (Join-Path $gbin 'x86_64-w64-mingw32-gcc.exe'))) {
   & (Join-Path $repo 'Install.bat') '--no-pause'; Check 'Install.bat'
   if (-not (Test-Path -LiteralPath $py)) { throw 'Install.bat did not leave python\python.exe' }
 } else { Write-Host '  already there' }
+Ensure-Junction (Join-Path $InstallDir 'python') (Join-Path $repo 'python')
 
 Step 2 'g++, SPIRV-Tools, glslang, .NET 10 runtime, SDL3'
 if ($Rebuild -or -not (Test-Path -LiteralPath (Join-Path $tc 'VERSIONS.txt')) -or -not (Test-Path -LiteralPath (Join-Path $gbin 'x86_64-w64-mingw32-g++.exe'))) {
@@ -86,12 +126,12 @@ try {
 
   Step 4 'Recompiling the game code (the longest step: 20-60 minutes, about 0.5 GB of RAM per job)'
   $data = Join-Path $game 'Orbitals_data'
-  New-Item -ItemType Directory -Force -Path $data | Out-Null
+  [IO.Directory]::CreateDirectory($data) | Out-Null
   foreach ($leaf in 'exefs', 'romfs') {
     $dst = Join-Path $data $leaf
     if (-not (Test-Path -LiteralPath $dst)) {
       if ($CopyData) { Copy-Item -LiteralPath (Join-Path $GameData $leaf) -Destination $dst -Recurse }
-      else { New-Item -ItemType Junction -Path $dst -Target (Join-Path $GameData $leaf) | Out-Null }
+      else { Ensure-Junction $dst (Join-Path $GameData $leaf) }
     }
   }
   $compileArgs = @($GameData, '-o', 'Orbitals', '--outdir', $game, '--runtime', $runtime, '--cc', $compiler,
@@ -106,16 +146,15 @@ try {
 } finally { Pop-Location }
 
 Step 5 'Completing the game folder'
-if ($reuseCode) {
-  Copy-Item -LiteralPath $runtime -Destination (Join-Path $game 'Orbitals.exe') -Force
+try {
+  if ($reuseCode) {
+    Copy-Item -LiteralPath $runtime -Destination (Join-Path $game 'Orbitals.exe') -Force
+  }
+  Copy-Item -LiteralPath (Join-Path $tc 'SDL3.dll') -Destination $game -Force
+  Copy-Item -LiteralPath (Join-Path $repo 'tools\release\Play-Orbitals.ps1') -Destination $game -Force
+} catch {
+  throw "Could not finish setting up '$game'. Close Orbitals and any apps using the folder, check that it is writable, and run setup again with the same arguments and without -Rebuild or -RebuildCode to reuse the compiled game. $($_.Exception.Message)"
 }
-Copy-Item -LiteralPath (Join-Path $tc 'SDL3.dll') -Destination $game -Force
-# the runtime looks for nxshader\nxs_live.py and python\python.exe in its folder and up to three folders above it
-foreach ($link in @(@('nxshader', 'tools\nxshader'), @('python', 'python'))) {
-  $dst = Join-Path $InstallDir $link[0]
-  if (-not (Test-Path -LiteralPath $dst)) { New-Item -ItemType Junction -Path $dst -Target (Join-Path $repo $link[1]) | Out-Null }
-}
-Copy-Item -LiteralPath (Join-Path $repo 'tools\release\Play-Orbitals.ps1') -Destination $game -Force
 
 $prewarmed = $true
 if ($ShaderCaptures) {

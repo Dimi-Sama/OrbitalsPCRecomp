@@ -1556,6 +1556,102 @@ def inspect_install_destination(path):
         raise LauncherError(OCCUPIED_INSTALL_DIR) from error
 
 
+class InstallFinalizationError(LauncherError):
+    def __init__(self, destination, work, error):
+        super().__init__(f"Could not finish installing to {destination}. {error}\n\n"
+                         f"Setup work is saved in {work}. Close Orbitals and any apps using the folder. "
+                         "Make sure the destination is writable and clear any new files from it after backing them up. "
+                         "Retry with the same game source, compiler and destination to reuse the compiled code.")
+
+
+@contextmanager
+def install_workspace(destination, prefix, identity=None):
+    if identity is None:
+        with tempfile.TemporaryDirectory(prefix=prefix, dir=destination.parent) as work:
+            yield Path(work)
+        return
+    receipt = json_bytes([str(destination), *identity])
+    work = destination.parent / (prefix + hashlib.sha256(receipt).hexdigest()[:20])
+    marker = work / "inputs.json"
+    keep = False
+    try:
+        work.mkdir()
+    except FileExistsError:
+        if not stat.S_ISDIR(safe_entry(work).st_mode):
+            raise LauncherError(f"Setup cannot reuse {work}. Move that folder aside before retrying.")
+        try:
+            with read_local(work, Path(marker.name)) as saved:
+                matches = saved.read(len(receipt) + 1) == receipt
+        except FileNotFoundError:
+            matches = False
+        if not matches:
+            raise LauncherError(f"Setup cannot reuse {work}. Move that folder aside before retrying.")
+        keep = True  # a failed retry must also keep the earlier build
+    else:
+        try:
+            marker.write_bytes(receipt)
+        except OSError:
+            shutil.rmtree(work, ignore_errors=True)
+            raise
+    try:
+        yield work
+    except InstallFinalizationError:
+        keep = True
+        raise
+    else:
+        keep = False
+    finally:
+        if not keep:
+            shutil.rmtree(work, ignore_errors=True)
+
+
+def rename_installation(source, destination, *, windows=None):
+    # Antivirus and indexing software can briefly lock a newly built directory.
+    if windows is None:
+        windows = WINDOWS
+    for attempt in range(5):
+        try:
+            source.rename(destination)
+            return
+        except OSError as error:
+            if not windows or getattr(error, "winerror", None) not in {5, 32, 33} or attempt == 4:
+                raise
+            time.sleep(0.25)
+
+
+def check_windows_delete_access(path):
+    """Ask Windows for the access a rename needs, without moving or deleting the selected path."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    open_file = kernel.CreateFileW
+    open_file.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                          wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    open_file.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    # DELETE, share read/write/delete, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS (directories).
+    handle = open_file(str(path), 0x10000, 7, None, 3, 0x02000000, None)
+    if handle == wintypes.HANDLE(-1).value:
+        error = ctypes.get_last_error()
+        raise OSError(0, ctypes.FormatError(error).strip(), str(path), error)
+    kernel.CloseHandle(handle)
+
+
+def windows_install_preflight(destination, work, existing=()):
+    """Probe a move from staging into the final parent on the actual volume."""
+    try:
+        for path in existing:
+            check_windows_delete_access(path)
+        probe_target = destination.parent / (".orbitals-probe-" + uuid4().hex)
+        with tempfile.TemporaryDirectory(dir=work) as probe:
+            rename_installation(Path(probe), probe_target)
+            probe_target.rmdir()
+    except OSError as error:
+        raise LauncherError(f"Windows could not prepare {destination} for installation. Close Orbitals and any apps "
+                            f"using the folder, or choose a writable folder on a local NTFS drive.\n\n{error}") from error
+
+
 def publish_installation(stage, destination, empty_directory):
     """Publish on the destination volume, replacing only the same empty directory selected by the player."""
     removed = False
@@ -1571,10 +1667,13 @@ def publish_installation(stage, destination, empty_directory):
             raise
         removed = True
     try:
-        stage.rename(destination)
+        rename_installation(stage, destination)
     except OSError:
         if removed:
-            destination.mkdir(exist_ok=True)
+            try:
+                destination.mkdir(exist_ok=True)
+            except OSError:
+                LOG.warning("event=install_empty_directory_restore_failed path=%s", destination, exc_info=True)
         raise
 
 
@@ -1638,30 +1737,63 @@ def stage_install(source, destination=None, *, from_nup=False, install_dir=None,
             raise LauncherError("Choose a readable .nup file.")
         if not from_nup and (destination.is_relative_to(source) or source.is_relative_to(destination)):
             raise LauncherError("Choose a different folder for the installation and the extracted game files.")
-        with instance_lock(install_dir), tempfile.TemporaryDirectory(prefix=".orbitals-stage-", dir=destination.parent) as work:
-            if empty_directory is not None:
-                with tempfile.TemporaryFile(dir=destination):
-                    pass  # check write access to the selected folder before running the build
-            stage = Path(work) / "Orbitals"
-            stage.mkdir()
-            custom = destination != default
-            shader_source = REPO / "tools/nxshader"
-            if custom and shader_source.is_dir():
-                link_directory(stage / "nxshader", shader_source)
-            game_data = source
+        identity = None
+        if WINDOWS:
+            identity = [str(REPO), VERSION, str(install_dir), str(source), from_nup, clang]
             if from_nup:
-                game_data = stage / DATA
-                extract_install_data(source, game_data, local, on_extract, task)
-                if task:
-                    task.finish_without_stop("NUP extraction stopped. The temporary data was removed. Choose Install to start again.")
-            if reuse_game:
-                copy_compatible_module(reuse_game, game_data, stage)
-            staged_game = install_from_files(game_data, install_dir, on_progress, game_dir=stage, clang=clang, local=local)
-            if custom and WINDOWS:
-                for name, target in (("toolchain", install_dir / "toolchain"), ("python", REPO / "python")):
-                    if target.is_dir():
-                        link_directory(stage / name, target)
-            publish_installation(stage, destination, empty_directory)
+                info = source.stat()
+                identity.extend((info.st_ino, info.st_size, info.st_mtime_ns))
+        with instance_lock(install_dir), install_workspace(destination, ".orbitals-stage-", identity) as work:
+            stage = work / "Orbitals"
+            staged_game = None
+            try:
+                if empty_directory is not None:
+                    with tempfile.TemporaryFile(dir=destination):
+                        pass  # check write access to the selected folder before running the build
+                if WINDOWS:
+                    windows_install_preflight(destination, work, [destination] if empty_directory is not None else [])
+                    # Code updates and game-data repairs also need local junctions on this volume.
+                    for folder in (work, install_dir):
+                        with tempfile.TemporaryDirectory(dir=folder) as probe:
+                            try:
+                                link_directory(Path(probe) / "junction", folder)
+                            except LauncherError as error:
+                                raise LauncherError(f"Windows setup cannot create a junction in {folder}. "
+                                                    "Move the kit and installation folder to a writable local NTFS drive.") from error
+                stage.mkdir(exist_ok=True)
+                if not stat.S_ISDIR(safe_entry(stage).st_mode):
+                    raise LauncherError(f"Setup cannot use {stage}.")
+                custom = destination != default
+                shader_source = REPO / "tools/nxshader"
+                if custom and shader_source.is_dir() and not (stage / "nxshader").exists():
+                    link_directory(stage / "nxshader", shader_source)
+                game_data = source
+                if from_nup:
+                    game_data = stage / DATA
+                    if not (work / "extracted").is_file():
+                        if WINDOWS and os.path.lexists(game_data):
+                            # An interrupted extraction can leave incomplete data in this workspace.
+                            if not stat.S_ISDIR(safe_entry(game_data).st_mode):
+                                raise LauncherError(f"Setup cannot use {game_data}.")
+                            shutil.rmtree(game_data)
+                        extract_install_data(source, game_data, local, on_extract, task)
+                        if WINDOWS:
+                            (work / "extracted").touch()
+                    if task:
+                        task.finish_without_stop("NUP extraction stopped. The temporary data was removed. Choose Install to start again.")
+                if reuse_game and not (stage / MODULE).exists():
+                    copy_compatible_module(reuse_game, game_data, stage)
+                staged_game = install_from_files(game_data, install_dir, on_progress, game_dir=stage, clang=clang, local=local)
+                if custom and WINDOWS:
+                    for name, target in (("toolchain", install_dir / "toolchain"), ("python", REPO / "python")):
+                        if target.is_dir() and not (stage / name).exists():
+                            link_directory(stage / name, target)
+                publish_installation(stage, destination, empty_directory)
+            except (OSError, LauncherError) as error:
+                if WINDOWS and (staged_game is not None or (stage / "Orbitals_code.build.json").is_file()
+                                or any((stage / "Orbitals_build/objects-v1").glob("*.o"))):
+                    raise InstallFinalizationError(destination, work, error) from error
+                raise
             LOG.info("event=install_published source_kind=%s exefs_main_build_id=%s",
                      "nup" if from_nup else "folder", staged_game.ids["main"])
             try:

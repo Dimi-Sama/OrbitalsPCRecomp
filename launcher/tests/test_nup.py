@@ -3,7 +3,9 @@
 
 import hashlib
 import io
+import os
 import struct
+import subprocess
 import tempfile
 import unittest
 import zipfile
@@ -551,7 +553,7 @@ class StagedInstallTest(unittest.TestCase):
         with patch.object(core, "install_from_files") as setup:
             with self.assertRaisesRegex(core.LauncherError, "contains files"):
                 core.stage_install(self.source, self.destination, install_dir=self.shared)
-            with patch.object(core.tempfile, "TemporaryDirectory", side_effect=PermissionError("denied")):
+            with patch.object(core, "install_workspace", side_effect=PermissionError("denied")):
                 with self.assertRaisesRegex(core.LauncherError, "writable folder"):
                     core.stage_install(self.source, self.external / "Unavailable", install_dir=self.shared)
         setup.assert_not_called()
@@ -569,7 +571,11 @@ class StagedInstallTest(unittest.TestCase):
         with patch.object(core, "install_from_files", side_effect=finish):
             with self.assertRaisesRegex(core.LauncherError, "contains files"):
                 core.stage_install(self.source, self.destination, install_dir=self.shared)
-        self.assertEqual(list(self.external.iterdir()), [self.destination])
+        retained = list(self.external.glob(".orbitals-stage-*")) if core.WINDOWS else []
+        self.assertCountEqual(self.external.iterdir(), [self.destination, *retained])
+        if core.WINDOWS:
+            self.assertEqual(len(retained), 1)
+            self.assertTrue((retained[0] / "Orbitals" / core.MODULE).is_file())
         self.assertEqual(list(self.destination.iterdir()), [marker])
         self.assertEqual(marker.read_text(), "user files")
 
@@ -578,3 +584,78 @@ class StagedInstallTest(unittest.TestCase):
         with patch.object(Path, "is_mount", return_value=True):
             with self.assertRaisesRegex(core.LauncherError, "inside the mounted drive"):
                 core.inspect_install_destination(self.destination)
+
+    @unittest.skipUnless(core.WINDOWS, "Windows installation preflight")
+    def test_locked_empty_destination_fails_before_extraction_or_compile(self):
+        self.destination.mkdir()
+        original = self.destination.stat()
+        with (patch.object(core, "check_windows_delete_access", side_effect=PermissionError("Sharing violation")),
+              patch.object(core, "extract_install_data") as extract,
+              patch.object(core, "install_from_files") as setup):
+            with self.assertRaisesRegex(core.LauncherError, "Close Orbitals.*local NTFS"):
+                core.stage_install(self.archive, self.destination, from_nup=True, install_dir=self.shared)
+        extract.assert_not_called()
+        setup.assert_not_called()
+        self.assertTrue(os.path.samestat(original, self.destination.stat()))
+
+    @unittest.skipUnless(core.WINDOWS, "Windows installation preflight")
+    def test_unsupported_junction_stops_liftoff_before_compilation(self):
+        with (patch.object(core, "link_directory", side_effect=core.LauncherError("Incorrect function")),
+              patch.object(core, "install_from_files") as setup):
+            with self.assertRaisesRegex(core.LauncherError, "cannot create a junction.*local NTFS"):
+                core.stage_install(self.source, self.destination, install_dir=self.shared)
+        setup.assert_not_called()
+        self.assertEqual(list(self.external.iterdir()), [])
+
+    @unittest.skipUnless(core.WINDOWS, "Windows PowerShell installer")
+    def test_setup_writes_actionable_junction_error_before_step_one(self):
+        self.shared.mkdir(parents=True)
+        collision = self.shared / "nxshader"
+        collision.write_text("existing file")
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+             str(core.REPO / "tools/release/setup-windows.ps1"), "-GameData", str(self.source),
+             "-InstallDir", str(self.shared), "-GameDir", str(self.destination), "-CopyData"],
+            capture_output=True, text=True, errors="replace", timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("local NTFS", result.stderr)
+        self.assertIn("nxshader", result.stderr)  # the bracketed game path passed its junction check
+        self.assertNotIn("[1/5]", result.stdout)
+        self.assertEqual(list(self.destination.iterdir()), [])
+        self.assertEqual(collision.read_text(), "existing file")
+
+    @unittest.skipUnless(core.WINDOWS, "Windows installation recovery")
+    def test_retries_nup_publishing_with_the_same_extraction_module_and_objects(self):
+        real_rename = Path.rename
+        compiled = []
+        blocked = True
+
+        def lock(path, target):
+            if blocked and target == self.destination:
+                error = PermissionError("Sharing violation")
+                error.winerror = 5
+                raise error
+            return real_rename(path, target)
+
+        def setup(*args, game_dir, **kwargs):
+            if (game_dir / core.MODULE).exists():
+                return core.installation(game_dir)
+            compiled.append(game_dir)
+            obj = game_dir / "Orbitals_build/objects-v1/code.o"
+            obj.parent.mkdir(parents=True)
+            obj.write_bytes(b"object")
+            return self.fake_setup(*args, game_dir=game_dir, **kwargs)
+
+        with (patch.object(Path, "rename", lock), patch.object(core.time, "sleep") as wait,
+              patch.object(core, "extract_install_data", wraps=core.extract_install_data) as extract,
+              patch.object(core, "install_from_files", side_effect=setup)):
+            with self.assertRaisesRegex(core.InstallFinalizationError, "Retry with the same game source"):
+                core.stage_install(self.archive, self.destination, from_nup=True, install_dir=self.shared)
+            self.assertEqual(wait.call_count, 4)
+            self.assertEqual((compiled[0] / core.MODULE).read_bytes(), b"code")
+            blocked = False
+            game = core.stage_install(self.archive, self.destination, from_nup=True, install_dir=self.shared)
+        extract.assert_called_once()
+        self.assertEqual(len(compiled), 1)
+        self.assertEqual((game.root / "Orbitals_build/objects-v1/code.o").read_bytes(), b"object")
+        self.assertEqual(list(self.external.iterdir()), [self.destination])

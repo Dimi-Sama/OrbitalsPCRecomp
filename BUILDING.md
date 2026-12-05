@@ -35,6 +35,11 @@ Every download is checked against the SHA-256 pinned in `tool\get_deps.py`, `Ins
 nothing is installed system-wide and no administrator rights are needed. `exefs\` and `romfs\` are linked (NTFS junctions) by default:
 keep the game data where it is, or pass `-CopyData`. Each step is skipped when its result is there; `-Rebuild` makes everything again.
 
+Use a writable local NTFS drive for the kit and installation. Setup checks junction support before compiling because the shared
+tools, game-data repair and updates depend on it. If finalization fails, close any apps using the folder and retry with the same
+source, destination and compiler. Liftoff and RecompLauncher keep the staged build for the retry. For PowerShell setup, run the
+same command again with any `-Rebuild` or `-RebuildCode` switch removed.
+
 For renderer updates on an existing installation, run the same command with `-RebuildRuntime` to rebuild and install the Win32 executable while reusing `Orbitals_code.dll`.
 When updating an existing RC3 installation, use `-RebuildCode` with the v0.1.0 kit to apply the ahead-of-time function discovery introduced in RC4.
 The option recompiles your game module with the installed compiler and uses the runtime supplied in the kit.
