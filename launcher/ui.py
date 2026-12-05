@@ -320,7 +320,7 @@ class Launcher:
                     then()
 
             self.background(choice + "…", lambda: code_update.apply(
-                game, choice, on_progress=lambda s, n, t: self.events.put(("progress", (s, n, t)))),
+                game, choice, local=self.local, on_progress=lambda s, n, t: self.events.put(("progress", (s, n, t)))),
                 done, demo="RECOMPILING ORBITALS" if compile_needed else None, retry=self.recompile_game)
 
         self.background("Checking the installed game code…", lambda: code_update.plan(game), offer)
@@ -393,7 +393,7 @@ class Launcher:
             return
         clang = compiler == 1
         self.background("Optimizing the compiled game…", lambda: code_update.apply(
-            game, code_update.RECOMPILE, cpu_flags=flags, task=self.task, clang=clang,
+            game, code_update.RECOMPILE, cpu_flags=flags, task=self.task, clang=clang, local=self.local,
             on_progress=lambda s, n, t: self.events.put(("progress", (s, n, t)))),
             done, demo="RECOMPILING ORBITALS", retry=self.optimize_game, stoppable=True)
 

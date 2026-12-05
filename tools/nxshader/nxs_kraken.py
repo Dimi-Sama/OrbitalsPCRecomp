@@ -78,7 +78,11 @@ def build(out, source=None, cxx=None, *, offline=False):
         shutil.copy(os.path.join(HERE, 'kraken', 'ooz_compat.h'), w)
         print(json.dumps({'phase': 'decoder', 'status': 'building'}), flush=True)
         zig = os.path.basename(cc).lower().startswith('zig')   # Zig's bundled clang (nxs_deps.py on Linux): "zig c++"
-        cmd = [cc, *(['c++'] if zig else []), '-O2', '-msse4.1', '-shared', '-fPIC', '-fpermissive', '-w', '-I', w, '-o', os.path.join(w, library_name()),
+        driver = ['c++'] if zig else []
+        if zig and sys.platform == 'linux':
+            # Match the game module's target and avoid relying on Zig's native CPU detection.
+            driver += ['-target', 'x86_64-linux-gnu.2.34']
+        cmd = [cc, *driver, '-O2', '-msse4.1', '-shared', '-fPIC', '-fpermissive', '-w', '-I', w, '-o', os.path.join(w, library_name()),
                os.path.join(w, 'kraken_decoder.cpp'), os.path.join(HERE, 'kraken', 'kraken_shim.cpp')]
         if os.name == 'nt' and not zig: cmd[1:1] = ['-static']
         r = subprocess.run(cmd, capture_output=True, text=True, creationflags=NO_WINDOW)

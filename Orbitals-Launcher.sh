@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# Orbitals PC Recomp launcher for Linux (launcher/README.md): double-click it in the file manager (or Orbitals-Launcher.desktop), no
-# terminal needed. It needs Python 3.12+ with Tk; when that is missing it says which packages to install in a window (kdialog, zenity
-# or a notification), not in a terminal. Nothing is installed by this script. ./Orbitals-Launcher.sh --menu adds an entry to the
-# application menu (~/.local/share/applications), after asking.
+# Orbitals PC Recomp launcher for Linux. Use a suitable system Python or download the same pinned
+# Python distributed in the AppImage into the user's cache. --menu adds a desktop entry after asking.
 here="$(cd -- "$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 cd "$here" || exit 1
 
@@ -17,17 +15,6 @@ ask() {
   elif command -v zenity >/dev/null 2>&1; then zenity --question --title="Orbitals PC Recomp" --width=480 --text="$1"
   else return 1; fi
 }
-
-if [[ "${1:-}" == "--prepare" || "${1:-}" == "--play" ]] &&
-   ! [[ "${1:-}" == "--play" && "${RECOMPLAUNCHER:-}" == 1 && -z "${RECOMPLAUNCHER_VERSION:-}" ]]; then
-  for c in python3.14 python3.13 python3.12 python3; do
-    if command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)' >/dev/null 2>&1; then
-      exec "$c" -B -m launcher "$@"
-    fi
-  done
-  echo "Orbitals needs Python 3.12 or newer." >&2
-  exit 1
-fi
 
 if [[ "${1:-}" == "--menu" ]]; then
   target="${XDG_DATA_HOME:-$HOME/.local/share}/applications/orbitals-pc-recomp.desktop"
@@ -52,21 +39,46 @@ EOF
   exit 0
 fi
 
+headless=0
+check='import sys, tkinter; assert sys.version_info >= (3, 12); tkinter.Tcl()'
+if [[ "${1:-}" == "--prepare" ]] ||
+   [[ "${1:-}" == "--play" && ( "${RECOMPLAUNCHER:-}" != 1 || -n "${RECOMPLAUNCHER_VERSION:-}" ) ]]; then
+  headless=1
+  check='import sys; assert sys.version_info >= (3, 12)'
+fi
+
 py=""
 for c in python3.14 python3.13 python3.12 python3; do
-  if command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys, tkinter; sys.exit(0 if sys.version_info >= (3, 12) else 1)' >/dev/null 2>&1; then
+  if command -v "$c" >/dev/null 2>&1 && "$c" -c "$check" >/dev/null 2>&1; then
     py="$c"; break
   fi
 done
 if [[ -z "$py" ]]; then
-  say "The launcher needs Python 3.12 or newer with Tk.
-
-Arch / CachyOS:   sudo pacman -S python tk
-Debian / Ubuntu:  sudo apt install python3 python3-tk
-Fedora:           sudo dnf install python3 python3-tkinter
-
-Then open Orbitals-Launcher again."
-  exit 1
+  source "$here/tools/release/linux-python.sh" || exit 1
+  cache="${XDG_CACHE_HOME:-$HOME/.cache}/orbitals-launcher"
+  python_dir="$cache/$ORBITALS_PYTHON_SHA"
+  py="$python_dir/bin/python3"
+  if [[ ! -x "$py" ]]; then
+    echo "Downloading the local Python runtime..." >&2
+    if ! (mkdir -p -- "$cache" &&
+          work="$(mktemp -d "$cache/.python.XXXXXXXX")" &&
+          trap 'rm -rf -- "$work"' EXIT &&
+          curl -fsSL --retry 3 --connect-timeout 20 -o "$work/python.tar.gz" "$ORBITALS_PYTHON_URL" &&
+          sha256sum -c --quiet <<< "$ORBITALS_PYTHON_SHA  $work/python.tar.gz" &&
+          tar -xzf "$work/python.tar.gz" -C "$work" &&
+          [[ -x "$work/python/bin/python3" ]] &&
+          { mv -T -- "$work/python" "$python_dir" || [[ -x "$py" ]]; }); then
+      say "Could not set up the local Python runtime. Check your internet connection and try again."
+      exit 1
+    fi
+  fi
+  if ! "$py" -c "$check" >/dev/null 2>&1; then
+    say "The local Python runtime could not start. See BUILDING.md for the supported Linux systems."
+    exit 1
+  fi
+fi
+if [[ "$headless" == 1 ]]; then
+  exec "$py" -B -m launcher "$@"
 fi
 mkdir -p "${XDG_STATE_HOME:-$HOME/.local/state}/orbitals-launcher"
 exec "$py" -B -m launcher "$@" 2>>"${XDG_STATE_HOME:-$HOME/.local/state}/orbitals-launcher/stderr.log"

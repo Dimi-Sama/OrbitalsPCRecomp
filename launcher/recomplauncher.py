@@ -188,7 +188,7 @@ def prepare(args, game_dir, profiles):
             return 0
         progress(0, choice)
         try:
-            updated = code_update.apply(current, choice, install_dir=games, on_progress=step, clang=clang,
+            updated = code_update.apply(current, choice, install_dir=games, on_progress=step, clang=clang, local=profiles.root,
                                         managed={"release": VERSION, "ids": current.ids, **source_info})
         except LauncherError:
             setup_tail(games)

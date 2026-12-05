@@ -3,7 +3,7 @@
 **Liftoff is a native PC port of *Orbitals* for Windows and Linux / Steam Deck, made by static recompilation.**
 Co-op space adventure, split screen, controllers, the game's own rendering — running natively on Vulkan, built on your PC from your own copy.
 
-**v0.1.7** · [Getting started](#getting-started) · [Release notes](docs/RELEASE_NOTES_v0.1.7.md) · [RecompLauncher and Quiver](#recomplauncher-and-quiver) · [Public releases](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases)
+**[v0.1.7.1 Linux hotfix](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases/tag/v0.1.7.1)** · [v0.1.7 for Windows](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases/tag/v0.1.7) · [Getting started](#getting-started) · [Release notes](docs/RELEASE_NOTES_v0.1.7.md) · [RecompLauncher and Quiver](#recomplauncher-and-quiver) · [Public releases](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases)
 
 [![Get it on RecompLauncher](https://recomplauncher.com/assets/press/launcher/badge-dark.svg)](https://recomplauncher.com/game/orbitalspcrecomp)
 [![Verified developer on RecompStore](https://recompstore.com/assets/press/verified-dark.svg)](https://recompstore.com/dev/dimi-sama)
@@ -12,6 +12,10 @@ Co-op space adventure, split screen, controllers, the game's own rendering — r
 [![Linux setup](https://img.shields.io/badge/Linux-Setup-1A9FFF?style=for-the-badge&logo=linux&logoColor=white)](#linux)
 
 Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
+
+**Linux hotfix v0.1.7.1.** Easy Setup and Liftoff install .NET 10 and SPIRV-Tools locally without `sudo`. If GCC is unavailable,
+setup downloads Zig. The Linux archive and AppImage support Quick Update from v0.1.7 with compatible game code, saves and shader caches.
+[Download the Linux hotfix](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases/tag/v0.1.7.1).
 
 > [!IMPORTANT]
 > **v0.1.7 requires game update 1.0.5.** To keep playing the base game 1.0.0, use v0.1.6.
@@ -216,13 +220,13 @@ powershell -ExecutionPolicy Bypass -File games\Orbitals\Play-Orbitals.ps1
 Extract the Linux x64 archive for your version and open **`Orbitals-Launcher.sh`**. If your release includes an AppImage, make that
 file executable and open it. The AppImage copies the kit to `~/.local/share/OrbitalsPCRecomp/` on its first start.
 
-Choose **GCC** or **Clang** before setup. Clang uses a verified download of Zig. For shader translation, install **SPIRV-Tools** and
-the **.NET 10 runtime**. The launcher shows the package names for your distribution. [Linux build guide](BUILDING.md#on-linux)
+Setup downloads verified local copies of **SPIRV-Tools** and the **.NET 10 runtime**. It uses Zig's Clang automatically
+when GCC is unavailable. Downloads are reused across launcher updates. [Linux build guide](BUILDING.md#on-linux)
 
 ### Steam Deck
 
-Open the Linux kit in Desktop Mode. Choose **Clang** to compile your copy on the Deck with the included runtime. You can also reuse a compatible
-module. The **Performance** preset uses 720p internal 3D, and **3D resolution** can be changed in F10. Demanding co-op scenes can run below 30 FPS.
+Open the Linux kit in Desktop Mode. Setup uses the included runtime and downloads Zig when needed to compile your copy. You can also reuse
+a compatible module. The **Performance** preset uses 720p internal 3D, and **3D resolution** can be changed in F10. Demanding co-op scenes can run below 30 FPS.
 [Steam Deck build guide](BUILDING.md#linux--steam-deck)
 
 ## RecompLauncher and Quiver

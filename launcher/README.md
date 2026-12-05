@@ -19,9 +19,9 @@ python -B -m launcher
 live anywhere; it does not have to be next to the Orbitals build. The Python that `Install.bat` downloads for the recompiler has no Tk
 and cannot run the launcher.
 
-**Linux x86-64**: double-click `Orbitals-Launcher.desktop` (or `Orbitals-Launcher.sh`) in the file manager; no terminal opens. If Python
-3.12+ with Tk is missing, a window says which packages to install (Arch / CachyOS: `python tk`; Debian / Ubuntu: `python3 python3-tk`).
-`./Orbitals-Launcher.sh --menu` adds the launcher to the application menu after asking. Some file managers ask once whether to trust or
+**Linux x86-64**: double-click `Orbitals-Launcher.desktop` (or `Orbitals-Launcher.sh`) in the file manager. The archive
+downloads a verified local Python with Tk if needed. The AppImage includes it. Setup downloads and verifies the local shader tools
+and uses Zig when GCC is unavailable. `./Orbitals-Launcher.sh --menu` adds a launcher entry after asking. Some file managers ask once whether to trust or
 run a `.desktop` file or a script. From a terminal:
 
 ```sh

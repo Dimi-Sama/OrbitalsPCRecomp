@@ -12,6 +12,7 @@ from test_launcher import build_fixture
 
 class GraphicsTest(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(core, "linux_shader_environment", side_effect=lambda local, env: (env, None)))
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name).resolve()
@@ -280,19 +281,13 @@ class InstallTest(unittest.TestCase):
         with self.assertRaisesRegex(core.LauncherError, "exefs/main"):
             core.install_from_files(self.root / "dump", self.root / "games", command=["unused"])
 
-    def test_linux_setup_uses_the_archive_and_checks_dotnet_10(self):
+    def test_linux_setup_uses_the_archive_without_system_shader_tools(self):
         tools = self.root / "tools"
         tools.mkdir()
         script = tools / "build-orbitals-linux.sh"
         script.touch()
         with patch.object(core, "REPO", self.root), patch.object(core, "install_jobs", return_value=2), \
-             patch.object(core.shutil, "which", side_effect=lambda name: f"/usr/bin/{name}"), \
-             patch.object(core.subprocess, "run") as probe:
-            probe.return_value.returncode = 0
-            probe.return_value.stdout = "Microsoft.NETCore.App 9.0.5 [/usr/share/dotnet]\n"
-            with self.assertRaisesRegex(core.LauncherError, r"\.NET 10 runtime"):
-                core.linux_install_command(self.root / "game files", self.root / "games")
-            probe.return_value.stdout += "Microsoft.NETCore.App 10.0.15 [/usr/share/dotnet]\n"
+             patch.object(core.shutil, "which", side_effect={"bash": "/usr/bin/bash"}.get):
             self.assertEqual(core.linux_install_command(self.root / "game files", self.root / "games"),
                              ["/usr/bin/bash", str(script), str(self.root / "game files"),
                               str(self.root / "games/Orbitals"), "2"])

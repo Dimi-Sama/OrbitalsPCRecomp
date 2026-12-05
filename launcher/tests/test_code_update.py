@@ -109,7 +109,10 @@ class CodeUpdateTest(unittest.TestCase):
     @unittest.skipIf(core.WINDOWS, "Linux Clang builds")
     def test_native_clang_module_can_be_reused(self):
         self.stamp(compiler={"driver": "zig-cc", "version": "Clang test"}, compiler_environment="test")
-        self.assertEqual(update.plan(self.game), update.FAST)
+        with self.game.exe.open("ab") as stream:
+            stream.write(b"\x000.1.7 1234567\x00")
+        with patch.object(sw, "compiler_identity", side_effect=AssertionError("Quick update must not need a compiler")):
+            self.assertEqual(update.plan(self.game), update.FAST)
 
     @unittest.skipIf(core.WINDOWS, "Linux cross builds")
     def test_cross_build_still_checks_the_cross_recipe(self):

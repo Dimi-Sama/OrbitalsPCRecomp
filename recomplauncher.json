@@ -28,7 +28,7 @@
         "id": "clang",
         "label": "Compile with Clang",
         "default": false,
-        "note": "Usually compiles faster. Zig is downloaded on first use. GCC is the default for new installs.",
+        "note": "Usually compiles faster. Zig is downloaded on first use. Linux also uses Zig automatically when GCC is unavailable.",
         "args": ["--compiler=clang"]
       },
       {

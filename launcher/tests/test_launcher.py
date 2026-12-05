@@ -67,6 +67,7 @@ class InstallJobsTest(unittest.TestCase):
 
 class LocalStateTest(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(core, "linux_shader_environment", side_effect=lambda local, env: (env, None)))
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name).resolve()

@@ -11,26 +11,37 @@
   zig      Zig 0.15.2, x86_64-linux (the Zig project's wheel on PyPI, else ziglang.org): its bundled clang compiles the archive
            decoder (nxs_kraken)                                                                                  -> DIR/zig
 
-Each download comes from its project's own server and is checked against a pinned digest (the SHA-512 Microsoft publishes for .NET,
-SHA-256 for the others) before anything is unpacked. Nothing outside DIR is written: no package manager, no system library, no
-environment change, no service. A component already in DIR whose recorded digest matches is kept, so a later run is offline. With
---offline nothing is downloaded and a missing component is an error. Downloads go to DIR/_downloads first, so an interrupted run
-resumes from the files already checked. The components run on glibc 2.17+ with libstdc++ from GCC 15 (SteamOS 3.8 has 2.41 and
-GCC 15's); Python 3.14's zstd, or the zstandard wheel from PyPI on older Pythons, unpacks the conda package.
+Downloads are pinned to SHA-256 and kept under DIR/_downloads. Installed components are reused across kit updates.
+--only accepts a comma-separated subset of dotnet, spirv and zig. --offline uses only installed components and cached downloads.
 
 One JSON object per line on stdout: {"phase": "deps", "component": ..., "status": kept|downloading|installed} then
 {"phase": "deps_ready", "dotnet": ..., "spirv_tools": ..., "cxx": ...} or {"phase": "error", ...}."""
-import argparse, hashlib, io, json, os, shutil, sys, tarfile, zipfile
+from pathlib import Path
+
+import argparse, hashlib, io, json, os, platform, shutil, sys, tarfile, tempfile, zipfile
 
 from nxs_fetch import publish_download, verified_download
 
 PKGS = {   # name: (url, algorithm, digest, size)
-    'dotnet': ('https://builds.dotnet.microsoft.com/dotnet/Runtime/10.0.15/dotnet-runtime-10.0.15-linux-x64.tar.gz', 'sha512',
-               'a90177d75bc891f71aa814dde3bcf76a356f5a506824669f1891754457954a3d13b72f3ca04c98fa0fe588514a5a781f8a87b17930ee802105c14f9edb28318a', None),
+    'dotnet': ('https://builds.dotnet.microsoft.com/dotnet/Runtime/10.0.15/dotnet-runtime-10.0.15-linux-x64.tar.gz', 'sha256',
+               '6fd6f9029008e0985271f3bd285de9efe249e38438cd2ea431e3f8a5b2420815', 36659264),
     'spirv': ('https://conda.anaconda.org/conda-forge/linux-64/spirv-tools-2026.4-h7148c6a_2.conda', 'sha256',
               'e8791349946b2c98ffa5cc67cf1525931e066aef8a01800d6f7c151444a3f052', 2433353),
     'zig': ('https://ziglang.org/download/0.15.2/zig-x86_64-linux-0.15.2.tar.xz', 'sha256',
             '02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239', 53733924),
+}
+# SPIRV-Tools uses $ORIGIN/../lib. Keep its C++ runtime there so it can also run on hosts with older GCC libraries.
+SPIRV_LIBS = {
+    'libstdcxx': ('https://conda.anaconda.org/conda-forge/linux-64/libstdcxx-15.2.0-h934c35e_20.conda', 'sha256',
+                  'b5eadda8fb0df262f0d424c4a0c8c1c8d65d904ce622f07936c793ea1b8a39d9', 5857690),
+    'libgcc': ('https://conda.anaconda.org/conda-forge/linux-64/libgcc-15.2.0-he0feb66_20.conda', 'sha256',
+               'e3b7bb287d1685b15781a6d9e3408d6ddaff23f5a1d0d6c0140619dd3950fe72', 1041122),
+}
+LAYOUT = {
+    'dotnet': ('dotnet10', ('dotnet', 'shared/Microsoft.NETCore.App/10.0.15/libcoreclr.so')),
+    'spirv': ('spirv-tools', ('bin/spirv-val', 'bin/spirv-opt', 'lib/libSPIRV-Tools-shared.so',
+                              'lib/libSPIRV-Tools-opt.so', 'lib/libSPIRV-Tools.so', 'lib/libstdc++.so.6', 'lib/libgcc_s.so.1')),
+    'zig': ('zig', ('zig', 'lib/std/std.zig')),
 }
 # The same Zig 0.15.2 as the Zig project's Python wheel on PyPI (ziglang): served by PyPI's CDN, tried first (ziglang.org served ~110 KB/s
 # to a Steam Deck: 8 min for the tarball); the tarball is the fallback
@@ -53,116 +64,138 @@ def fetch(name, dest, offline, table=PKGS):
     url, algo, want, _ = table[name]
     path = os.path.join(dest, '_downloads', url.rsplit('/', 1)[-1])
     if os.path.isfile(path):
-        data = open(path, 'rb').read()
+        with open(path, 'rb') as archive:
+            data = archive.read()
         if digest(data, algo) == want: return data
     if offline: raise RuntimeError(f'{name} is not in {dest} and --offline was given')
     data = verified_download(url, name, algo, want, timeout=90,
-                             progress=lambda status: emit('deps', component=name, status=status))
+                             progress=lambda status: emit('deps', component=name, status=status),
+                             retry_message='Check your connection and retry.')
     publish_download(path, data)
     return data
 
 
-def safe_members(tar, prefix=''):
-    for m in tar.getmembers():
-        n = m.name
-        if n.startswith('/') or '..' in n.split('/') or (m.issym() or m.islnk()) and (m.linkname.startswith('/') or '..' in m.linkname.split('/')):
-            continue
-        if prefix and not n.startswith(prefix): continue
-        yield m
+def unpack_tar(data, mode, out, strip=False):
+    with tarfile.open(fileobj=io.BytesIO(data), mode=mode) as archive:
+        members = None
+        if strip:   # Zig's tarball contains a single top-level directory.
+            members = (member.replace(name=member.name.split('/', 1)[1]) for member in archive if '/' in member.name)
+        archive.extractall(out, members=members, filter='data')
 
 
-def unpack_tar(data, mode, out, strip=0):
-    tmp = out + '.unpack'
-    shutil.rmtree(tmp, ignore_errors=True); os.makedirs(tmp)
-    with tarfile.open(fileobj=io.BytesIO(data), mode=mode) as t:
-        members = list(safe_members(t))
-        for m in members:
-            if strip:
-                parts = m.name.split('/', strip)
-                if len(parts) <= strip: continue
-                m.name = parts[strip]
-        t.extractall(tmp, members=[m for m in members if m.name], filter='tar') if sys.version_info >= (3, 12) else t.extractall(tmp, members=[m for m in members if m.name])
-    shutil.rmtree(out, ignore_errors=True); os.replace(tmp, out)
-
-
-def unzstd(data):
+def unzstd(data, cache, offline):
     try:
         from compression import zstd
-        return zstd.decompress(data)
     except ImportError:
-        pass
-    here = os.path.dirname(os.path.abspath(__file__))
-    sys.path.insert(0, os.path.join(here, '..', '..', 'tool'))
-    import get_deps   # the zstandard wheel from PyPI for this Python, as the Linux tool setup does
-    return get_deps.unzstd(data)
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
+        from launcher import nup_codec
+
+        def check_cache():
+            if offline and not any(cache.glob(f'backports_zstd-{nup_codec.VERSION}-cp{sys.version_info.major}{sys.version_info.minor}-*')):
+                raise RuntimeError('The Zstandard decoder is missing from the offline download cache.')
+
+        zstd = nup_codec.load_zstd(cache, check_cache)
+    return zstd.decompress(data)
 
 
-def unpack_wheel(data, out, top):
-    """the files under top/ of a wheel (zip), modes kept (a wheel's executables carry them in the zip's external attributes)"""
-    tmp = out + '.unpack'
-    shutil.rmtree(tmp, ignore_errors=True); os.makedirs(tmp)
-    z = zipfile.ZipFile(io.BytesIO(data))
-    for info in z.infolist():
-        n = info.filename
-        if not n.startswith(top + '/') or n.endswith('/') or '..' in n.split('/'): continue
-        dst = os.path.join(tmp, *n[len(top) + 1:].split('/'))
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        with open(dst, 'wb') as f: f.write(z.read(info))
-        mode = info.external_attr >> 16
-        if mode & 0o111: os.chmod(dst, 0o755)
-    shutil.rmtree(out, ignore_errors=True); os.replace(tmp, out)
+def unpack_wheel(data, out):
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        for info in archive.infolist():
+            if info.is_dir() or not info.filename.startswith('ziglang/'):
+                continue
+            path = info.filename.removeprefix('ziglang/')
+            if path.startswith('/') or '..' in path.split('/'):
+                continue
+            dst = out / path
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(archive.read(info))
+            if info.external_attr >> 16 & 0o111:
+                dst.chmod(0o755)
 
 
-def unpack_conda(data, out):
-    tmp = out + '.unpack'
-    shutil.rmtree(tmp, ignore_errors=True); os.makedirs(tmp)
-    z = zipfile.ZipFile(io.BytesIO(data))
-    for n in z.namelist():
-        if n.startswith('pkg-') and n.endswith('.tar.zst'):
-            with tarfile.open(fileobj=io.BytesIO(unzstd(z.read(n)))) as t:
-                members = [m for m in safe_members(t) if m.name.startswith(('bin/', 'lib/'))]
-                t.extractall(tmp, members=members, filter='tar') if sys.version_info >= (3, 12) else t.extractall(tmp, members=members)
-    shutil.rmtree(out, ignore_errors=True); os.replace(tmp, out)
+def unpack_conda(data, out, cache, offline, prefixes):
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        payload = next(n for n in archive.namelist() if n.startswith('pkg-') and n.endswith('.tar.zst'))
+        with tarfile.open(fileobj=io.BytesIO(unzstd(archive.read(payload), cache, offline))) as tar:
+            tar.extractall(out, members=(m for m in tar if m.name.startswith(prefixes)), filter='data')
 
 
-def ensure(dest, offline=False):
-    """the three components in dest; → {'dotnet': path, 'spirv_tools': bin folder, 'cxx': zig path}"""
-    os.makedirs(dest, exist_ok=True)
-    rec_path = os.path.join(dest, 'VERSIONS.json')
-    try: rec = json.load(open(rec_path))
-    except (OSError, ValueError): rec = {}
-    layout = {'dotnet': ('dotnet10', 'dotnet'), 'spirv': ('spirv-tools', 'bin/spirv-val'), 'zig': ('zig', 'zig')}
-    for name, (folder, probe) in layout.items():
-        out = os.path.join(dest, folder)
-        wants = {PKGS[name][2]} | ({ALT[name][2]} if name in ALT else set())
-        if rec.get(name) in wants and os.path.exists(os.path.join(out, probe)):
-            emit('deps', component=name, status='kept'); continue
-        want = None
-        if name in ALT:   # the faster source first, the other one if it fails
-            try:
-                data = fetch(name, dest, offline, ALT); want = ALT[name][2]; unpack_wheel(data, out, 'ziglang')
-            except (OSError, RuntimeError, zipfile.BadZipFile) as error:
-                emit('deps', component=name, status='alternative failed', error=str(error)[:200])
-        if want is None:
-            data = fetch(name, dest, offline); want = PKGS[name][2]
-            if name == 'dotnet': unpack_tar(data, 'r:gz', out)
-            elif name == 'zig': unpack_tar(data, 'r:xz', out, strip=1)
-            else: unpack_conda(data, out)
-        if not os.path.exists(os.path.join(out, probe)): raise RuntimeError(f'{name} did not unpack as expected ({probe} missing)')
-        rec[name] = want
-        open(rec_path + '.part', 'w').write(json.dumps(rec, indent=1)); os.replace(rec_path + '.part', rec_path)
+def install(name, dest, out, offline):
+    if name == 'zig':
+        try:
+            unpack_wheel(fetch(name, dest, offline, ALT), out)
+        except (OSError, RuntimeError, zipfile.BadZipFile) as error:
+            emit('deps', component=name, status='alternative failed', error=str(error)[:200])
+        else:
+            return ALT[name][2]
+    data = fetch(name, dest, offline)
+    if name == 'dotnet':
+        unpack_tar(data, 'r:gz', out)
+    elif name == 'zig':
+        unpack_tar(data, 'r:xz', out, strip=True)
+    else:
+        cache = dest / '_downloads'
+        unpack_conda(data, out, cache, offline, ('bin/', 'lib/libSPIRV-Tools'))
+        for library, prefixes in (('libstdcxx', ('lib/libstdc++.so.6',)), ('libgcc', ('lib/libgcc_s.so.1',))):
+            unpack_conda(fetch(library, dest, offline, SPIRV_LIBS), out, cache, offline, prefixes)
+    return PKGS[name][2]
+
+
+def ensure(dest, offline=False, components=tuple(LAYOUT)):
+    dest = Path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    record = dest / 'VERSIONS.json'
+    try:
+        rec = json.loads(record.read_text())
+    except (OSError, ValueError):
+        rec = {}
+    if not isinstance(rec, dict):
+        rec = {}
+    for name in components:
+        folder, probes = LAYOUT[name]
+        out = dest / folder
+        wants = {PKGS[name][2], ALT[name][2]} if name in ALT else {PKGS[name][2]}
+        if (rec.get(name) in wants and all((out / probe).is_file() for probe in probes)
+                and (name != 'spirv' or all(rec.get(lib) == pkg[2] for lib, pkg in SPIRV_LIBS.items()))):
+            emit('deps', component=name, status='kept')
+            continue
+        with tempfile.TemporaryDirectory(prefix=f'.{name}-', dir=dest) as work:
+            stage = Path(work) / folder
+            stage.mkdir()
+            rec[name] = install(name, dest, stage, offline)
+            for probe in probes:
+                if not (stage / probe).is_file():
+                    raise RuntimeError(f'{name} did not unpack as expected ({probe} missing)')
+            if out.is_dir():
+                shutil.rmtree(out)
+            stage.rename(out)
+        if name == 'spirv':
+            rec.update({lib: pkg[2] for lib, pkg in SPIRV_LIBS.items()})
+        publish_download(record, json.dumps(rec, indent=1).encode())
         emit('deps', component=name, status='installed')
-    return {'dotnet': os.path.join(dest, 'dotnet10', 'dotnet'), 'spirv_tools': os.path.join(dest, 'spirv-tools', 'bin'),
-            'cxx': os.path.join(dest, 'zig', 'zig')}
+    paths = {'dotnet': ('dotnet', 'dotnet10/dotnet'), 'spirv': ('spirv_tools', 'spirv-tools/bin'), 'zig': ('cxx', 'zig/zig')}
+    return {paths[name][0]: str(dest / paths[name][1]) for name in components}
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--dest', required=True); ap.add_argument('--offline', action='store_true')
+    ap.add_argument('--dest', required=True, type=Path)
+    ap.add_argument('--offline', action='store_true')
+    ap.add_argument('--only', default=','.join(LAYOUT))
     a = ap.parse_args(argv)
+    components = tuple(dict.fromkeys(name.strip() for name in a.only.split(',')))
+    if any(name not in LAYOUT for name in components):
+        ap.error('--only accepts dotnet, spirv and zig')
     try:
-        if not sys.platform.startswith('linux'): raise RuntimeError('Linux only (Windows: tools/release/get_orbitals_deps.py)')
-        emit('deps_ready', **ensure(os.path.abspath(a.dest), a.offline))
+        if not sys.platform.startswith('linux') or platform.machine().lower() not in ('x86_64', 'amd64'):
+            raise RuntimeError('The local shader tools require Linux x86-64.')
+        import fcntl
+        dest = a.dest.resolve()
+        dest.mkdir(parents=True, exist_ok=True)
+        with (dest / '.lock').open('a+b') as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            ready = ensure(dest, a.offline, components)
+        emit('deps_ready', **ready)
         return 0
     except (OSError, RuntimeError, ValueError, tarfile.TarError, zipfile.BadZipFile) as error:
         emit('error', error=str(error)[:400]); return 1

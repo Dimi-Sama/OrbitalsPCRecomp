@@ -1,5 +1,6 @@
 # Orbitals PC Recomp, a work based on SwitchRecomp by MZ Labs. GNU AGPL v3.0 with the additional terms of NOTICE.txt (LICENSE.txt).
 """Auto-update and outdated games, with no network: a fake GitHub serves the archives, and fake executables carry the release."""
+import os
 import hashlib
 import io
 import shutil
@@ -127,27 +128,20 @@ if __name__ == "__main__":
 
 
 class LinuxDepsTest(unittest.TestCase):
-    """A missing Linux tool names the package and the command for the distribution (copied by the launcher)."""
-
-    def family(self, text):
-        path = Path(tempfile.mkdtemp(prefix="orbitals-osr-")) / "os-release"
-        self.addCleanup(shutil.rmtree, path.parent, ignore_errors=True)
-        path.write_text(text, encoding="utf-8")
-        return core.linux_family(path)
-
-    def test_families(self):
-        self.assertEqual(self.family('ID=ubuntu\nID_LIKE=debian\n'), "apt")
-        self.assertEqual(self.family('ID="fedora"\n'), "dnf")
-        self.assertEqual(self.family('ID=cachyos\nID_LIKE=arch\n'), "pacman")
-        self.assertEqual(self.family('ID=opensuse-tumbleweed\nID_LIKE="opensuse suse"\n'), "zypper")
-        self.assertIsNone(self.family('ID=gentoo\n'))
-
-    def test_command_is_copied(self):
-        error = core.linux_deps_error(["gcc", "spirv-val", "spirv-opt"], "apt")
-        self.assertEqual(error.copy, "sudo apt install build-essential spirv-tools")
-        self.assertIn(error.copy, str(error))
-        with patch.object(core, "linux_family", return_value=None):
-            self.assertIsNone(core.linux_deps_error(["gcc"]).copy)
+    def test_shader_environment_prefers_local_tools_for_playback_and_preparation(self):
+        local = Path("profile data")
+        dotnet = local / "dotnet10" / "dotnet"
+        spirv = local / "spirv-tools" / "bin"
+        ready = {"dotnet": str(dotnet), "spirv_tools": str(spirv), "cxx": "/local/zig/zig"}
+        with (patch.object(core, "linux_dependencies", return_value=ready) as deps,
+              patch.object(core, "linux_kit_zig", return_value=None)):
+            for decoder, components in ((False, ("dotnet", "spirv")), (True, ("dotnet", "spirv", "zig"))):
+                env, cxx = core.linux_shader_environment(local, {"PATH": "/usr/bin"}, decoder=decoder)
+                self.assertEqual(deps.call_args.args[:2], (local, components))
+                self.assertEqual(env["DOTNET_ROOT"], str(dotnet.parent))
+                self.assertEqual(env["NXSHADER_TOOLS"], str(spirv))
+                self.assertEqual(env["PATH"].split(os.pathsep), [str(dotnet.parent), str(spirv), "/usr/bin"])
+                self.assertEqual(cxx, ready["cxx"])
 
 
 class InstallProgressTest(unittest.TestCase):

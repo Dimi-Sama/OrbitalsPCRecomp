@@ -68,7 +68,7 @@ class RecompLauncherTest(unittest.TestCase):
                                                 title_ids=(title + 0x800, title)))
             return updated_main
 
-        def compile_fixture(data, install_dir, on_progress, *, game_dir, clang):
+        def compile_fixture(data, install_dir, on_progress, *, game_dir, clang, local=None):
             self.assertEqual(data, game_dir / core.DATA)
             self.assertEqual((data / "exefs/main").read_bytes(), updated_main)
             self.assertEqual((data / "romfs/update.txt").read_bytes(), expected)
@@ -293,16 +293,22 @@ class RecompLauncherTest(unittest.TestCase):
         def stand_in(args, **kwargs):
             if Path(args[0]).name != core.EXE:
                 return popen(args, **kwargs)
+            if not core.WINDOWS:
+                self.assertEqual(kwargs["env"]["DOTNET_ROOT"], str(self.local / "dotnet10"))
             run = kwargs["cwd"]
             sessions.append(run)
             (run / "Orbitals.log").write_text("Fixture", encoding="utf-8")
             return SimpleNamespace(pid=1, wait=lambda: 0)
+
+        def shader_env(local, env):
+            return dict(env, DOTNET_ROOT=str(local / "dotnet10")), None
 
         for frontend, version in (("RecompLauncher", "test"), ("Quiver", "")):
             for choice in setting["choices"]:
                 with self.subTest(frontend=frontend, choice=choice["label"]), \
                         patch.dict(os.environ, {"RECOMPLAUNCHER_VERSION": version}), \
                         patch.object(managed.code_update, "kit_differs", return_value=False), \
+                        patch.object(core, "linux_shader_environment", side_effect=shader_env), \
                         patch.object(core.subprocess, "Popen", side_effect=stand_in):
                     sessions.clear()
                     code, out = self.run_managed("--play", *choice["args"])

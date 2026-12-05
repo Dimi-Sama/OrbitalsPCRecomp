@@ -22,7 +22,7 @@ if [[ "${ORBITALS_CLANG:-}" == 1 ]]; then
         echo 'Python 3 is required. See BUILDING.md.' >&2
         exit 2
     fi
-    cc="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/tools/linux-cross/zig-x86_64-linux-0.15.2/zig"
+    cc="${ORBITALS_ZIG:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/tools/linux-cross/zig-x86_64-linux-0.15.2/zig}"
     if [[ ! -x "$cc" ]]; then
         echo 'Downloading Clang (zig 0.15.2, 54 MB, checked)'
         "$python" -B "$(dirname -- "${BASH_SOURCE[0]}")/linux-cross/fetch_zig.py"
