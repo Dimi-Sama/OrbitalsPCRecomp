@@ -3,7 +3,7 @@
 **Liftoff is a native PC port of *Orbitals* for Windows and Linux / Steam Deck, made by static recompilation.**
 Co-op space adventure, split screen, controllers, the game's own rendering — running natively on Vulkan, built on your PC from your own copy.
 
-**[v0.1.7.1 Linux hotfix](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases/tag/v0.1.7.1)** · [v0.1.7 for Windows](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases/tag/v0.1.7) · [Getting started](#getting-started) · [Release notes](docs/RELEASE_NOTES_v0.1.7.md) · [RecompLauncher and Quiver](#recomplauncher-and-quiver) · [Public releases](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases)
+**[v0.1.7.1 Windows and Linux hotfix](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases/tag/v0.1.7.1)** · [Getting started](#getting-started) · [Release notes](docs/RELEASE_NOTES_v0.1.7.md) · [RecompLauncher and Quiver](#recomplauncher-and-quiver) · [Public releases](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases)
 
 [![Get it on RecompLauncher](https://recomplauncher.com/assets/press/launcher/badge-dark.svg)](https://recomplauncher.com/game/orbitalspcrecomp)
 [![Verified developer on RecompStore](https://recompstore.com/assets/press/verified-dark.svg)](https://recompstore.com/dev/dimi-sama)
@@ -16,6 +16,9 @@ Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
 **Linux hotfix v0.1.7.1.** Easy Setup and Liftoff install .NET 10 and SPIRV-Tools locally without `sudo`. If GCC is unavailable,
 setup downloads Zig. The Linux archive and AppImage support Quick Update from v0.1.7 with compatible game code, saves and shader caches.
 [Download the Linux hotfix](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases/tag/v0.1.7.1).
+
+**Windows hotfix v0.1.7.1.** Setup checks write access, renames and junction support before recompiling. If finalization fails,
+retry with the same source, destination and compiler to reuse the compiled game. [Changelog](CHANGELOG.md#v0171)
 
 > [!IMPORTANT]
 > **v0.1.7 requires game update 1.0.5.** To keep playing the base game 1.0.0, use v0.1.6.
