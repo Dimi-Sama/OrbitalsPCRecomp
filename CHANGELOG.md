@@ -2,6 +2,15 @@
 
 The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
+## Unreleased
+
+- Windows setup checks the destination for permissions, locks and directory rename support before recompiling. Liftoff and RecompLauncher keep the staged game code and compiler cache when finalization fails. Close any apps using the folder and retry with the same source, destination and compiler. [#50](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/50)
+- Windows setup checks directory junctions before compiling. If the check fails, move the kit and installation folder to a writable local NTFS drive. [#52](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/52)
+
+## v0.1.7.1
+
+- On Linux and Steam Deck, Easy Setup and Liftoff install .NET 10 and SPIRV-Tools locally without `sudo`. Setup uses Zig if GCC is unavailable. The Linux archive and AppImage support Quick Update from v0.1.7 with compatible game code, saves and shader caches.
+
 ## v0.1.7
 
 v0.1.7 fixes the Deep Matter Caves door, makes the game's floating-point maths match the console's, adds field of view and a real ultrawide

@@ -10,11 +10,13 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import VERSION, code_update, nup
-from .core import (DATA, DEFAULT_SETTINGS, LOG, WINDOWS, InstallationLinksMissing, LauncherError, Profiles, atomic_output, build_ids,
+from . import VERSION, code_update, core, nup
+from .core import (DATA, DEFAULT_SETTINGS, EXE, LOG, MODULE, WINDOWS, InstallFinalizationError, InstallationLinksMissing,
+                   LauncherError, Profiles, atomic_output, build_ids,
                    carry_saves, detect_installation, finish_session, install_fraction, installation, instance_lock,
-                   json_bytes, launch, prepare_shaders, read_local, repair_installation, safe_entry,
-                   setup_log, setup_logging, shader_preparation, stage_install)
+                   install_workspace, json_bytes, launch, prepare_shaders, read_local,
+                   repair_installation, safe_entry, setup_log, setup_logging, shader_preparation, stage_install,
+                   windows_install_preflight)
 
 BUILD = code_update.BUILD_INFO
 PREVIOUS = ".orbitals-previous"
@@ -45,15 +47,7 @@ def require_managed(folder):
 
 
 def rename_installation(source, destination):
-    # Windows can briefly lock a newly built directory while scanning its files.
-    for attempt in range(5):
-        try:
-            source.rename(destination)
-            return
-        except PermissionError as error:
-            if not WINDOWS or getattr(error, "winerror", None) not in {5, 32, 33} or attempt == 4:
-                raise
-            time.sleep(0.25)
+    core.rename_installation(source, destination, windows=WINDOWS)
 
 
 def recover_installation(game_dir):
@@ -203,24 +197,46 @@ def prepare(args, game_dir, profiles):
         return 0
 
     progress(0, code_update.RECOMPILE)
-    with tempfile.TemporaryDirectory(prefix=".orbitals-prepare-", dir=games) as work:
-        destination = Path(work) / "Orbitals"
+    identity = None
+    if WINDOWS:
+        from module_build import game_inputs
+
+        inputs = source_info["nup_base"] if from_nup else game_inputs(source / "exefs", source / "romfs")
+        identity = [str(source), inputs, code_update.kit_revision(), bool(clang)]
+    with install_workspace(game_dir, ".orbitals-prepare-", identity) as work:
+        destination = work / "Orbitals"
         try:
-            staged = stage_install(source, destination, install_dir=games, local=profiles.root, on_progress=step,
-                                   from_nup=from_nup, on_extract=extracting, reuse_game=current if from_nup else None,
-                                   clang=bool(clang))
+            if WINDOWS:
+                existing = [path for path in (game_dir, game_dir / EXE, game_dir / MODULE) if path.exists()]
+                windows_install_preflight(game_dir, work, existing)
+            resuming = WINDOWS and destination.is_dir()
+            if resuming:
+                staged = installation(destination)
+            else:
+                staged = stage_install(source, destination, install_dir=games, local=profiles.root, on_progress=step,
+                                       from_nup=from_nup, on_extract=extracting, reuse_game=current if from_nup else None,
+                                       clang=bool(clang))
             if from_nup and nup.game_fingerprint(source) != source_info["nup_base"]:
                 raise LauncherError("The NUP changed during installation. Choose it again and retry.")
-        except LauncherError:
-            setup_tail(games)
+            if resuming and current and current.saves.is_dir():
+                # The player may have made more progress in the old installation while waiting to retry.
+                shutil.copytree(current.saves, staged.saves, dirs_exist_ok=True)
+            else:
+                carry_saves(current, staged)
+            if current and (current.root / "Orbitals.ini").is_file():
+                shutil.copy2(current.root / "Orbitals.ini", staged.root / "Orbitals.ini")
+            if args.shaders:
+                shaders(staged, profiles)
+            (staged.root / BUILD).write_bytes(json_bytes({"release": VERSION, "ids": staged.ids, **source_info}))
+            publish(staged.root, game_dir)
+        except InstallFinalizationError:
             raise
-        carry_saves(current, staged)
-        if current and (current.root / "Orbitals.ini").is_file():
-            shutil.copy2(current.root / "Orbitals.ini", staged.root / "Orbitals.ini")
-        if args.shaders:
-            shaders(staged, profiles)
-        (staged.root / BUILD).write_bytes(json_bytes({"release": VERSION, "ids": staged.ids, **source_info}))
-        publish(staged.root, game_dir)
+        except (OSError, LauncherError) as error:
+            if WINDOWS and destination.is_dir():
+                raise InstallFinalizationError(game_dir, work, error) from error
+            if isinstance(error, LauncherError):
+                setup_tail(games)
+            raise
     progress(1, "Ready to play")
     return 0
 

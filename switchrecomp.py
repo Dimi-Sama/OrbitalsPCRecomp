@@ -826,8 +826,12 @@ def main():
         if not module_build.verified_module(pending_module, manifest, inputs['contract']):
             raise SystemExit('The new module is missing its build identity.')
         replace_retry(pending_module, modout)
-        replace_retry(pending_exe, exe)
+        if not target_win:
+            replace_retry(pending_exe, exe)
         module_build.write_json(module_build.manifest_path(modout), manifest)
+        if target_win:
+            # Setup can reuse this verified module if Windows blocks publication of the executable.
+            replace_retry(pending_exe, exe)
     say('Done: %s' % exe)
 
 

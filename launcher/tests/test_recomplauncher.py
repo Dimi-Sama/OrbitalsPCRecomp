@@ -277,6 +277,27 @@ class RecompLauncherTest(unittest.TestCase):
         wait.assert_called_once()
         self.assertTrue((self.game / managed.BUILD).is_file())
 
+    @unittest.skipUnless(core.WINDOWS, "Windows installation recovery")
+    def test_prepare_keeps_the_build_when_final_publication_is_denied(self):
+        self.prepare_fixture()
+        old_save = self.game / core.DATA / "save" / "progress"
+        old_save.parent.mkdir()
+        old_save.write_bytes(b"first save")
+        # A different source needs a full staged installation instead of Quick Update.
+        new_source = build_fixture(self.root / "replacement copy")
+        with patch.object(managed, "stage_install", side_effect=self.install_fixture) as install:
+            with patch.object(managed, "publish", side_effect=PermissionError("Sharing violation")):
+                code, out = self.run_managed("--prepare", f"--game={new_source}")
+            self.assertEqual(code, 1, out)
+            self.assertIn("Setup work is saved", out)
+            self.assertEqual(old_save.read_bytes(), b"first save")
+            old_save.write_bytes(b"latest save")
+            code, out = self.run_managed("--prepare", f"--game={new_source}")
+        self.assertEqual(code, 0, out)
+        install.assert_called_once()
+        self.assertEqual(old_save.read_bytes(), b"latest save")
+        self.assertEqual(list(self.game.parent.glob(".orbitals-prepare-*")), [])
+
     def test_button_layout_manifest_choices_apply_to_both_frontends_for_one_session(self):
         self.prepare_fixture()
         with (self.game / core.EXE).open("ab") as exe:
