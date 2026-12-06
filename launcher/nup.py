@@ -87,7 +87,15 @@ class ArchiveInfo:
 
     @property
     def base(self):
-        return next((package for package in self.packages if package.kind == KIND_BASE), None)
+        base = next((package for package in self.packages if package.kind == KIND_BASE), None)
+        if base is not None or len(self.packages) != 1:
+            return base
+        package, = self.packages
+        # Some dumps mark a complete Orbitals application as a standalone update.
+        if (package.kind == KIND_UPDATE and package.standalone and package.title_id in ORBITALS_TITLE_IDS
+                and package.has_exefs and package.has_romfs):
+            return package
+        return None
 
     @property
     def title(self):
@@ -107,10 +115,10 @@ class ArchiveInfo:
 
     def update(self):
         """Select a single unambiguous update for the base application."""
-        updates = [package for package in self.packages if package.kind == KIND_UPDATE]
+        base = self.base
+        updates = [package for package in self.packages if package.kind == KIND_UPDATE and package is not base]
         if not updates:
             return None
-        base = self.base
         if (base is None or not base.title_id
                 or any(package.standalone or package.title_id != base.title_id + UPDATE_TITLE_OFFSET for package in updates)):
             raise NupError("The NUP update does not match the base game title ID.")
@@ -128,11 +136,12 @@ class ArchiveInfo:
         bases = [package for package in self.packages if package.kind == KIND_BASE]
         if len(bases) > 1:
             return "This NUP contains more than one base game package."
-        if not bases:
+        base = self.base
+        if base is None:
             found = ", ".join(f"{package.kind_name.lower()} {package.version_text}" for package in self.packages) or "no packages"
             return (f"This NUP has no base game, only: {found}. An update needs the base game too: choose a NUP that "
                     "contains the base game (with or without the update).")
-        if not (bases[0].has_exefs and bases[0].has_romfs):
+        if not (base.has_exefs and base.has_romfs):
             return "The base game package in this NUP lacks its ExeFS or RomFS."
         try:
             self.update()
@@ -290,11 +299,15 @@ def install_plan(stream, *, with_update=True):
             base = root
     if uuid != identity.digest()[:16]:
         raise NupError("Invalid NUP package identity.")
+    archive = ArchiveInfo(tuple(record[0] for record in packages.values()))
     if base is None:
-        raise NupError("The NUP archive has no base game package. Choose an archive containing the base game.")
+        selected = archive.base
+        if selected is None:
+            raise NupError("The NUP archive has no base game package. Choose an archive containing the base game.")
+        base = next(root for root, record in packages.items() if record[0] is selected)
     if not (packages[base][0].has_exefs and packages[base][0].has_romfs):
         raise NupError("The NUP base package must contain both ExeFS and RomFS.")
-    update = ArchiveInfo(tuple(record[0] for record in packages.values())).update() if with_update else None
+    update = archive.update() if with_update else None
     update_root = next((root for root, record in packages.items() if record[0] is update), None)
 
     dirs = []
@@ -465,11 +478,15 @@ def extract_base(archive, destination, get_zstd, progress):
     extract_game(archive, destination, get_zstd, progress, with_update=False)
 
 
-def extract_game(archive, destination, get_zstd, progress, *, with_update=True):
+def extract_game(archive, destination, get_zstd, progress, *, with_update=True, check_exefs=None):
     """Write the verified game trees and return the installed game version."""
     with archive.open("rb") as stream:
         plan = install_plan(stream, with_update=with_update)
         directories, entries = plan.directories, plan.entries
+        main = Path("exefs/main")
+        if check_exefs is not None:
+            # Validate the selected executable before unpacking the rest of the game.
+            entries = sorted(entries, key=lambda entry: not (entry[2] and entry[0] == main))
         total = sum(entry.size for _, entry, _ in entries)
         bytes_to_write = sum(entry.size for _, entry, copy in entries if copy)
         if bytes_to_write > shutil.disk_usage(destination.parent).free:
@@ -500,4 +517,6 @@ def extract_game(archive, destination, get_zstd, progress, *, with_update=True):
                     raise NupError(f"Invalid Zstandard data in NUP file {relative.as_posix()}.") from error
             if size != extent.size or digest.digest() != extent.digest:
                 raise NupError(f"NUP file failed its size or SHA-256 check ({relative.as_posix()}).")
+            if check_exefs is not None and copy and relative == main:
+                check_exefs(destination / "exefs")
     return plan.version
