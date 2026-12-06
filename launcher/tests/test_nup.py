@@ -691,7 +691,7 @@ class StagedInstallTest(unittest.TestCase):
               patch.object(core, "install_from_files", side_effect=setup)):
             with self.assertRaisesRegex(core.InstallFinalizationError, "Retry with the same game source"):
                 core.stage_install(self.archive, self.destination, from_nup=True, install_dir=self.shared)
-            self.assertEqual(wait.call_count, 4)
+            self.assertEqual(wait.call_count, core.RENAME_ATTEMPTS - 1)
             self.assertEqual((compiled[0] / core.MODULE).read_bytes(), b"code")
             blocked = False
             game = core.stage_install(self.archive, self.destination, from_nup=True, install_dir=self.shared)

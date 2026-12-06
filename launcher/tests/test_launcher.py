@@ -52,6 +52,42 @@ class SupportedGameTest(unittest.TestCase):
                 core.install_from_files(data, Path(tmp) / "games", command=["unused"])
 
 
+class RenameInstallationTest(unittest.TestCase):
+    def locked(self, failures, winerror=5):
+        calls = []
+
+        def rename(path, target):
+            calls.append(target)
+            if len(calls) <= failures:
+                error = PermissionError(winerror, "locked")
+                error.winerror = winerror
+                raise error
+        return calls, rename
+
+    def test_a_lock_that_lasts_several_seconds_is_waited_out(self):
+        calls, rename = self.locked(30)
+        with patch.object(Path, "rename", rename), patch.object(core.time, "sleep") as sleep:
+            core.rename_installation(Path("a"), Path("b"), windows=True)
+        self.assertEqual(len(calls), 31)
+        self.assertEqual(sleep.call_count, 30)
+
+    def test_a_permanent_lock_fails_after_about_ten_seconds(self):
+        calls, rename = self.locked(10 ** 6)
+        with patch.object(Path, "rename", rename), patch.object(core.time, "sleep") as sleep:
+            with self.assertRaises(PermissionError):
+                core.rename_installation(Path("a"), Path("b"), windows=True)
+        self.assertEqual(len(calls), core.RENAME_ATTEMPTS)
+        self.assertLessEqual(sleep.call_count * 0.25, 10)
+
+    def test_other_errors_and_other_systems_are_not_retried(self):
+        for windows, winerror in ((True, 2), (False, 5)):
+            calls, rename = self.locked(10 ** 6, winerror)
+            with patch.object(Path, "rename", rename), patch.object(core.time, "sleep") as sleep:
+                with self.assertRaises(PermissionError):
+                    core.rename_installation(Path("a"), Path("b"), windows=windows)
+            self.assertEqual((len(calls), sleep.call_count), (1, 0))
+
+
 class InstallJobsTest(unittest.TestCase):
     def test_jobs_follow_the_usable_processors_and_the_override(self):
         with patch.dict(os.environ, {"ORBITALS_COMPILE_JOBS": ""}):
