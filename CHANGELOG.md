@@ -6,6 +6,7 @@ The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
 - A complete Orbitals package that a dump marks as a standalone update is now accepted as the game when it carries both ExeFS and RomFS ([#54](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/54)). Archive integrity, size and SHA-256 checks are unchanged, and a patch-only update is still refused. The main build ID is checked as soon as `exefs/main` is extracted, so an unsupported build stops before the RomFS is written, and the message names the build found. Orbitals PC Recomp still needs main build D6EFCC0A51C1C792E1A83D986077CE97; another build needs its own validated recompilation.
 - Windows waits up to about 10 s (was 1 s) for antivirus or indexing software to release the freshly built folder before it fails to publish the installation ([#50](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/50)). A permanent lock still fails with the staged build and compiler cache kept.
+- Game update 1.0.5 now ships its Vulkan pipeline seed (`tools/nxshader/pipeline_seeds/d6efcc0a….tsv`: shader keys and pipeline states only). A fresh installation makes its 1437 known pipelines on background threads while the game boots, instead of at their first draw. In a 3-minute co-op session with an empty pipeline cache this removed 601 on-the-spot pipeline creations (1.6 s in total, up to 11 ms each) on an RTX laptop ([#55](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/55)). Whether this explains the reporter's stutter is not confirmed.
 
 ## v0.1.7.1
 
