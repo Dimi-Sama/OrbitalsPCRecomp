@@ -88,6 +88,18 @@ class RenameInstallationTest(unittest.TestCase):
             self.assertEqual((len(calls), sleep.call_count), (1, 0))
 
 
+class ShippedPipelineSeedTest(unittest.TestCase):
+    def test_the_supported_build_ships_a_seed_of_plain_pipeline_lines(self):
+        seed = core.REPO / "tools/nxshader/pipeline_seeds" / (core.SUPPORTED_MAIN_BUILD + ".tsv")
+        lines = seed.read_text(encoding="ascii").splitlines()
+        self.assertGreater(len(lines), 1000)
+        for line in lines:
+            fields = line.split("	")
+            self.assertIn((fields[0], len(fields)), (("G", 7), ("C", 2)), line)
+            for field in fields[1:]:
+                self.assertRegex(field, r"^[0-9a-f/:v.f-]+$")
+
+
 class InstallJobsTest(unittest.TestCase):
     def test_jobs_follow_the_usable_processors_and_the_override(self):
         with patch.dict(os.environ, {"ORBITALS_COMPILE_JOBS": ""}):
