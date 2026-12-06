@@ -1607,16 +1607,19 @@ def install_workspace(destination, prefix, identity=None):
             shutil.rmtree(work, ignore_errors=True)
 
 
+RENAME_ATTEMPTS = 40   # 0.25 s apart: about 10 s for antivirus and indexers to release a freshly built folder
+
+
 def rename_installation(source, destination, *, windows=None):
     # Antivirus and indexing software can briefly lock a newly built directory.
     if windows is None:
         windows = WINDOWS
-    for attempt in range(5):
+    for attempt in range(RENAME_ATTEMPTS):
         try:
             source.rename(destination)
             return
         except OSError as error:
-            if not windows or getattr(error, "winerror", None) not in {5, 32, 33} or attempt == 4:
+            if not windows or getattr(error, "winerror", None) not in {5, 32, 33} or attempt == RENAME_ATTEMPTS - 1:
                 raise
             time.sleep(0.25)
 
