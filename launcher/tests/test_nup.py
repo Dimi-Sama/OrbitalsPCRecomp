@@ -346,6 +346,20 @@ class DescribeTest(unittest.TestCase):
         self.assertEqual((update.kind_name, update.standalone, update.version_text), ("Update", True, "v0"))
         self.assertIn("no base game, only: update v0", info.problem())
 
+    def test_complete_standalone_orbitals_is_a_base_but_a_patch_is_not(self):
+        title = nup.ORBITALS_TITLE_IDS[1]
+        for title_id, files, accepted in (
+            (title, self.files, True),
+            (title + nup.UPDATE_TITLE_OFFSET, self.files, False),
+            (title, {("exefs", "main"): b"program"}, False),
+        ):
+            with self.subTest(title_id=title_id, accepted=accepted):
+                info = self.describe(package_archive([(1, files, {})], title_ids=(title_id,)))
+                self.assertEqual(info.base is not None, accepted)
+                self.assertEqual(not info.problem(), accepted)
+                if accepted:
+                    self.assertIsNone(info.update())
+
     def test_base_with_update_and_dlc_is_usable(self):
         title = nup.ORBITALS_TITLE_IDS[0]
         info = self.describe(package_archive([(1, self.files, {}), (0, self.files, {}), (2, self.files, {})],
@@ -460,6 +474,32 @@ class StagedInstallTest(unittest.TestCase):
         (game_dir / core.MODULE).write_bytes(b"code")
         on_progress(5, 5, "Ready")
         return core.installation(game_dir)
+
+    def test_installs_a_complete_standalone_nup_for_a_supported_build(self):
+        title = nup.ORBITALS_TITLE_IDS[1]
+        blob = package_archive([(1, self.files, {})], title_ids=(title,))
+        self.archive.write_bytes(with_metadata(blob, 0, [(4, b"1.0.5")]))
+        self.assertTrue(nup.game_fingerprint(self.archive))
+        with patch.object(core, "install_from_files", side_effect=self.fake_setup):
+            game = core.stage_install(self.archive, self.destination, from_nup=True, install_dir=self.shared)
+        self.assertEqual(game.version, "1.0.5")
+        self.assertEqual((game.exefs / "main").read_bytes(), self.files["exefs", "main"])
+        self.assertTrue((game.romfs / core.PAK_DIR / core.PAKS[0]).is_file())
+
+    def test_standalone_with_an_unsupported_build_stops_before_romfs(self):
+        title = nup.ORBITALS_TITLE_IDS[1]
+        build = "84dc546cd0896d09582f02293c4edbce"
+        main = self.files["exefs", "main"]
+        files = self.files | {("exefs", "main"): main[:0x40] + bytes.fromhex(build) + main[0x50:]}
+        blob = package_archive([(1, files, {})], title_ids=(title,))
+        self.archive.write_bytes(with_metadata(blob, 0, [(4, b"1.0.5")]))
+        with (patch.object(nup, "file_blocks", wraps=nup.file_blocks) as read,
+              patch.object(core, "install_from_files") as setup):
+            with self.assertRaisesRegex(core.LauncherError, f"Found main build {build.upper()}"):
+                core.stage_install(self.archive, self.destination, from_nup=True, install_dir=self.shared)
+        read.assert_called_once()
+        setup.assert_not_called()
+        self.assertEqual(list(self.external.iterdir()), [])
 
     def test_nup_custom_folder_is_published_without_data_links_and_remembered(self):
         self.destination.mkdir()

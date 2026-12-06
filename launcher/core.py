@@ -290,10 +290,12 @@ def check_game_version(exefs):
 def require_supported_game(ids):
     if game_supported(ids):
         return
-    if ids.get("main", "")[:32] == BASE_GAME_MAIN_BUILD:
+    main = ids.get("main", "")[:32]
+    if main == BASE_GAME_MAIN_BUILD:
         raise LauncherError(UNSUPPORTED_GAME_TEXT)
-    raise LauncherError("This game build is not supported. Orbitals PC Recomp v0.1.7 needs game update 1.0.5 "
-                        f"(main build {SUPPORTED_MAIN_BUILD.upper()}).")
+    found = f"Found main build {main.upper()}. " if main else ""
+    raise LauncherError(f"This game build is not supported. {found}Orbitals PC Recomp needs game update 1.0.5 "
+                        f"with main build {SUPPORTED_MAIN_BUILD.upper()}.")
 
 
 def validate_romfs(romfs):
@@ -1694,7 +1696,7 @@ def extract_install_data(archive, game_data, local, notify, task=None):
         return nup_codec.load_zstd(cache, lambda: notify(NupProgress("Preparing Zstandard")))
 
     notify(NupProgress("Checking the NUP archive"))
-    version = nup.extract_game(archive, game_data, get_zstd, extraction_progress)
+    version = nup.extract_game(archive, game_data, get_zstd, extraction_progress, check_exefs=check_game_version)
     ids = build_ids(game_data / "exefs")
     require_supported_game(ids)
     validate_romfs(game_data / "romfs")
