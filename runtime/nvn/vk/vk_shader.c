@@ -1170,18 +1170,20 @@ vks_shader *vksh_make(const char *key, const uint8_t *spv, size_t spv_size, cons
         VKLOG("shader %s: warp sync added %u subgroup control and %u memory barriers", key, control, memory);
     }
     // Issues #2 and #15: preserve separate rounding in materials and world-space transforms.
-    if ((g_vk.no_contraction == VK_NO_CONTRACTION_GRAPHICS && (s->stage == VKS_VS || s->stage == VKS_FS)) ||
+    if ((g_vk.no_contraction >= VK_NO_CONTRACTION_GRAPHICS && (s->stage == VKS_VS || s->stage == VKS_FS)) ||
+        (g_vk.no_contraction == VK_NO_CONTRACTION_ALL_FMA && s->stage == VKS_CS) ||
         (g_vk.no_contraction == VK_NO_CONTRACTION_HULL && s->stage == VKS_FS && !strcmp(key, "e97d65cf4844ecdb"))) {
         size_t precise_words = 0;
         unsigned count;
-        uint32_t *precise = vkspv_no_contraction(w, nw, &precise_words, &count);
+        uint32_t *precise = vkspv_no_contraction(w, nw, &precise_words, &count, g_vk.no_contraction >= VK_NO_CONTRACTION_GRAPHICS_FMA);
         if (precise) { free(w); w = precise; nw = precise_words; }
         if (count) {
-            static unsigned patched[2];
-            unsigned total = ++patched[s->stage == VKS_FS];
+            static unsigned patched[3];
+            int kind = s->stage == VKS_FS ? 1 : s->stage == VKS_CS ? 2 : 0;
+            unsigned total = ++patched[kind];
             if (total <= 4 || !(total % 100))
                 VKLOG("shader %s: NoContraction added to %u operations (%u %s shaders patched)",
-                      key, count, total, s->stage == VKS_FS ? "fragment" : "vertex");
+                      key, count, total, kind == 1 ? "fragment" : kind == 2 ? "compute" : "vertex");
         }
     }
     if (g_vk.shared_volatile) {   // shared memory accesses made volatile on drivers such as RADV (vk_dev.c)

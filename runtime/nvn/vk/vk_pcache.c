@@ -57,6 +57,8 @@ int vkpc_init(void) {
         const wchar_t *variant = L"";
         if (g_vk.no_contraction == VK_NO_CONTRACTION_HULL) variant = L"-hull1";
         else if (g_vk.no_contraction == VK_NO_CONTRACTION_GRAPHICS) variant = L"-vsfs1";
+        else if (g_vk.no_contraction == VK_NO_CONTRACTION_GRAPHICS_FMA) variant = L"-vsfs2";
+        else if (g_vk.no_contraction == VK_NO_CONTRACTION_ALL_FMA) variant = L"-all2";
         int len = _snwprintf(g_pc.path, MAX_PATH - 4, L"%ls\\pipelines-%04x-%04x%ls%ls.bin",
                              dir, g_vk.props.vendorID, g_vk.props.deviceID, g_vk.warp_sync ? L"-warp1" : L"", variant);
         if (len < 0 || len >= MAX_PATH - 4) g_pc.path[0] = 0;

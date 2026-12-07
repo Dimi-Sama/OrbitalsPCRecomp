@@ -411,9 +411,13 @@ int vk_dev_open(const vk_dev_opts *o, const char *const *inst_exts, uint32_t n_i
       g_vk.no_contraction = VK_NO_CONTRACTION_GRAPHICS;
       if (contract && !strcmp(contract, "0")) g_vk.no_contraction = VK_NO_CONTRACTION_OFF;
       if (contract && !strcmp(contract, "1")) g_vk.no_contraction = VK_NO_CONTRACTION_HULL;
+      if (contract && !strcmp(contract, "3")) g_vk.no_contraction = VK_NO_CONTRACTION_GRAPHICS_FMA;
+      if (contract && !strcmp(contract, "4")) g_vk.no_contraction = VK_NO_CONTRACTION_ALL_FMA;
       VKLOG("shader workarounds: warp sync %s%s, NoContraction %s",
             g_vk.warp_sync ? "on" : warp_requested ? "unavailable (requires 32-lane compute subgroups)" : "off",
             warp_override ? " (NXRT_VK_WARP_SYNC)" : "",
+            g_vk.no_contraction == VK_NO_CONTRACTION_ALL_FMA ? "all stages, Fma included" :
+            g_vk.no_contraction == VK_NO_CONTRACTION_GRAPHICS_FMA ? "vertex + fragment, Fma included" :
             g_vk.no_contraction == VK_NO_CONTRACTION_GRAPHICS ? "vertex + fragment" :
             g_vk.no_contraction == VK_NO_CONTRACTION_HULL ? "hull only" : "off");
       const char *stretch = getenv("NXRT_VK_STRETCH_WIDE");

@@ -3,6 +3,7 @@
 #include <string.h>
 
 enum {
+    OP_EXT_INST_IMPORT = 11, OP_EXT_INST = 12, GLSL_FMA = 50,
     OP_MEMORY_MODEL = 14, OP_ENTRY_POINT = 15, OP_CAPABILITY = 17,
     OP_TYPE_VOID = 19, OP_TYPE_INT = 21, OP_TYPE_POINTER = 32, OP_TYPE_FORWARD_POINTER = 39,
     OP_CONSTANT = 43, OP_FUNCTION = 54, OP_FUNCTION_PARAMETER = 55, OP_FUNCTION_END = 56, OP_FUNCTION_CALL = 57,
@@ -29,15 +30,17 @@ static int module_ok(const uint32_t *w, size_t n) {
     return 1;
 }
 
-uint32_t *vkspv_no_contraction(const uint32_t *w, size_t n, size_t *out_n, unsigned *count) {
+uint32_t *vkspv_no_contraction(const uint32_t *w, size_t n, size_t *out_n, unsigned *count, int fma) {
     *count = 0;
     if (!module_ok(w, n)) return NULL;
     uint32_t bound = w[3];
     unsigned char *decorated = calloc(bound, 1);
     if (!decorated) return NULL;
     size_t types = 0;
+    uint32_t glsl = 0;   // the id of the GLSL.std.450 import
     for (size_t i = 5; i < n && !types; i += w[i] >> 16) {
         unsigned op = w[i] & 0xffff, len = w[i] >> 16;
+        if (fma && op == OP_EXT_INST_IMPORT && len >= 6 && !memcmp(&w[i + 2], "GLSL.std.450", 13)) glsl = w[i + 1];
         if (op == OP_DECORATE && len == 3 && w[i + 1] < bound && w[i + 2] == DEC_NO_CONTRACTION)
             decorated[w[i + 1]] = 1;
         if (op >= OP_TYPE_VOID && op <= OP_TYPE_FORWARD_POINTER) types = i;
@@ -51,6 +54,11 @@ uint32_t *vkspv_no_contraction(const uint32_t *w, size_t n, size_t *out_n, unsig
     }
     unsigned added = 0;
     for (size_t i = types; i < n; i += w[i] >> 16) {
+        if (glsl && (w[i] & 0xffff) == OP_EXT_INST && (w[i] >> 16) == 8 && w[i + 3] == glsl && w[i + 4] == GLSL_FMA &&
+            w[i + 2] < bound && !decorated[w[i + 2]]) {
+            decorated[w[i + 2]] = 2;
+            ++added;
+        }
         switch (w[i] & 0xffff) {
         case OP_FNEGATE: case OP_FADD: case OP_FSUB: case OP_FMUL: case OP_FDIV:
             if ((w[i] >> 16) >= 4 && w[i + 2] < bound && !decorated[w[i + 2]]) {
