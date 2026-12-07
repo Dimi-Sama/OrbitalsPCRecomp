@@ -117,6 +117,9 @@ class GraphicsTest(unittest.TestCase):
                 self.assertEqual((sync_env["SWR_SYNC_TARGET_FENCE"], sync_env["NXRT_VK_COMPLETION_WAKE"]), ("1", "1"))
                 self.assertNotIn("NXRT_VK_WB_BASE_DEVICE", env)
                 self.assertNotIn("NXRT_VK_NO_CONTRACT", env)
+                self.assertNotIn("NXRT_VK_WB_COALESCE", env)
+                _, off_env = core.launch_options(game, run, self.root / "cache", session_settings | {"wb_coalesce": False})
+                self.assertEqual(off_env["NXRT_VK_WB_COALESCE"], "0")
                 _, amd_env = core.launch_options(game, run, self.root / "cache",
                                                  session_settings | {"wb_base_device": True, "precise_fma": True})
                 self.assertEqual((amd_env["NXRT_VK_WB_BASE_DEVICE"], amd_env["NXRT_VK_NO_CONTRACT"]), ("1", "3"))

@@ -250,6 +250,9 @@ class GeneralPage(SettingsPage):
         rows.switch("Wake the completion thread", describe="A/B test for slow GPU synchronization (completion_wake): the thread that "
                     "notices finished GPU work is woken as soon as there is some. Off by default. "
                     "Applies the next time you start the game.", enabled=self.free, **self.setting("completion_wake"))
+        rows.switch("Compare each write-back range once", describe="Keeps the frame rate up when effects such as the water gun write "
+                    "the same data many times a frame (wb_coalesce). On by default; turn it off to compare if you see a graphics or gameplay "
+                    "bug. Applies the next time you start the game.", enabled=self.free, **self.setting("wb_coalesce"))
         rows.switch("Write-back snapshots in video memory", describe="A/B test for low frame rates on AMD (wb_base_device): "
                     "NVIDIA cards with 6 GB or more already do this; turn it on to compare on AMD or Intel. Off by default. "
                     "Applies the next time you start the game.", enabled=self.free, **self.setting("wb_base_device"))
