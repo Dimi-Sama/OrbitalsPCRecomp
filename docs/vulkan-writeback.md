@@ -39,6 +39,10 @@ This contribution also fixes snapshot COPY-to-COMPUTE ordering, prepares landing
 |---|---|
 | `NXRT_VK_WB_BASE_DEVICE=1` | device snapshots (default 0) |
 | `NXRT_VK_WB_BASE_DEVICE_FAIL=<n>` | test: every n-th range that could take a device snapshot gets the host one (1 = all) |
+| `NXRT_VK_WB_RING_MB=<64..2048>` | size of the write-back ring, host and device alike (default 256), to compare ([#51](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/51)) |
+
+`wb_ring per frame: N dispatch ranges (X MB), D distinct (Y MB); Z without a snapshot (whole range back, W MB); ring R MB, at most P MB in use`
+is logged every 60 frames. Ranges without a snapshot found no room in the ring: the whole range is copied back.
 
 Log lines (every 60 frames when wb_gpu or the switch is on):
 `wb_base per frame: snapshots X MB in host memory, Y MB in device memory, Z ranges given the host snapshot instead of the device one; so far F such (K forced), D device-snapshot write-backs dropped`.

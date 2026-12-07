@@ -2,6 +2,13 @@
 
 The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
+## Unreleased
+
+- `launcher.log` says why an operation failed (shader preparation, background jobs, menu actions), with local folders masked. A failed shader preparation only logged `phase=error` ([#56](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/56)).
+- A Switch 2 game started without the Vulkan renderer now says to start it from Liftoff or `Play-Orbitals.ps1`, instead of stopping with `svcBreak` ([#48](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/48)).
+- Two test switches under General > Diagnostics, off by default: write-back snapshots in video memory ([#11](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11)) and precise multiply-add in shaders ([#15](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/15), [#49](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/49)). Neither is validated as a fix yet.
+- Vulkan logs write-back ring statistics, and `NXRT_VK_WB_RING_MB` sets the ring's size for comparisons ([#51](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/51), not fixed yet).
+
 ## v0.1.7.2
 
 - A complete Orbitals package that a dump marks as a standalone update is now accepted as the game when it carries both ExeFS and RomFS ([#54](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/54)). Archive integrity, size and SHA-256 checks are unchanged, and a patch-only update is still refused. The main build ID is checked as soon as `exefs/main` is extracted, so an unsupported build stops before the RomFS is written, and the message names the build found. Orbitals PC Recomp still needs main build D6EFCC0A51C1C792E1A83D986077CE97; another build needs its own validated recompilation.
