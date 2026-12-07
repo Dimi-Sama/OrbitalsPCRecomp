@@ -1,3 +1,3 @@
 # SwitchRecomp - Copyright 2026 MZ Labs
 
-VERSION = "0.1.7.2"
+VERSION = "0.1.7.3"
