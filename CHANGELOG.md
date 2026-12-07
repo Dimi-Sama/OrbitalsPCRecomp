@@ -2,8 +2,10 @@
 
 The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
-## Unreleased
+## v0.1.7.3
 
+- Windows: the game and its code no longer stay locked after Liftoff was run as administrator ([#50](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/50)). Setup, updates, save restores and portable data moves build in folders that keep the destination's permissions. An installation already affected can be repaired from an administrator terminal with `icacls "<file>" /reset` on `Orbitals.exe` and `Orbitals_code.dll`, or reinstalled.
+- "Optimize for this processor" works with Clang again: Zig refused the way the processor level was written ([#49](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/49)).
 - `launcher.log` says why an operation failed (shader preparation, background jobs, menu actions), with local folders masked. A failed shader preparation only logged `phase=error` ([#56](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/56)).
 - A Switch 2 game started without the Vulkan renderer now says to start it from Liftoff or `Play-Orbitals.ps1`, instead of stopping with `svcBreak` ([#48](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/48)).
 - Two test switches under General > Diagnostics, off by default: write-back snapshots in video memory ([#11](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11)) and precise multiply-add in shaders ([#15](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/15), [#49](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/49)). Neither is validated as a fix yet.
