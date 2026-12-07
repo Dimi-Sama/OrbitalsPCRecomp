@@ -1037,10 +1037,10 @@ static int wb_make(void *ctx, const wbp_t *p) {
     if (!r || !(tok = vks_post_reserve())) { free(r); return 0; }
     r->tok = tok; m->r = r; return 1;
 }
-// NXRT_VK_WB_COALESCE=1: one comparison per range and submission (vk_wb_core.h). Off by default until measured and checked in game (#51)
+// One comparison per range and submission (vk_wb_core.h, #51: water gun at its largest arc 6.8 -> 30 FPS). NXRT_VK_WB_COALESCE=0 turns it off
 static wbo_t g_wbo;   // the recording thread's
 static void wb_seal(uint64_t addr, uint64_t len) { if (g_wbo.count) wbo_seal(&g_wbo, addr, len); }
-static int wbc_on(void) { static int v = -1; if (v < 0) { v = vkc_int("wb_coalesce", 0); if (v) VKLOG("wb_coalesce: a range written again in a submission is compared once, at its end"); } return v; }
+static int wbc_on(void) { static int v = -1; if (v < 0) { v = vkc_int("wb_coalesce", 1); if (v) VKLOG("wb_coalesce: a range written again in a submission is compared once, at its end"); } return v; }
 // A dispatch's range before the shader runs (vk_mem.h). No plan (land NULL): the whole range goes back, unless covered
 int vkm_wb_prepare(vkm_writeback *w) {
     VkBuffer pb; VkDeviceSize po; uint64_t len = w->n;
