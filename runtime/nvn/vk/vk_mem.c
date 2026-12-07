@@ -734,18 +734,28 @@ typedef struct { uint64_t addr, len; VkBuffer buf; vk_alloc mem; const uint8_t *
                  VkBuffer pb; VkDeviceSize po; uint64_t tok; wbp_t plan; uint64_t mask[]; } wb_t;
 // A dispatch's written range, before and after, in a ring of cached memory (kind 3). A storage buffer is written in part: the shader's bytes are the words that differ, and only they reach guest
 // memory, so what the CPU wrote in the same range while the GPU worked stays (nxnative's unified memory has no such copy; Eden's buffer cache keeps the same two apart by the byte)
-enum { WR_SIZE = 256u << 20 };
-static VkBuffer g_wr; static vk_alloc g_wr_mem; static wring_t g_ring = {WR_SIZE}; static int g_wr_state;
-static int wr_init(void) {
-    if (g_wr_state) return g_wr_state > 0;
-    VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, WR_SIZE, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL};
+// The ring's size, host and (wb_base_device) device alike: 256 MB, NXRT_VK_WB_RING_MB=64..2048 to compare. Each GPU-compared range takes
+// about twice its length of host ring until its submission completes; when no room is left the whole range goes back instead (#51)
+enum { WR_DEF = 256u << 20 };
+static VkBuffer g_wr; static vk_alloc g_wr_mem; static wring_t g_ring = {WR_DEF}; static int g_wr_state;
+static int wr_alloc(uint64_t size) {
+    VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL};
     bci.usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;   // wb_diff.comp reads the base and writes its records here
-    g_wr_state = -1;
     if (vkCreateBuffer(g_vk.dev, &bci, NULL, &g_wr)) return 0;
     VkMemoryRequirements mr; vkGetBufferMemoryRequirements(g_vk.dev, g_wr, &mr);
     if (vk_alloc_mem(&mr, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0, &g_wr_mem) &&
-        vk_alloc_mem(&mr, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0, &g_wr_mem)) return 0;
+        vk_alloc_mem(&mr, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0, &g_wr_mem)) { vkDestroyBuffer(g_vk.dev, g_wr, NULL); g_wr = VK_NULL_HANDLE; return 0; }
     vkBindBufferMemory(g_vk.dev, g_wr, g_wr_mem.mem, g_wr_mem.off);
+    g_ring.size = size; return 1;
+}
+static int wr_init(void) {
+    if (g_wr_state) return g_wr_state > 0;
+    g_wr_state = -1;
+    int mb = vkc_int("wb_ring_mb", WR_DEF >> 20); mb = mb < 64 ? 64 : mb > 2048 ? 2048 : mb & ~15;
+    if (!wr_alloc((uint64_t)mb << 20)) {
+        if ((uint64_t)mb << 20 == WR_DEF || !wr_alloc(WR_DEF)) return 0;
+        VKRED("wb_ring_mb: no host memory for %d MB: %u MB", mb, WR_DEF >> 20);
+    } else if ((uint64_t)mb << 20 != WR_DEF) VKLOG("wb_ring_mb: write-back ring of %d MB", mb);
     g_wr_state = 1; return 1;
 }
 // Room for n bytes: *at its offset in the ring (vk_wb_core.h: a landing releases up to the oldest plan still held)
@@ -853,6 +863,22 @@ void vkm_wd_counts(uint64_t *ranges, uint64_t *blocks, uint64_t *checked, uint64
 static void wb_land(void *arg);
 static int g_wb_dropped_said;
 static _Atomic uint64_t s_wbb_host, s_wbb_dev, s_wbb_fb, s_wbb_forced, s_wbb_drop;
+// Per interval, recording thread only: dispatch ranges by what happened to them, the ring's fullest point, and the ranges seen again in a frame
+static struct { uint64_t ranges, bytes, distinct, distinct_bytes, none, none_bytes, peak; } g_wbr;
+static void wbr_note(uint64_t addr, uint64_t len, int planned) {
+    enum { N = 4096 };   // a frame has under 1000 ranges
+    static struct { uint64_t addr, len, frame; } seen[N];
+    g_wbr.ranges++; g_wbr.bytes += len;
+    if (!planned) { g_wbr.none++; g_wbr.none_bytes += len; }
+    uint64_t used = g_ring.head - atomic_load(&g_ring.tail); if (used > g_wbr.peak) g_wbr.peak = used;
+    uint32_t h = (uint32_t)((addr * 0x9E3779B97F4A7C15ull ^ len * 0xC2B2AE3D27D4EB4Full) >> 40);
+    for (int i = 0; i < 8; i++) {
+        uint32_t k = (h + i) & (N - 1);
+        if (seen[k].frame == g_frame + 1) { if (seen[k].addr == addr && seen[k].len == len) return; continue; }
+        seen[k].addr = addr; seen[k].len = len; seen[k].frame = g_frame + 1; break;
+    }
+    g_wbr.distinct++; g_wbr.distinct_bytes += len;
+}
 // A dispatch range's record goes to the completion thread: its plan is no longer held, and its landing releases the ring up to the oldest plan still
 // held (vk_wb_core.h). Its post room was set aside before the shader
 static void wb_post_planned(wb_t *w) {
@@ -902,7 +928,7 @@ static int wbd_on(void) { static int v = -1; if (v < 0) { v = vkc_int("wb_base_d
 static int wrd_init(void) {
     if (g_wrd_state) return g_wrd_state > 0;
     g_wrd_state = -1;
-    VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, WR_SIZE, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL};
+    VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, g_ring.size, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL};
     if (vkCreateBuffer(g_vk.dev, &bci, NULL, &g_wrd)) { g_wrd = VK_NULL_HANDLE; VKRED("wb_base_device: no buffer for the snapshot ring: snapshots stay in host memory"); return 0; }
     VkMemoryRequirements mr; vkGetBufferMemoryRequirements(g_vk.dev, g_wrd, &mr);
     // vk_alloc_mem takes system memory when device memory is over its budget (sys): such a snapshot would cross PCIe as before. dev: a device-local type
@@ -913,7 +939,7 @@ static int wrd_init(void) {
         if (!bad) vk_free_mem(&g_wrd_mem);
         vkDestroyBuffer(g_vk.dev, g_wrd, NULL); g_wrd = VK_NULL_HANDLE; return 0;
     }
-    g_wrd_state = 1; VKLOG("wb_base_device: dispatch snapshots in device memory (%u MB ring, wb_gpu %d)", (unsigned)(WR_SIZE >> 20), wb_gpu()); return 1;
+    g_wrd_state = 1; VKLOG("wb_base_device: dispatch snapshots in device memory (%u MB ring, wb_gpu %d)", (unsigned)(g_ring.size >> 20), wb_gpu()); return 1;
 }
 static void wbd_fallback(int why) {
     static const char *const say[] = {"", "wb_gpu is 0: the CPU compares", "size or alignment", "no comparison pipeline or device ring",
@@ -1041,6 +1067,7 @@ void vkm_gpu_writebacks(vkm_writeback *ranges, int count) {
     vk_mem_barrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
                    VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
     for (int i = 0; i < count; i++) {
+        wbr_note(ranges[i].a, ranges[i].n, ranges[i].land != NULL);
         if (ranges[i].land) gpu_wrote_base(&ranges[i], cb);
         else gpu_wrote(ranges[i].a, ranges[i].n, 1);
     }
@@ -1094,6 +1121,10 @@ void vkm_frame_tick(uint64_t frame) {
       if (wbd_on() || wb_gpu()) VKLOG("wb_base per frame: snapshots %.2f MB in host memory, %.2f MB in device memory, %.1f ranges given the host snapshot instead of the device one; so far %llu such (%llu forced), %llu device-snapshot write-backs dropped",
           (h - q0) / 1048576.0 / df, (d - q1) / 1048576.0 / df, (double)(f - q2) / df, (unsigned long long)f, (unsigned long long)atomic_load(&s_wbb_forced), (unsigned long long)atomic_load(&s_wbb_drop));
       q0 = h; q1 = d; q2 = f; }
+    if (g_wbr.ranges) VKLOG("wb_ring per frame: %.1f dispatch ranges (%.1f MB), %.1f distinct (%.1f MB); %.1f without a snapshot (whole range back, %.1f MB); ring %llu MB, at most %.0f MB in use",
+        (double)g_wbr.ranges / df, g_wbr.bytes / 1048576.0 / df, (double)g_wbr.distinct / df, g_wbr.distinct_bytes / 1048576.0 / df,
+        (double)g_wbr.none / df, g_wbr.none_bytes / 1048576.0 / df, (unsigned long long)(g_ring.size >> 20), g_wbr.peak / 1048576.0);
+    memset(&g_wbr, 0, sizeof g_wbr);
     prev = s; prev_frame = frame; t_prev = now;
     { pool_t_ *top[4] = {0}; AcquireSRWLockShared(&g_lk);
       for (int i = 0; i < g_npool; i++) { pool_t_ *q = g_pool[i]; for (int k = 0; k < 4; k++) if (!top[k] || q->up_b > top[k]->up_b) { for (int j = 3; j > k; j--) top[j] = top[j - 1]; top[k] = q; break; } }
