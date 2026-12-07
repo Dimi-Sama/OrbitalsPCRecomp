@@ -137,6 +137,14 @@ def instance_lock(root):
         yield
 
 
+def log_failure(event, reason, paths=(), **fields):
+    """An ERROR line that says why, on one line, without user folders or identifiers: players paste launcher.log into issues."""
+    from .reports import scrub   # reports imports this module
+    details = "".join(f" {name}={value}" for name, value in fields.items())
+    lines = scrub(str(reason), paths).splitlines()
+    LOG.error("event=%s%s reason=%s", event, details, " | ".join(lines)[:800])
+
+
 @contextmanager
 def setup_logging(root):
     directory = root / "logs"
@@ -1158,8 +1166,9 @@ def prepare_shaders(game, profiles, on_progress=lambda event: None, task=None):
         if task.stopped:
             LOG.info("event=shader_preparation_stopped")
             raise Stopped(stopped)
-        LOG.error("event=shader_preparation_failed phase=%s", last.get("phase"))
-        raise LauncherError("Shader preparation stopped: " + str(last.get("error") or error.strip()[-300:] or last.get("phase")))
+        reason = str(last.get("error") or error.strip()[-300:] or f"exit {code}")
+        log_failure("shader_preparation_failed", reason, (game.root, profiles.root), phase=last.get("phase"), exit=code)
+        raise LauncherError("Shader preparation stopped: " + reason)
     LOG.info("event=shader_preparation_done discovered=%s translated=%s cached=%s failed=%s seconds=%s", last.get("discovered"),
              last.get("translated"), last.get("cached"), last.get("failed"), last.get("seconds"))
     return last
