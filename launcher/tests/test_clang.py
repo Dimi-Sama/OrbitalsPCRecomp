@@ -18,6 +18,13 @@ class ClangTest(unittest.TestCase):
         self.assertIn("ZIG_GLOBAL_CACHE_DIR", env)
         self.assertNotIn("ZIG_GLOBAL_CACHE_DIR", switchrecomp.cc_env("C:/t/x86_64-w64-mingw32-gcc.exe"))
 
+    def test_the_processor_level_is_spelled_as_zig_wants_it(self):
+        command = switchrecomp.cc_cmd(["zig", "-O2", "-march=x86-64-v3", "-march=native", "-c", "a.c"])
+        self.assertIn("-march=x86_64_v3", command)
+        self.assertIn("-march=native", command)
+        self.assertNotIn("-march=x86-64-v3", command)
+        self.assertEqual(switchrecomp.cc_cmd(["gcc", "-march=x86-64-v3"]), ["gcc", "-march=x86-64-v3"])
+
     def test_a_clang_module_is_recognized(self):
         clang = {"inputs": {"compiler": {"driver": "zig-cc", "version": "clang version 20"}}}
         gcc = {"inputs": {"compiler": {"version": "gcc 16"}}}
