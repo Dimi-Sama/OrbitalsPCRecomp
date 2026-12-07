@@ -810,7 +810,7 @@ def main():
     objs = compile_all(files, cc, a.O, build, target_win, a.jobs, say, extra,
                        object_cache=a.object_cache, compiler=compiler)
     say('Linking %s ...' % os.path.basename(modout))
-    with tempfile.TemporaryDirectory(dir=outdir, prefix='.recompile-') as work:
+    with module_build.staging_directory(outdir, '.recompile-') as work:
         pending_module = Path(work) / Path(modout).name
         pending_exe = Path(work) / Path(exe).name
         link_module(objs, cc, str(pending_module), target_win, say)
