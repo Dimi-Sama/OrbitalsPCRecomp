@@ -74,6 +74,19 @@ static void nvn_hle_install(u64 (*find)(const char*));
 void nvn_hook_install(u64 (*find)(const char*)){
 #ifdef SWR_HAVE_NVN
   { extern int gpu_nvn_wanted(void); if(gpu_nvn_wanted()){ nvn_hle_install(find); return; } }
+  /* A Switch 2 game's own NVN driver cannot run on the OpenGL GPU: without renderer=vulkan it stops at an assert (svcBreak) that
+     tells the player nothing (#48: Orbitals.exe started by a .bat, under Proton). Eden's renderer and the census go on. */
+  { extern int g_edenvk_want;
+    if((g_title_id>>56)==0x04 && !g_edenvk_want && !getenv("SWR_NVN_CENSUS"))
+      fatal("This game needs the Vulkan renderer, which was not selected.\n\nStart it from Liftoff (the launcher)%s. "
+            "Do not start the game's program or a .bat file directly.\n\nOn Linux and Steam Deck, use the Linux version of Liftoff, "
+            "not the Windows files under Proton.",
+#ifdef _WIN32
+            " or Play-Orbitals.ps1"
+#else
+            ""
+#endif
+            ); }
 #endif
   if(!getenv("SWR_NVN_CENSUS")) return;
   extern GuestFn* g_disp; extern u64 g_code_lo, g_code_hi;
