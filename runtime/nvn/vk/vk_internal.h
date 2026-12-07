@@ -40,6 +40,8 @@ typedef enum {
     VK_NO_CONTRACTION_OFF,
     VK_NO_CONTRACTION_HULL,
     VK_NO_CONTRACTION_GRAPHICS,
+    VK_NO_CONTRACTION_GRAPHICS_FMA,   // NXRT_VK_NO_CONTRACT=3: vertex + fragment, their Fma too
+    VK_NO_CONTRACTION_ALL_FMA,        // NXRT_VK_NO_CONTRACT=4: compute too
 } vk_no_contraction;
 
 typedef struct {

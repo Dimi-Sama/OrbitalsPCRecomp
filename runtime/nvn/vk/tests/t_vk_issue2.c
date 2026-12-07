@@ -35,12 +35,32 @@ static int test_no_contraction(void) {
     };
     size_t n;
     unsigned added;
-    uint32_t *out = vkspv_no_contraction(fragment, WORDS(fragment), &n, &added);
+    uint32_t *out = vkspv_no_contraction(fragment, WORDS(fragment), &n, &added, 0);
     CHECK(out && added == 1 && n == WORDS(fragment) + 3);
     CHECK(out[16] == INST(3, DECORATE) && out[17] == 9 && out[18] == 42 && out[19] == INST(3, TYPE_FLOAT));
-    CHECK(!vkspv_no_contraction(out, n, &n, &added) && !added);
+    CHECK(!vkspv_no_contraction(out, n, &n, &added, 0) && !added);
     free(out);
-    CHECK(!vkspv_no_contraction(fragment, WORDS(fragment) - 1, &n, &added) && !added);
+    CHECK(!vkspv_no_contraction(fragment, WORDS(fragment) - 1, &n, &added, 0) && !added);
+    return 0;
+}
+
+static int test_no_contraction_fma(void) {
+    // %2 = OpExtInstImport "GLSL.std.450"; an Fma (50) and a Sqrt (31) of it: only the Fma is decorated, and only when asked
+    const uint32_t shader[] = {
+        0x07230203, 0x00010300, 0, 12, 0,
+        INST(6, 11), 2, 0x4c534c47, 0x6474732e, 0x3035342e, 0,
+        INST(3, TYPE_FLOAT), 1, 32,
+        INST(8, 12), 1, 7, 2, 50, 5, 5, 6,
+        INST(6, 12), 1, 8, 2, 31, 7
+    };
+    size_t n;
+    unsigned added;
+    CHECK(!vkspv_no_contraction(shader, WORDS(shader), &n, &added, 0) && !added);
+    uint32_t *out = vkspv_no_contraction(shader, WORDS(shader), &n, &added, 1);
+    CHECK(out && added == 1 && n == WORDS(shader) + 3);
+    CHECK(out[11] == INST(3, DECORATE) && out[12] == 7 && out[13] == 42);
+    CHECK(!vkspv_no_contraction(out, n, &n, &added, 1) && !added);
+    free(out);
     return 0;
 }
 
@@ -95,5 +115,5 @@ static int test_warp_sync(void) {
 }
 
 int main(void) {
-    return test_no_contraction() || test_warp_sync();
+    return test_no_contraction() || test_no_contraction_fma() || test_warp_sync();
 }
