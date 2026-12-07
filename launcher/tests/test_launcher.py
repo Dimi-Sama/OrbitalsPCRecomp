@@ -661,6 +661,18 @@ class LocalStateTest(unittest.TestCase):
         self.assertFalse((core.latest_run(self.profiles) / core.EXE).exists())
 
 
+class FailureLogTest(unittest.TestCase):
+    def test_the_reason_is_logged_on_one_line_without_local_folders(self):
+        folder = Path(tempfile.gettempdir()) / "orbitals-private-name"
+        with self.assertLogs(core.LOG, "ERROR") as logs:
+            core.log_failure("shader_preparation_failed",
+                             f"decoding global failed (exit 1):{chr(10)}cannot open {folder / 'cache'}", (folder,), phase="error")
+        self.assertEqual(len(logs.records), 1)
+        line = logs.records[0].getMessage()
+        self.assertIn("phase=error reason=decoding global failed (exit 1): | cannot open <local folder>", line)
+        self.assertNotIn("orbitals-private-name", line)
+
+
 class ReportTest(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()

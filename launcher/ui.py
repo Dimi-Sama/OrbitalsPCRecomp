@@ -498,7 +498,7 @@ class Launcher:
         try:
             callback()
         except (OSError, LauncherError, subprocess.SubprocessError, tk.TclError) as error:
-            LOG.error("event=action_failed type=%s", type(error).__name__)
+            core.log_failure("action_failed", error, (self.local,), type=type(error).__name__)
             self.copy_from(error)
             dialogs.error(self.root, "That did not work", str(error))
 
@@ -828,7 +828,8 @@ class Launcher:
                 self.refresh()
             elif kind == "error":
                 self.page_state.set("The operation failed.")
-                LOG.error("event=background_failed type=%s", type(value).__name__)
+                roots = (self.local, self.game.root) if self.game else (self.local,)
+                core.log_failure("background_failed", value, roots, type=type(value).__name__)
                 if self.closing:
                     self.leave()
                     return
