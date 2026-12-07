@@ -250,6 +250,12 @@ class GeneralPage(SettingsPage):
         rows.switch("Wake the completion thread", describe="A/B test for slow GPU synchronization (completion_wake): the thread that "
                     "notices finished GPU work is woken as soon as there is some. Off by default. "
                     "Applies the next time you start the game.", enabled=self.free, **self.setting("completion_wake"))
+        rows.switch("Write-back snapshots in video memory", describe="A/B test for low frame rates on AMD (wb_base_device): "
+                    "NVIDIA cards with 6 GB or more already do this; turn it on to compare on AMD or Intel. Off by default. "
+                    "Applies the next time you start the game.", enabled=self.free, **self.setting("wb_base_device"))
+        rows.switch("Precise multiply-add in shaders", describe="Test for lines or speckles on AMD graphics cards (precise_fma). "
+                    "Shaders are built again, so the first minutes stutter. Off by default. "
+                    "Applies the next time you start the game.", enabled=self.free, **self.setting("precise_fma"))
         rows.switch("Unlocked frame rate (benchmark)", describe="Measures how many frames your PC can make: no 60 FPS cap from the "
                     "runtime's display or the game's frame limit (fps_unlocked). The game's speed stays right, the picture can tear and the "
                     "frame rate varies. Not frame generation. Off by default; applies the next time you start the game.",

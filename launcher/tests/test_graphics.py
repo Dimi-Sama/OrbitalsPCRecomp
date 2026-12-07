@@ -115,6 +115,11 @@ class GraphicsTest(unittest.TestCase):
                 _, sync_env = core.launch_options(game, run, self.root / "cache",
                                                   session_settings | {"sync_target_fence": True, "completion_wake": True})
                 self.assertEqual((sync_env["SWR_SYNC_TARGET_FENCE"], sync_env["NXRT_VK_COMPLETION_WAKE"]), ("1", "1"))
+                self.assertNotIn("NXRT_VK_WB_BASE_DEVICE", env)
+                self.assertNotIn("NXRT_VK_NO_CONTRACT", env)
+                _, amd_env = core.launch_options(game, run, self.root / "cache",
+                                                 session_settings | {"wb_base_device": True, "precise_fma": True})
+                self.assertEqual((amd_env["NXRT_VK_WB_BASE_DEVICE"], amd_env["NXRT_VK_NO_CONTRACT"]), ("1", "3"))
                 with self.assertRaises(core.LauncherError):
                     core.launch_options(game, run, self.root / "cache", session_settings | {"completion_wake": "1"})
                 overlay = run / core.DATA / "romfs_overlay" / graphics.ENGINE
