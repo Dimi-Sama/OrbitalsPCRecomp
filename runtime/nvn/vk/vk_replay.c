@@ -2660,6 +2660,7 @@ static void split_now(void) { PH0(); split_now_(); PH1(PH_SPLIT); }
 static void split_now_(void) {   // what is recorded so far goes to the GPU, recording goes on in a new slot (no pass may be open)
     g_split_t = now_ns(); g_splits++;
     if (g_nwb) wb_flush();
+    vkm_wb_close();
     vkf_args_flush(vks_cb());
     gt_mark(vks_cb(), 'e', 0, 0, 0, "split");
     if (g_sub.tq) vkCmdWriteTimestamp2(vks_cb(), VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, g_tqp, 2 * (uint32_t)(g_sub.tq - 1) + 1);
@@ -2684,6 +2685,7 @@ void vkr_sub_end(void) {
     PASS_END();
     if (g_nrtrb) rt_readback_flush();
     if (g_nwb) wb_flush();
+    vkm_wb_close();
     vkf_args_flush(vks_cb());
     gt_mark(vks_cb(), 'e', 0, 0, 0, "end");
     if (g_sub.tq) vkCmdWriteTimestamp2(vks_cb(), VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, g_tqp, 2 * (uint32_t)(g_sub.tq - 1) + 1);

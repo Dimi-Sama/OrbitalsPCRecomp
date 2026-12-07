@@ -7,7 +7,7 @@ The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 - `launcher.log` says why an operation failed (shader preparation, background jobs, menu actions), with local folders masked. A failed shader preparation only logged `phase=error` ([#56](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/56)).
 - A Switch 2 game started without the Vulkan renderer now says to start it from Liftoff or `Play-Orbitals.ps1`, instead of stopping with `svcBreak` ([#48](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/48)).
 - Two test switches under General > Diagnostics, off by default: write-back snapshots in video memory ([#11](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11)) and precise multiply-add in shaders ([#15](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/15), [#49](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/49)). Neither is validated as a fix yet.
-- Vulkan logs write-back ring statistics, and `NXRT_VK_WB_RING_MB` sets the ring's size for comparisons ([#51](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/51), not fixed yet).
+- Candidate fix for the frame rate drop with the water gun ([#51](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/51)), **off by default**: `NXRT_VK_WB_COALESCE=1` compares a range written by several dispatches once per submission. One run on an RTX 5070 Laptop at the largest arc: 6.8 to 30.0 FPS, no visible difference. Vulkan also logs write-back ring statistics, and `NXRT_VK_WB_RING_MB` sets the ring's size.
 
 ## v0.1.7.2
 
