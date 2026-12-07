@@ -235,6 +235,28 @@ static void test_take(void) {
     wring_released(&r, 200); wring_released(&r, 100); CHECK(atomic_load(&r.tail) == 200);   // never moves back
 }
 
+static void test_coalesce(void) {
+    static wbo_t o; int a = 0;
+    o.count = 0;
+    CHECK(!wbo_find(&o, 0x1000, 256, 1));
+    CHECK(wbo_add(&o, 0x1000, 256, 1, &a));
+    CHECK(wbo_find(&o, 0x1000, 256, 1));
+    CHECK(!wbo_find(&o, 0x1000, 128, 1));   // another length: its own plan
+    CHECK(!wbo_find(&o, 0x1000, 256, 2));   // the pools changed: another buffer may be behind the address
+    wbo_seal(&o, 0x1100, 16);               // beside it (the range ends at 0x1100): still open
+    CHECK(wbo_find(&o, 0x1000, 256, 1));
+    wbo_seal(&o, 0x0ff0, 16);               // ends where it starts
+    CHECK(wbo_find(&o, 0x1000, 256, 1));
+    wbo_seal(&o, 0x10fc, 4);                // its last word written by something that lands on its own
+    CHECK(!wbo_find(&o, 0x1000, 256, 1));
+    CHECK(o.count == 1 && o.e[0].rec == &a);   // sealed, not dropped: still compared at the end
+    CHECK(wbo_add(&o, 0x1000, 256, 1, &a));    // the next dispatch's plan
+    CHECK(wbo_find(&o, 0x1000, 256, 1));
+    o.count = 0;
+    for (int i = 0; i < WBO_MAX; i++) CHECK(wbo_add(&o, 0x10000 + 64ull * i, 64, 1, &a));
+    CHECK(!wbo_add(&o, 0x90000, 64, 1, &a));
+}
+
 int main(void) {
     printf("old rule (pre-fix, expected to overlap):\n"); { int f = g_failures; test_two_ranges(1); CHECK(g_failures == f); printf("  overlaps %d\n", g_overlaps); }
     printf("two ranges, held plans:\n"); test_two_ranges(0); printf("  overlaps %d\n", g_overlaps);
@@ -243,6 +265,7 @@ int main(void) {
     printf("prepare with no memory\n"); test_prepare();
     printf("post room\n"); test_postq();
     printf("full post queue with no memory\n"); test_postq_full_nomem();
+    printf("one comparison per range\n"); test_coalesce();
     printf("random mixed batches\n"); test_random(1); test_random(0);
     printf(g_failures ? "FAILED: %d\n" : "OK\n", g_failures);
     return g_failures != 0;

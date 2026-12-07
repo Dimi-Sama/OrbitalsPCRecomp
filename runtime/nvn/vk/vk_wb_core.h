@@ -112,6 +112,28 @@ static inline int wbp_prepare(wring_t *r, wbp_in in, wbp_t *p, wbp_make_fn make,
     }
 }
 
+// ---------- One comparison per range and submission (NXRT_VK_WB_COALESCE) ----------
+// A dispatch range's landing is posted after its first dispatch, as always, but its comparison is recorded only when the submission ends: landings
+// run after the whole submission, so a later dispatch writing the same range needs neither a snapshot nor a landing of its own, its words are in
+// that comparison. That holds while nothing else posted since took the range's bytes as they were then (a copy, a fill, an inline update, a whole
+// range or a comparison recorded at once): it would land after the first landing and put older bytes over the later dispatch's. Such a write seals
+// the entries it overlaps: they are still compared at the end, and the next dispatch to write the range gets a plan and a landing of its own
+enum { WBO_MAX = 512 };
+typedef struct { uint64_t a, n; uint32_t gen; int open; void *rec; } wbo_ent;   // gen: the pools' generation (the buffer behind [a, a+n))
+typedef struct { int count; wbo_ent e[WBO_MAX]; } wbo_t;
+static inline int wbo_find(const wbo_t *o, uint64_t a, uint64_t n, uint32_t gen) {
+    for (int i = o->count - 1; i >= 0; i--) if (o->e[i].open && o->e[i].a == a && o->e[i].n == n && o->e[i].gen == gen) return 1;
+    return 0;
+}
+static inline void wbo_seal(wbo_t *o, uint64_t a, uint64_t n) {
+    for (int i = 0; i < o->count; i++) if (o->e[i].open && a < o->e[i].a + o->e[i].n && o->e[i].a < a + n) o->e[i].open = 0;
+}
+static inline int wbo_add(wbo_t *o, uint64_t a, uint64_t n, uint32_t gen, void *rec) {   // 0: full (the caller compares at once and seals)
+    if (o->count >= WBO_MAX) return 0;
+    o->e[o->count++] = (wbo_ent){a, n, gen, 1, rec};
+    return 1;
+}
+
 // ---------- Room for completion effects ----------
 // A queue of n entries of esz bytes; reserved entries are room set aside before a dispatch, so posting its landings afterwards cannot fail
 typedef struct { void *v; size_t n, cap, reserved, esz; } postq_t;

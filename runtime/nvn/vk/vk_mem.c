@@ -864,7 +864,7 @@ static void wb_land(void *arg);
 static int g_wb_dropped_said;
 static _Atomic uint64_t s_wbb_host, s_wbb_dev, s_wbb_fb, s_wbb_forced, s_wbb_drop;
 // Per interval, recording thread only: dispatch ranges by what happened to them, the ring's fullest point, and the ranges seen again in a frame
-static struct { uint64_t ranges, bytes, distinct, distinct_bytes, none, none_bytes, peak; } g_wbr;
+static struct { uint64_t ranges, bytes, distinct, distinct_bytes, none, none_bytes, peak, reused, reused_bytes; } g_wbr;
 static void wbr_note(uint64_t addr, uint64_t len, int planned) {
     enum { N = 4096 };   // a frame has under 1000 ranges
     static struct { uint64_t addr, len, frame; } seen[N];
@@ -914,7 +914,12 @@ static void wd_emit(VkCommandBuffer cb, wb_t *w, VkBuffer bb) {
         vkCmdPushConstants(cb, g_wd_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
         vkCmdDispatch(cb, (uint32_t)cnt, 1, 1);
     }
-    wb_post_planned(w);
+}
+// The comparison of a planned range, or the copy the CPU compares, into cb
+static VkBuffer g_wrd;   // the device snapshot ring (below)
+static void wb_compare(VkCommandBuffer cb, wb_t *w) {
+    if (w->kind == 5) { wd_emit(cb, w, w->plan.mode == WBP_DEV ? g_wrd : g_wr); return; }
+    VkBufferCopy c = {w->po, w->after_at, w->len}; vkCmdCopyBuffer(cb, w->pb, g_wr, 1, &c);
 }
 // ---------- Snapshots in device memory (NXRT_VK_WB_BASE_DEVICE=1, with NXRT_VK_WB_GPU) ----------
 // A dispatch's snapshot goes to device memory instead of the host ring, where wb_diff.comp reads it: the whole range no longer crosses PCIe twice
@@ -991,8 +996,10 @@ static void wb_to_host(VkCommandBuffer cb) {
                    VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
                    VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
 }
+static void wb_seal(uint64_t addr, uint64_t len);
 static void gpu_wrote(uint64_t addr, uint64_t len, int batched) {
     if (wb_off()) return;
+    wb_seal(addr, len);
     wblog("rec", addr, len, 4, 0);
     if (wb_skip(addr, len, 1)) return;
     VkBuffer pb; VkDeviceSize po;
@@ -1030,13 +1037,19 @@ static int wb_make(void *ctx, const wbp_t *p) {
     if (!r || !(tok = vks_post_reserve())) { free(r); return 0; }
     r->tok = tok; m->r = r; return 1;
 }
-// A dispatch's range before the shader runs (vk_mem.h). No plan (land NULL): the whole range goes back
+// NXRT_VK_WB_COALESCE=1: one comparison per range and submission (vk_wb_core.h). Off by default until measured and checked in game (#51)
+static wbo_t g_wbo;   // the recording thread's
+static void wb_seal(uint64_t addr, uint64_t len) { if (g_wbo.count) wbo_seal(&g_wbo, addr, len); }
+static int wbc_on(void) { static int v = -1; if (v < 0) { v = vkc_int("wb_coalesce", 0); if (v) VKLOG("wb_coalesce: a range written again in a submission is compared once, at its end"); } return v; }
+// A dispatch's range before the shader runs (vk_mem.h). No plan (land NULL): the whole range goes back, unless covered
 int vkm_wb_prepare(vkm_writeback *w) {
     VkBuffer pb; VkDeviceSize po; uint64_t len = w->n;
     VkCommandBuffer cb = vks_cb();
     if (w->land) { wb_plan_drop(w->land); w->land = NULL; }   // planned for an earlier dispatch that posted nothing (its copy is recorded: its room is not rewound)
+    w->covered = 0;
     if (wb_off() || wb_skip(w->a, len, 0)) return 0;
     if (vkc_int("wb_whole", 0) || !cb || !len || !vkm_addr(w->a, len, &pb, &po) || !wr_init()) return 0;
+    if (wbc_on() && wbo_find(&g_wbo, w->a, len, vkm_pool_gen())) { w->covered = 1; return 0; }
     static uint64_t seen; static int every = -1; if (every < 0) every = vkc_int("wb_base_device_fail", 0);
     int gm = wb_gpu(), dev = wbd_on() != 0, gpu_ok = gm && wd_init();
     wbp_in in = {len, po, g_vk.props.limits.minStorageBufferOffsetAlignment, g_vk.props.limits.maxStorageBufferRange, gm, dev, gpu_ok, dev && gpu_ok && wrd_init(), every, &seen};
@@ -1056,9 +1069,22 @@ static void gpu_wrote_base(vkm_writeback *rg, VkCommandBuffer cb) {
     wb_t *w = rg->land; rg->land = NULL;
     wblog("rec", w->addr, w->len, 3, 0);
     (void)wb_skip(w->addr, w->len, 1);   // (counts the bytes; the pool's flags were looked at when the plan was made)
-    if (w->kind == 5) { wd_emit(cb, w, w->plan.mode == WBP_DEV ? g_wrd : g_wr); return; }
-    VkBufferCopy c = {w->po, w->after_at, w->len}; vkCmdCopyBuffer(cb, w->pb, g_wr, 1, &c);
+    // Posted now either way. Deferred, the record stays valid until the comparison is recorded: its landing runs after this submission completes
+    if (wbc_on() && wbo_add(&g_wbo, w->addr, w->len, vkm_pool_gen(), w)) { wb_post_planned(w); return; }
+    wbo_seal(&g_wbo, w->addr, w->len);
+    wb_compare(cb, w);
     wb_post_planned(w);
+}
+void vkm_wb_close(void) {
+    if (!g_wbo.count) return;
+    VkCommandBuffer cb = vks_cb();
+    if (cb) {
+        vk_mem_barrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+                       VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+        for (int i = 0; i < g_wbo.count; i++) wb_compare(cb, g_wbo.e[i].rec);
+        wb_to_host(cb);
+    } else VKRED("wb_coalesce: %d comparisons with no command buffer", g_wbo.count);
+    g_wbo.count = 0;
 }
 void vkm_gpu_writebacks(vkm_writeback *ranges, int count) {
     VkCommandBuffer cb = vks_cb();
@@ -1067,7 +1093,8 @@ void vkm_gpu_writebacks(vkm_writeback *ranges, int count) {
     vk_mem_barrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
                    VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
     for (int i = 0; i < count; i++) {
-        wbr_note(ranges[i].a, ranges[i].n, ranges[i].land != NULL);
+        wbr_note(ranges[i].a, ranges[i].n, ranges[i].land != NULL || ranges[i].covered);
+        if (ranges[i].covered) { ranges[i].covered = 0; g_wbr.reused++; g_wbr.reused_bytes += ranges[i].n; (void)wb_skip(ranges[i].a, ranges[i].n, 1); continue; }
         if (ranges[i].land) gpu_wrote_base(&ranges[i], cb);
         else gpu_wrote(ranges[i].a, ranges[i].n, 1);
     }
@@ -1076,6 +1103,7 @@ void vkm_gpu_writebacks(vkm_writeback *ranges, int count) {
 void vkm_wb_drop(vkm_writeback *ranges, int count) { for (int i = 0; i < count; i++) if (ranges[i].land) { wb_plan_drop(ranges[i].land); ranges[i].land = NULL; } }
 // Writes whose bytes the CPU knows (inline uniform updates, fills): the GPU writes the mirror in order, guest memory gets the same bytes at completion
 void vkm_cpu_also(uint64_t addr, uint64_t len, const void *data, int fill, uint32_t value) {
+    wb_seal(addr, len);
     wb_t *w = calloc(1, sizeof *w); w->addr = addr; w->len = len; w->kind = fill ? 2 : 1; w->fill = value;
     if (!fill) { uint8_t *c = malloc((size_t)len); memcpy(c, data, (size_t)len); w->cpu = c; }
     gpu_pending(addr, len, 1);
@@ -1124,6 +1152,7 @@ void vkm_frame_tick(uint64_t frame) {
     if (g_wbr.ranges) VKLOG("wb_ring per frame: %.1f dispatch ranges (%.1f MB), %.1f distinct (%.1f MB); %.1f without a snapshot (whole range back, %.1f MB); ring %llu MB, at most %.0f MB in use",
         (double)g_wbr.ranges / df, g_wbr.bytes / 1048576.0 / df, (double)g_wbr.distinct / df, g_wbr.distinct_bytes / 1048576.0 / df,
         (double)g_wbr.none / df, g_wbr.none_bytes / 1048576.0 / df, (unsigned long long)(g_ring.size >> 20), g_wbr.peak / 1048576.0);
+    if (g_wbr.reused) VKLOG("wb_coalesce per frame: %.1f ranges (%.1f MB) left to an earlier comparison", (double)g_wbr.reused / df, g_wbr.reused_bytes / 1048576.0 / df);
     memset(&g_wbr, 0, sizeof g_wbr);
     prev = s; prev_frame = frame; t_prev = now;
     { pool_t_ *top[4] = {0}; AcquireSRWLockShared(&g_lk);
