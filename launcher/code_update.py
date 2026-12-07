@@ -6,7 +6,6 @@ import os
 import shutil
 import stat
 import subprocess
-import tempfile
 import time
 from pathlib import Path
 
@@ -275,7 +274,7 @@ def apply(game, choice, *, install_dir=None, on_progress=lambda *args: None, man
         if current == READY and choice != RECOMPILE:
             return game
         rebuilt = choice == RECOMPILE
-        work = Path(tempfile.mkdtemp(dir=root, prefix=".orbitals-payload-"))
+        work = build.new_staging_directory(root, ".orbitals-payload-")
         try:
             stage = work / "new"
             for folder in (stage, work / "previous", work / "discard"):

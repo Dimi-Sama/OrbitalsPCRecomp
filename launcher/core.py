@@ -25,6 +25,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
+from module_build import staging_directory
+
 from . import VERSION, graphics, nup, nup_codec
 from .tasks import Stopped, Task
 
@@ -94,7 +96,7 @@ def stored_path(path, kit):
 def migrate_portable_data(source, destination, kit):
     if os.path.lexists(destination):
         raise LauncherError("The portable data folder already exists. Its contents were kept.")
-    with instance_lock(source), tempfile.TemporaryDirectory(prefix=".portable-", dir=destination.parent) as scratch:
+    with instance_lock(source), staging_directory(destination.parent, ".portable-") as scratch:
         stage = Path(scratch) / "data"
         stage.mkdir()
         with read_local(source, Path("launcher.json")) as file:
@@ -359,7 +361,14 @@ def installation_root(root):
             code_update.recover(root)
     for name in (EXE, MODULE):
         file = root / name
-        if not file.is_file() or file.stat().st_size == 0:
+        try:
+            info = file.stat()
+        except PermissionError as error:
+            raise LauncherError(f"Windows denies access to {name}. Open a terminal as administrator and run:\n"
+                                f'icacls "{file}" /reset') from error
+        except (FileNotFoundError, NotADirectoryError):
+            info = None
+        if info is None or not stat.S_ISREG(info.st_mode) or info.st_size == 0:
             raise LauncherError(f"{name} is missing or empty.")
     with (root / EXE).open("rb") as file:
         header = file.read(4)
@@ -428,7 +437,7 @@ def repair_installation(root, source):
     from . import code_update
 
     with instance_lock(root / code_update.LOCK), instance_lock(data), \
-            tempfile.TemporaryDirectory(prefix=".reconnect-", dir=data) as work:
+            staging_directory(data, ".reconnect-") as work:
         stage = Path(work)
         for name in missing:
             link_directory(stage / name, targets[name])
@@ -626,7 +635,7 @@ def prepare(source, template, installs, progress):
     installs.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(installs).free < total + 64 * 1024 * 1024:
         raise LauncherError(f"Not enough disk space. Free at least {(total / 2**30):.1f} GiB and try again.")
-    with tempfile.TemporaryDirectory(dir=installs, prefix=".preparing-") as scratch:
+    with staging_directory(installs, ".preparing-") as scratch:
         stage = Path(scratch) / "build"
         stage.mkdir()
         complete = 0
@@ -777,7 +786,7 @@ class Profiles:
         files = save_files(self.saves)
         if not files:
             raise LauncherError("This profile has no save yet.")
-        with tempfile.TemporaryDirectory(dir=parent, prefix=".save-") as scratch:
+        with staging_directory(parent, ".save-") as scratch:
             stage = Path(scratch) / "save"
             copy_files(self.saves, stage, files)
             destination = parent / (prefix + "-" + timestamp())
@@ -794,7 +803,7 @@ class Profiles:
         files = save_files(source)
         if not files:
             raise LauncherError("No SwitchRecomp save found in this folder.")
-        with tempfile.TemporaryDirectory(dir=self.directory, prefix=".restore-") as scratch:
+        with staging_directory(self.directory, ".restore-") as scratch:
             stage = Path(scratch) / "save"
             copy_files(source, stage, files)
             previous = self.directory / "backups"
@@ -1319,7 +1328,7 @@ def download_update(info, parent=None, on_progress=lambda done, total: None, ope
     if not expected or not re.fullmatch(r"[0-9a-f]{64}", expected):
         raise LauncherError(f"SHA256SUMS.txt of {info['latest']} does not list {name}.")
     digest = hashlib.sha256()
-    with tempfile.TemporaryDirectory(prefix=".orbitals-update-", dir=parent) as working:
+    with staging_directory(parent, ".orbitals-update-") as working:
         part = Path(working) / "download.part"
         staging = Path(working) / "unpacking"
         try:

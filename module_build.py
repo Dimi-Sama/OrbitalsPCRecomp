@@ -7,7 +7,11 @@ import json
 import mmap
 import os
 import re
+import secrets
+import shutil
+import stat
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -18,6 +22,29 @@ CONTRACT_FILES = ("a64.py", "codegen.py", "nxloader.py", "runtime/cpu.h",
                   "runtime/cpu_helpers.c", "runtime/module_abi.h",
                   "runtime/orbitals_buttons.c", "runtime/orbitals_buttons_internal.h", "runtime/orbitals_input.c")
 RUNTIME_INTERFACE = {"runtime/main.c": 2, "runtime/orbitals_settings.c": 2}
+
+
+def new_staging_directory(parent, prefix):
+    """A folder to build files in before moving them into place.
+
+    Not tempfile's: since Python 3.12.4 its folders are owner-only on Windows, and a file moved out of one keeps
+    that list. After a run as administrator the owner is Administrators and the game can no longer be opened."""
+    path = Path(parent).absolute() / (prefix + secrets.token_hex(8))
+    path.mkdir(0o777 if os.name == "nt" else 0o700)
+    return path
+
+
+@contextmanager
+def staging_directory(parent, prefix):
+    def writable_again(function, path, error):
+        os.chmod(path, stat.S_IWRITE)  # a read-only file stops Windows from deleting it
+        function(path)
+
+    path = new_staging_directory(parent, prefix)
+    try:
+        yield str(path)
+    finally:
+        shutil.rmtree(path, onexc=writable_again)
 
 
 def digest(value):
