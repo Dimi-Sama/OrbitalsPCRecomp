@@ -28,6 +28,7 @@ int main(void) {
     errors += check_mask("Other device (RADV NAVI10)", 0x10de, radv, NULL, 0xf0);
     errors += check_mask("AMD Radeon (RADV NAVI10)", 0x1002, radv, "1", 0xf0);
     errors += check_mask("AMD Radeon (RADV NAVI10)", 0x1002, radv, "0", 0);
+    errors += check_mask("AMD Radeon (compute only, as AMD on Windows)", 0x1002, radv, "2", VK_SHADER_STAGE_COMPUTE_BIT);
     errors += vk_subgroup32_stages(0, NULL, 1) != 0;
     errors += !vk_compute_has_32_lanes(rdna1, 1, "5c7fb5af900ce0bc");
     errors += !vk_compute_has_32_lanes(rdna1, 1, "f27f74bb26d86ae9");

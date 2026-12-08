@@ -22,6 +22,8 @@ static inline int vk_radv_navi10_or_navi14(const VkPhysicalDeviceProperties *pro
 
 static inline VkShaderStageFlags vk_subgroup32_stages(VkShaderStageFlags supported, const char *override, int particle_sort_only) {
     if (override && *override == '0') return 0;
+    // "2": compute only, what AMD's Windows driver offers, to reproduce its fragment shaders elsewhere
+    if (override && *override == '2') return supported & VK_SHADER_STAGE_COMPUTE_BIT;
     return particle_sort_only ? supported & (VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT) : supported;
 }
 

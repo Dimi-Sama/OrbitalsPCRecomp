@@ -1161,6 +1161,15 @@ vks_shader *vksh_make(const char *key, const uint8_t *spv, size_t spv_size, cons
         if (nq) { nw = qn; static _Atomic uint64_t nsh; uint64_t k2 = atomic_fetch_add(&nsh, 1) + 1;
             if (k2 <= 4 || !(k2 % 50)) VKLOG("shader %s: %d quad shuffle%s through quad operations (%llu shaders so far)", key, nq, nq > 1 ? "s" : "", (unsigned long long)k2); }
     }
+    if (s->stage == VKS_FS && g_vk.fs_lanes32) {   // #49, #57: no 32-lane fragment shaders on this device (vk_spv_issue2.c)
+        size_t ln = 0; unsigned nl = 0;
+        uint32_t *lw = vkspv_lanes32(w, nw, &ln, &nl);
+        if (lw) { free(w); w = lw; nw = ln;
+            const char *dd = getenv("NXRT_VK_TYPED_DUMP");   // test: <dir>/<key>-lanes.spv (spirv-val them)
+            if (dd && *dd) { char p[MAX_PATH]; snprintf(p, sizeof p, "%s/%s-lanes.spv", dd, key); FILE *f = fopen(p, "wb"); if (f) { fwrite(w, 4, nw, f); fclose(f); } }
+            static _Atomic uint64_t nsh; uint64_t k2 = atomic_fetch_add(&nsh, 1) + 1;
+            if (k2 <= 4 || !(k2 % 100)) VKLOG("shader %s: %u lane operations kept to groups of 32 (%llu shaders so far)", key, nl, (unsigned long long)k2); }
+    }
     // Issue #2: synchronize the particle sort shaders identified by KingsmanZer0.
     if (g_vk.warp_sync && s->stage == VKS_CS && vk_is_particle_sort_shader(key)) {
         size_t sync_words = 0;
