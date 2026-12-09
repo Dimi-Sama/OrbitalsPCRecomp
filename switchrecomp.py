@@ -138,15 +138,26 @@ def write_if_changed(p, text):
     return True
 
 
+def split_units(funcs, order, chunk_instrs):
+    """Cut the functions into compilation units whose boundaries depend on the functions around them, not on how many
+    instructions came before. A unit ends after a function chosen by its address (about one in four, once the unit holds
+    the target size) or when it holds twice the target. Adding or removing a function then changes the unit it
+    belongs to and the next boundary stays where it was, so the object cache keeps every other unit."""
+    chunks = []; cur = []; n = 0
+    for a in order:
+        f = funcs[a]; cur.append(f); n += len(f.addrs)
+        anchor = n >= chunk_instrs and ((a >> 2) * 0x9E3779B1 & 0xFFFFFFFF) >> 20 & 3 == 0
+        if anchor or n >= chunk_instrs * 2:
+            chunks.append(cur); cur = []; n = 0
+    if cur: chunks.append(cur)
+    return chunks
+
+
 def gen_module(prog, mods, npdm, outdir, title, chunk_instrs, say):
     funcs = prog.funcs
     order = sorted(funcs)
     # split by instruction count
-    chunks = []; cur = []; n = 0
-    for a in order:
-        f = funcs[a]; cur.append(f); n += len(f.addrs)
-        if n >= chunk_instrs: chunks.append(cur); cur = []; n = 0
-    if cur: chunks.append(cur)
+    chunks = split_units(funcs, order, chunk_instrs)
     files = []
     t0 = time.time()
     for ci, ch in enumerate(chunks):
@@ -154,11 +165,14 @@ def gen_module(prog, mods, npdm, outdir, title, chunk_instrs, say):
         # only prototype what this chunk references
         refs = set(re.findall(r'\bF_[0-9A-F]+\b', text))
         protos = ''.join('void %s(CPU* RESTRICT c, u64 e);\n' % r for r in sorted(refs))
-        p = os.path.join(outdir, 'code_%03d.c' % ci)
+        p = os.path.join(outdir, 'code_%08X.c' % ch[0].start)   # named by its first function: a unit keeps its name, and its cached object, when others come and go
         write_if_changed(p, '#include "cpu.h"\n' + protos + text + '\n')
         files.append(p)
         if ci % 20 == 0 or ci == len(chunks) - 1:
             say('  C generated: %d/%d chunks (%.0fs)' % (ci + 1, len(chunks), time.time() - t0))
+    for stale in Path(outdir).glob('code_*.c'):   # units of an earlier generation that no longer exist
+        if str(stale) not in files and os.path.join(outdir, stale.name) not in files:
+            stale.unlink()
     # main module: tables + interpreter
     ents = []
     for a in order:
