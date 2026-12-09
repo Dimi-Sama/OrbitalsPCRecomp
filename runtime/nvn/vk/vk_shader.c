@@ -968,8 +968,8 @@ uint32_t *vkspv_type_images(const uint32_t *w, size_t n, int nb, const uint32_t 
 // ---------- Quad shuffles in fragment shaders (helper invocations) ----------
 // Maxwell computes a fragment shader's derivatives with SHFL across the 2x2 quad; the translator writes OpGroupNonUniformShuffle with an index computed
 // from the lane. Vulkan does not make helper invocations (the quad's pixels outside the triangle) active for that operation, only for quad operations:
-// NVIDIA and AMD include them anyway, Intel does not, and a shuffle from a helper lane returns garbage along every triangle edge (the white edges on
-// dark surfaces, KNOWN_ISSUES.md). Each shuffle becomes: a source in the lane's own quad read with OpGroupNonUniformQuadSwap (horizontal / vertical /
+// NVIDIA and Mesa's RADV include them anyway, Intel and AMD's Windows driver do not (#49), and a shuffle from a helper lane returns garbage along
+// every triangle edge (the white edges on dark surfaces, KNOWN_ISSUES.md). Each shuffle becomes: a source in the lane's own quad read with OpGroupNonUniformQuadSwap (horizontal / vertical /
 // diagonal by (index ^ lane) & 3; helpers take part), any other source with the original shuffle. The same values wherever the original is defined.
 // Returns the new length (*pw replaced) and *count shuffles rewritten; n when nothing changed
 size_t vkspv_quad_shuffles(uint32_t **pw, size_t n, int *count) {
@@ -1024,10 +1024,14 @@ size_t vkspv_quad_shuffles(uint32_t **pw, size_t n, int *count) {
     free(w); *pw = o.w;
     return o.n;
 }
-// NXRT_VK_QUAD_SHUFFLE: 1 every device, 0 none; default: Intel only (the devices that leave helper invocations out of shuffles)
+// NXRT_VK_QUAD_SHUFFLE: 1 every device, 0 none; default: the devices that leave helper invocations out of shuffles: Intel, and AMD under Windows
 static int quad_shuffle_on(void) {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("NXRT_VK_QUAD_SHUFFLE"); on = e && *e ? *e == '1' : g_vk.props.vendorID == 0x8086;
+    if (on < 0) { const char *e = getenv("NXRT_VK_QUAD_SHUFFLE"); int amd_windows = 0;
+#ifdef _WIN32
+        amd_windows = g_vk.props.vendorID == 0x1002;
+#endif
+        on = e && *e ? *e == '1' : g_vk.props.vendorID == 0x8086 || amd_windows;
         VKLOG("fragment shader quad shuffles through quad operations: %s", on ? "on" : "off"); }
     return on;
 }
