@@ -72,7 +72,8 @@ class ToolsPage(RowsPage):
                     "are kept, and a copy of the list before. Adding it again replaces it."
                     + (f"\n\n{self.steam_said}" if self.steam_said else ""), enabled=lambda: not app.job)
         rows.group("Performance")
-        rows.action("Optimize compiled game", "Optimize", app.optimize_game, app.optimize_text,
+        rows.action("Recompile game code", "Recompile", app.optimize_game,
+                    lambda: app.optimize_text() + "\n\nThe title screen offers this by itself when there is something to add; here you can also change the processor level or the compiler.",
                     enabled=lambda: not (app.process or app.job) and app.optimize_available())
         rows.group("Updates")
         rows.action("Latest release", lambda: "Update" if app.update_info else "Check now",

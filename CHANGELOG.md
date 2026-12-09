@@ -2,6 +2,10 @@
 
 The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
+## Unreleased
+
+- Game code optimization no longer needs a manual step. The kit ships the 1,244 functions the interpreter reached on a co-op route (guest code addresses only, for game update 1.0.5) and every compilation takes them with the ones found in the executable and the ones this PC recorded. When the installed game code lacks some, the title screen offers **Optimize now** (same processor level and compiler as the installed code). Tools > Optimize compiled game is now **Recompile game code**, for changing the processor level or compiler.
+
 ## v0.1.7.6-rc1 — Release Candidate (performance)
 
 A test build focused on CPU performance, for the testers of [#11](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11). **The game code has to be recompiled once** (Liftoff offers it; saves, settings and shader caches are kept).

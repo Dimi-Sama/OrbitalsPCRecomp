@@ -360,13 +360,19 @@ class Launcher:
         """A recompilation can also switch the processor level (cpu_level.py): offered where this PC has x86-64-v3."""
         return bool(self.game) and core.optimization_status(self.game)["level"] is not None and cpu_level.supports_v3()
 
-    def optimize_game(self):
+    def optimize_now(self):
+        """The title screen's card: a recompilation with the installed module's own processor level and compiler, no question asked."""
+        self.optimize_game(ask=False)
+
+    def optimize_game(self, ask=True):
         self.guard()
         game = self.game
         if game is None:
             raise LauncherError("Locate an installation.")
         text = self.optimize_text()
-        if cpu_level.supports_v3():
+        if not ask:
+            flags, clang = None, None
+        elif cpu_level.supports_v3():
             tuned = core.optimization_status(game)["level"] == cpu_level.LEVEL_FLAG
             text += ("\n\nThis processor has AVX2 (x86-64-v3). Game code compiled for it runs a little faster (2-5 % less CPU on the "
                      "game thread in tests) and only on processors with AVX2: moved to an older PC, it has to be recompiled. "
@@ -386,17 +392,18 @@ class Launcher:
             self.set_game(updated)
             self.page_state.set("The game code is optimized and ready to play.")
 
-        compiler = dialogs.choose(self.root, "Which compiler?",
-                                  "Clang is the default: it compiles the game code in about 40 % less time than GCC with less memory, "
-                                  "and the game runs at the same speed. Clang is downloaded once (" + ("88" if core.WINDOWS else "54") + " MB, checked).",
-                                  ("Clang", "GCC", "Cancel"))
-        if compiler not in (0, 1):
-            return
-        clang = compiler == 0
+        if ask:
+            compiler = dialogs.choose(self.root, "Which compiler?",
+                                      "Clang is the default: it compiles the game code in about 40 % less time than GCC with less memory, "
+                                      "and the game runs at the same speed. Clang is downloaded once (" + ("88" if core.WINDOWS else "54") + " MB, checked).",
+                                      ("Clang", "GCC", "Cancel"))
+            if compiler not in (0, 1):
+                return
+            clang = compiler == 0
         self.background("Optimizing the compiled game…", lambda: code_update.apply(
             game, code_update.RECOMPILE, cpu_flags=flags, task=self.task, clang=clang, local=self.local,
             on_progress=lambda s, n, t: self.events.put(("progress", (s, n, t)))),
-            done, demo="RECOMPILING ORBITALS", retry=self.optimize_game, stoppable=True)
+            done, demo="RECOMPILING ORBITALS", retry=lambda: self.optimize_game(ask), stoppable=True)
 
     def restore_game(self):
         self.guard()
@@ -482,7 +489,27 @@ class Launcher:
         if self.game and not shader_preparation(self.game, self.profiles) and not self.profiles.data.get("shader_prep_declined"):
             return Card("Shaders are not prepared", "The first session pauses for each new one. Preparing them all takes about 15 minutes, "
                         "once.", [("Prepare now", act(self.prepare_shaders)), ("Not now", act(self.skip_shaders))])
+        if self.game and self.optimize_offered():
+            return Card("The game code can run faster", "Some functions still run in the interpreter, the slow path. Recompiling them takes about as "
+                        "long as the first setup, once. Saves, settings and shaders stay; the current code is kept until the new one passes its checks.",
+                        [("Optimize now", act(self.optimize_now)), ("Not now", act(self.skip_optimize))])
         return None
+
+    def optimize_signature(self):
+        """What the card was declined for: it comes back when the kit or a session brings more functions."""
+        st = core.optimization_status(self.game)
+        return [st["new"], st["discovered_missing"], st["compiled"]]
+
+    def optimize_offered(self):
+        try:
+            return (not self.process and core.optimization_status(self.game)["available"]
+                    and self.profiles.data.get("optimize_declined") != self.optimize_signature())
+        except (OSError, LauncherError, ValueError):
+            return False
+
+    def skip_optimize(self):
+        self.profiles.update(optimize_declined=self.optimize_signature())
+        self.refresh()
 
     def skip_shaders(self):
         self.profiles.update(shader_prep_declined=True)

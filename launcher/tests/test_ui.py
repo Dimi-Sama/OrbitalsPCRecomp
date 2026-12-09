@@ -190,6 +190,21 @@ class LauncherWindowTest(LauncherWindow):
         app.skip_shaders()
         self.assertIsNone(app.card())
 
+    def test_the_title_screen_offers_to_optimize_what_can_still_run_faster(self):
+        app = self.window()
+        app.skip_shaders()
+        status = {"available": True, "new": 3, "discovered_missing": 0, "compiled": 100, "level": None}
+        with patch.object(ui.core, "optimization_status", side_effect=lambda game: dict(status)):
+            self.assertEqual(app.card().title, "The game code can run faster")
+            app.skip_optimize()
+            self.assertIsNone(app.card())           # declined: not asked again for the same list
+            status["new"] = 4                       # the kit or a session brought more
+            self.assertEqual(app.card().title, "The game code can run faster")
+            with patch.object(app, "optimize_game") as run:
+                app.optimize_now()
+                run.assert_called_once_with(ask=False)   # no question: the installed module's own level and compiler
+        self.assertIsNone(app.card())
+
     def test_a_failed_long_job_is_a_card_with_its_retry(self):
         app = self.window()
         tried = []
