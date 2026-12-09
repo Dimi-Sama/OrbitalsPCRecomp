@@ -98,6 +98,22 @@ static int host_open(void){ setenv("SDL_NO_SIGNAL_HANDLERS","1",0);   /* SIGTERM
   return 1;
 }
 #endif
+#if defined(_WIN32)
+/* what the device itself played, in frames, and the wall time it took: a device clock that does not run at 48000 Hz (a DAC
+   set to another rate behind a driver that does not convert) shows here as a rate away from 1 */
+static void device_clock_log(void){
+  static unsigned long long last_frames; static u64 last_ns; static int have;
+  pm_lock(&host_lock);
+  MMTIME t; memset(&t,0,sizeof t); t.wType=TIME_SAMPLES;
+  MMRESULT r=device? waveOutGetPosition(device,&t,sizeof t) : MMSYSERR_INVALHANDLE;
+  pm_unlock(&host_lock);
+  if(r || t.wType!=TIME_SAMPLES) return;
+  u64 now=plat_ns(); unsigned long long frames=t.u.sample;
+  if(have && now>last_ns && frames>=last_frames)
+    LOG("audio: device played %llu frames in %.2f s, %.4f of 48000 Hz\n",frames-last_frames,(now-last_ns)/1e9,(double)(frames-last_frames)/((now-last_ns)/1e9)/48000.0);
+  last_frames=frames; last_ns=now; have=1;
+}
+#endif
 static void host_lost(const char* reason){
   WARN("audio: %s. Reopening the default device.\n",reason);
   device_close();
@@ -180,7 +196,11 @@ static void audio_output_worker(void* unused){
       ticks++; depth_sum+=queued; if(queued>depth_max) depth_max=queued; if(rate<rate_min) rate_min=rate;
       if(ticks%1000==0){ LOG("audio: output queue %.1f ms average, %.1f ms max, rate min %.4f, %.1f ms of silence skipped, %llu underrun frames, %llu producer waits\n",
                              depth_sum/1000.0/48.0,depth_max/48.0,rate_min,skipped/48.0,
-                             (unsigned long long)underruns,(unsigned long long)waits); depth_sum=0; depth_max=0; rate_min=1; } }
+                             (unsigned long long)underruns,(unsigned long long)waits); depth_sum=0; depth_max=0; rate_min=1;
+#if defined(_WIN32)
+        device_clock_log();
+#endif
+      } }
     next+=5000000ull;
     /* Keep the packet deadlines when a busy CPU delays a wakeup. The device's own queue limits the catch-up burst.
        Rebase after a long idle gap only when there is no queued audio waiting for delivery. */

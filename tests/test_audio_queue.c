@@ -43,6 +43,21 @@ int main(void){
   assert(q.count>=4000 && q.count<=5600);
   swr_aq_free(&q);
 
+  /* a backlog of real samples (a device that stalled, then a producer that caught up) is worked off by running at
+     most 5 % fast, instead of staying as latency; a steady queue is never sped up */
+  assert(swr_aq_init(&q,48000));
+  q.reserve=1440; q.prime=960;
+  for(int i=0;i<190;i++) push_block(&q,.25f);                 /* 950 ms queued */
+  double fastest=0;
+  for(int tick=0;tick<8000;tick++){                           /* 40 s of 5 ms per 5 ms */
+    push_block(&q,.25f); swr_aq_render(&q,out,240,1); if(q.rate>fastest) fastest=q.rate; }
+  fprintf(stderr,"backlog: %u frames left, fastest rate %.4f, %llu underrun frames\n",q.count,fastest,(unsigned long long)q.underrun_frames);
+  assert(q.count<=3*1440+240 && fastest<=1.0501 && fastest>1.02 && q.underrun_frames==0);
+  double before=q.rate;
+  for(int tick=0;tick<2000;tick++){ push_block(&q,.25f); swr_aq_render(&q,out,240,1); assert(q.rate<=1.0001); }
+  assert(before>0.9);
+  swr_aq_free(&q);
+
   /* Diagnostics distinguish an empty queue from backpressure without changing sample accounting. */
   assert(swr_aq_init(&q,240));
   q.prime=1;
