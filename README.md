@@ -3,7 +3,7 @@
 **Liftoff is a native PC port of *Orbitals* for Windows and Linux / Steam Deck, made by static recompilation.**
 Co-op space adventure, split screen, controllers, the game's own rendering — running natively on Vulkan, built on your PC from your own copy.
 
-**[v0.1.7.3 hotfix](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases/tag/v0.1.7.3)** · [Getting started](#getting-started) · [Release notes](docs/RELEASE_NOTES_v0.1.7.md) · [RecompLauncher and Quiver](#recomplauncher-and-quiver) · [Public releases](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases)
+**[v0.1.7.4 hotfix](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases/tag/v0.1.7.4)** · [Getting started](#getting-started) · [Release notes](docs/RELEASE_NOTES_v0.1.7.md) · [RecompLauncher and Quiver](#recomplauncher-and-quiver) · [Public releases](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases)
 
 [![Get it on RecompLauncher](https://recomplauncher.com/assets/press/launcher/badge-dark.svg)](https://recomplauncher.com/game/orbitalspcrecomp)
 [![Verified developer on RecompStore](https://recompstore.com/assets/press/verified-dark.svg)](https://recompstore.com/dev/dimi-sama)
@@ -12,6 +12,9 @@ Co-op space adventure, split screen, controllers, the game's own rendering — r
 [![Linux setup](https://img.shields.io/badge/Linux-Setup-1A9FFF?style=for-the-badge&logo=linux&logoColor=white)](#linux)
 
 Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
+
+**Hotfix v0.1.7.4.** Fixes for AMD graphics cards on Windows (light lines and speckles, #49 and #57), ultrawide movies with squeezed
+subtitles (#8) and audio that stays seconds behind after the output device stalls (#36). Quick Update is enough from v0.1.7. [Changelog](CHANGELOG.md#v0174)
 
 **Hotfix v0.1.7.3.** The water gun no longer drops the frame rate, a Windows installation is no longer left locked after Liftoff ran as
 administrator, and "optimize for this processor" works with Clang. Quick Update is enough from v0.1.7. [Changelog](CHANGELOG.md#v0173)
@@ -112,7 +115,7 @@ Temporal FSR, DLSS and frame generation are planned for a future version.
 | [#45 · Validation layer on by default](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/45) | Closed | Vulkan validation is off by default on Windows and Linux. |
 | [#11 · Low frame rate](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11) | Open | Follow-up reports on AMD and NVIDIA performance go here. |
 | [#35 · Co-op freeze on RX 9070 XT](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/35) | Open | New diagnostics record where the GPU stops. The affected scene still needs a retest. |
-| [#36 · Audio gaps and distortion](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/36) | Open | Audio output can reopen a stalled device. Gaps and distortion are still under investigation. |
+| [#36 · Audio gaps and distortion](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/36) | Open | Audio output can reopen a stalled device, and v0.1.7.4 works off the delay it left. Gaps and distortion are still under investigation. |
 | [#47 · Reactor cassette glitches](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/47) | Open | The shader now preserves the bits written to the integer target. The reported mission still needs a retest. |
 | [#48 · Steam Deck launch report](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/48) | Open | Awaiting a retest on v0.1.7 with game update 1.0.5. |
 
