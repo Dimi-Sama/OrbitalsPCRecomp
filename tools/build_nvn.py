@@ -71,6 +71,7 @@ def compile1(src):
     elif cpp: cmd = [CXX, '-std=gnu++17', '-ffile-prefix-map=' + ROOT + '=.', '-O2', '-w', '-g0', '-mavx2', '-mfma'] + INC
     else: cmd = [CC, '-std=gnu17'] + CF + INC
     if os.path.sep + 'vk' + os.path.sep in src and not tp and not cpp: pass
+    cmd = cmd + os.environ.get('RT_EXTRA', '').split()
     r = subprocess.run(cmd + ['-MMD', '-MF', deps, '-c', src, '-o', obj], capture_output=True, text=True)
     return obj, (src + ':\n' + (r.stdout + r.stderr)[-3000:]) if r.returncode else None
 

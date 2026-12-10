@@ -573,6 +573,8 @@ def build_runtime(cc, out, target_win, backend, say, opt='2'):
     vp = os.path.join(RT, 'vp9', 'win' if target_win else 'lin')
     vp9 = os.path.isfile(os.path.join(vp, 'libvpx.a')) and backend in ('win32', 'x11', 'headless')
     cmd = [cc] + ([] if target_win else ['-std=gnu17']) + ([] if is_tcc(cc) else ['-ffile-prefix-map=' + HERE + '=.']) + ['-O' + opt, '-w', '-fno-strict-aliasing', '-Wl,-S', '-I', RT, '-I', os.path.join(RT, 'bcn'), '-I', os.path.join(RT, 'spvc'), '-I', os.path.join(RT, 'oh264', 'include'), '-I', os.path.join(RT, 'opus', 'include')] + srcs + ['-o', out]
+    cmd += os.environ.get('RT_EXTRA', '').split()
+    cmd += os.environ.get('RT_LINK_EXTRA', '').split()
     cmd += ['-DSWR_RELEASE="%s"' % release_id()]   # the log's first line (bug reports): the release and the commit it was built from
     cmd += ['-DSWR_CODE_CONTRACT="%s"' % module_build.runtime_contract()]
     if target_win and backend == 'win32': cmd += ['-DSWR_RECORD_AUDIO']
