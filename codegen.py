@@ -33,6 +33,35 @@ DYNAMIC_CALLS = {
 }
 
 
+# C library routines of the SDK that the host runs itself: called at their entry, the whole routine becomes one
+# host call. Each is found by its symbol, then must match its size and the sha256 of its instructions, so any other
+# build of the routine keeps the plain translation. The guest ABI lets a callee change x3-x17 and the flags, which
+# the translated routine does and the host call doesn't. Arm's __memcpy_aarch64(_simd) handle overlap (memmove).
+# tests/a64/host_routines_diff.py checks each one against the translated routine. SWR_NO_HOST_ROUTINES=1 turns them off.
+HOST_ROUTINES = {
+    ('__memcpy_aarch64', 556, 'e38cea22ce887d16'): 'memmove',
+    ('__memcpy_aarch64_simd', 432, '944157e042e92152'): 'memmove',
+    ('memset', 220, 'f6bf62892b0232b0'): 'memset',
+}
+HOST_ROUTINE_C = {
+    'memmove': '__builtin_memmove(MP(c->x[0]),MP(c->x[1]),c->x[2]);',
+    'memset': '__builtin_memset(MP(c->x[0]),(int)(u8)c->x[1],c->x[2]);',
+}
+
+
+def host_routines(mods):
+    import hashlib, os
+    if os.environ.get('SWR_NO_HOST_ROUTINES'): return {}
+    found = {}
+    for mod in mods:
+        for name, info, shn, val, size in getattr(mod, 'symlist', ()):
+            if not shn or (info & 15) != 2 or not mod.in_text(val): continue
+            digest = hashlib.sha256(bytes(mod.image[val:val + size])).hexdigest()[:16]
+            kind = HOST_ROUTINES.get((name, size, digest))
+            if kind: found[mod.base + val] = kind
+    return found
+
+
 def dynamic_call_targets(mods):
     targets = set()
     for mod in mods:
@@ -69,6 +98,7 @@ class Program:
         self.mods = mods
         self.hints = set(hints)
         self.dyn_calls = dynamic_call_targets(mods)
+        self.host_routines = host_routines(mods)
         self._lastm = None
         for m in mods:
             m._t0 = m.base + m.text[0]; m._t1 = m._t0 + m.text[1]
@@ -278,6 +308,9 @@ def emit_function(prog, f, funcs):
         out.append(' if(UNLIKELY(e!=%s)){ c->pc=e; goto D_; }' % lit(f.start))
     else:
         out.append(' if(UNLIKELY(e!=%s)){ CALLDYN(e); return; }' % lit(f.start))
+    host = getattr(prog, 'host_routines', {}).get(f.start)
+    if host:
+        out.append(' %s c->pc=c->x[30]; return;' % HOST_ROUTINE_C[host])
     if s and s[0] != f.start:
         out.append(' goto L_%X;' % f.start)
 
