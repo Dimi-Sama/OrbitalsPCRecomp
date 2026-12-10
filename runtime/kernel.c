@@ -898,17 +898,19 @@ void swr_svc(CPU* c, u32 imm){
   /* SWR_TRACE_WAITS=<s0>-<s1>: every wait of the game (SleepThread, WaitSynchronization, WaitProcessWideKeyAtomic,
      WaitForAddress) that lasted 50 ms or more and ended between s0 and s1 seconds of the run: thread, svc, duration,
      timeout asked, return address in the game, first handle / address. To see what a stall waits for */
-  static int tw=-1; static double tw0, tw1; static u64 tw_base;
-  if(tw<0){ const char* e=getenv("SWR_TRACE_WAITS"); tw=0; if(e && sscanf(e,"%lf-%lf",&tw0,&tw1)==2){ tw=1; tw_base=plat_ns(); } }
+  /* SWR_TRACE_WAITS_MIN_US: the shortest wait logged (50 ms by default) */
+  static int tw=-1; static double tw0, tw1; static u64 tw_base, tw_min=50000000ull;
+  if(tw<0){ const char* e=getenv("SWR_TRACE_WAITS"); tw=0; if(e && sscanf(e,"%lf-%lf",&tw0,&tw1)==2){ tw=1; tw_base=plat_ns(); }
+    const char* m=getenv("SWR_TRACE_WAITS_MIN_US"); if(m && atoi(m)>0) tw_min=(u64)atoi(m)*1000ull; }
   int timed= tw && (imm==0x0B || imm==0x18 || imm==0x1C || imm==0x34);
   u64 tw_t0= timed? plat_ns() : 0; u64 lr0=c->x[30];
   swr_svc_(c,imm);
   if(timed){ u64 now=plat_ns(), d=now-tw_t0; double s=(now-tw_base)/1e9;
-    if(d>=50000000ull && s>=tw0 && s<=tw1){ KThread* tt=kthread_cur();
+    if(d>=tw_min && s>=tw0 && s<=tw1){ KThread* tt=kthread_cur();
       i64 to= imm==0x0B? (i64)a0 : (i64)a3;
       u64 what= imm==0x18? (a2>=1 && a1>=AS_BASE && a1<AS_SIZE ? gr32(a1) : 0) : imm==0x1C? a1 : imm==0x34? a0 : 0;
-      LOG("wait: thread %llu svc 0x%x %.1f ms (timeout %lld ms) lr %llx %s %llx res %x\n",(unsigned long long)(tt? tt->id : 0),imm,d/1e6,
-          to<0? -1 : (long long)(to/1000000),(unsigned long long)lr0,imm==0x18? "handle" : imm==0x1C? "key" : imm==0x34? "addr" : "-",(unsigned long long)what,(u32)c->x[0]); } }
+      LOG("wait: thread %llu svc 0x%x %.3f ms ending at %.4f s (timeout %lld us) lr %llx %s %llx res %x\n",(unsigned long long)(tt? tt->id : 0),imm,d/1e6,s,
+          to<0? -1 : (long long)(to/1000),(unsigned long long)lr0,imm==0x18? "handle" : imm==0x1C? "key" : imm==0x34? "addr" : "-",(unsigned long long)what,(u32)c->x[0]); } }
   { KThread* t=kthread_cur(); if(t){ u32 k=t->svc_hist_n;
       if(k && t->svc_hist[(k-1)%24].imm==imm && t->svc_hist[(k-1)%24].lr==c->x[30]) t->svc_hist[(k-1)%24].n++;
       else { typeof(&t->svc_hist[0]) h=&t->svc_hist[k%24]; h->imm=imm; h->lr=c->x[30]; h->a[0]=a0; h->a[1]=a1; h->a[2]=a2; h->a[3]=a3; h->n=1; t->svc_hist_n=k+1;
