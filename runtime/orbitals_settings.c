@@ -78,12 +78,38 @@ static void orbitals_parse_res(CPU* c,u64 pc){
 /* display_resolution while playing: the next r.SetRes the game applies gets it (orbitals_parse_res) */
 static GuestFn setres_sink_orig;
 int orbitals_display_available(void){ return parse_res_orig!=NULL || setres_sink_orig!=NULL; }
-void orbitals_display_request(int w,int h){
+static int movie_user_w, movie_user_h, movie_switched;   /* the TV resolution the player asked for, and whether a movie has the 16:9 one now */
+static void display_apply(int w,int h,const char* why){
   extern void svc_display_changed(void);
-  if(!orbitals_display_available() || w<1280 || h<720 || w>7680 || h>4320) return;
   g_opt_display_w=w; g_opt_display_h=h; g_display_w=w; g_display_h=h;
-  LOG("Orbitals: TV resolution %dx%d requested while playing\n",w,h);
+  LOG("Orbitals: TV resolution %dx%d %s\n",w,h,why);
   svc_display_changed();
+}
+void orbitals_display_request(int w,int h){
+  if(!orbitals_display_available() || w<1280 || h<720 || w>7680 || h>4320) return;
+  movie_user_w=w; movie_user_h=h;
+  if(movie_switched) return;   /* a movie is on: it is restored to this one afterwards */
+  display_apply(w,h,"requested while playing");
+}
+
+/* The game stretches its full-screen movies (and what it draws over them: subtitles, "Hold B to skip") over the whole picture. On a wider
+   one the present can squeeze the movie back to 16:9 but squeezes the subtitles with it. So for the length of a movie the game is given the
+   16:9 resolution of the same height (2560x1080 -> 1920x1080, 3440x1440 and 5120x1440 -> 2560x1440) and its own picture again afterwards.
+   Called by the present once a frame. NXRT_MOVIE_16X9=0 turns it off. */
+void orbitals_movie_tick(void){
+  extern int swr_movie_playing(void);
+  static int enabled=-1;
+  if(enabled<0){ const char* e=getenv("NXRT_MOVIE_16X9"); enabled=!(e && *e=='0'); }
+  if(!enabled || !orbitals_display_available() || !g_opt_display_h) return;
+  int playing=swr_movie_playing();
+  if(playing && !movie_switched){
+    if(g_opt_display_w*9<=g_opt_display_h*16*1.01) return;   /* 16:9 already */
+    movie_user_w=g_opt_display_w; movie_user_h=g_opt_display_h; movie_switched=1;
+    display_apply(g_opt_display_h*16/9,g_opt_display_h,"for a movie (16:9)");
+  } else if(!playing && movie_switched){
+    movie_switched=0;
+    display_apply(movie_user_w,movie_user_h,"after the movie");
+  }
 }
 
 /* SWR_MODULE_INTERFACE_BEGIN */

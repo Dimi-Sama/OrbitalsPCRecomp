@@ -492,6 +492,7 @@ static int present_one(const pq_item *it) {
 
     vkp_source src = {0}; int have = it->serial && g_p.resolve && g_p.resolve(it->serial, &src) && src.view;
     if (!it->serial && g_splash.on) { src = (vkp_source){g_splash.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, SPLASH_W, SPLASH_H}; have = 1; }
+    { extern void orbitals_movie_tick(void); orbitals_movie_tick(); }   // a movie gets the 16:9 picture of the same height (orbitals_settings.c)
     float pw = have ? (float)src.w : 1920.0f, ph = have ? (float)src.h : 1080.0f, u0 = 0, v0 = 0, u1 = 1, v1 = 1;
     if (have && it->has_crop && it->crop[2] > 0 && it->crop[3] > 0) {
         u0 = it->crop[0] / pw; v0 = it->crop[1] / ph; u1 = (it->crop[0] + it->crop[2]) / pw; v1 = (it->crop[1] + it->crop[3]) / ph;

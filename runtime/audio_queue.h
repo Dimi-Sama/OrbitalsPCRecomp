@@ -8,6 +8,9 @@
 
 /* one continuous source timeline, interpolation across IPC packets included. frames that don't fit yet stay with
    the producer */
+/* the most playback may speed up while it works off a backlog (pitch +0.85 semitone at most) */
+#define SWR_AQ_CATCH_UP 0.05
+
 typedef struct {
   float* pcm;
   unsigned capacity,head,count,waiting;
@@ -39,13 +42,18 @@ static void swr_aq_pop(SwrAudioQueue* q){
   q->head=(q->head+1)%q->capacity; q->count--; q->consumed++;
 }
 static void swr_aq_render(SwrAudioQueue* q,float* out,unsigned frames,int smooth){
-  /* 100ms is the adaptive reserve. a producer giving half real time ends up around half speed, playback never
-     speeds up to throw away backlog */
+  /* 100ms is the adaptive reserve. a producer giving half real time ends up around half speed. A backlog of real
+     samples (the device stalled for a while, then the producer caught up) used to stay for the whole session as
+     latency, up to the queue's second; above three reserves playback now runs up to 5 % faster until it is gone */
   /* digital silence queued beyond twice the reserve is only delay (a renderer that ran ahead before a stream
      opened): it goes without being heard, real samples are never dropped */
   while(q->count>2*q->reserve && q->pcm[q->head*2]==0 && q->pcm[q->head*2+1]==0){ swr_aq_pop(q); q->skipped++; }
   double target=smooth?(double)q->count/(double)q->reserve:1.0;
   if(target>1) target=1; if(target<.02) target=.02;
+  if(smooth && q->count>3*q->reserve){
+    double excess=(double)(q->count-3*q->reserve)/(6.0*q->reserve); if(excess>1) excess=1;
+    target=1+SWR_AQ_CATCH_UP*excess;
+  }
   if(!smooth) q->rate=1;
   for(unsigned i=0;i<frames;i++){
     if(!q->primed){
@@ -70,7 +78,7 @@ static void swr_aq_render(SwrAudioQueue* q,float* out,unsigned frames,int smooth
     for(unsigned ch=0;ch<2;ch++) out[i*2+ch]=q->previous[ch]+(q->pcm[q->head*2+ch]-q->previous[ch])*(float)q->phase;
     q->rate+=(target-q->rate)*.0005;
     q->phase+=q->rate;
-    if(q->phase>=1){ q->phase-=1; swr_aq_pop(q); }
+    while(q->phase>=1 && q->count){ q->phase-=1; swr_aq_pop(q); }   /* above rate 1 a frame can use up two source frames */
   }
 }
 #endif

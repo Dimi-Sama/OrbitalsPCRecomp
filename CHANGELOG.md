@@ -2,6 +2,14 @@
 
 The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
+## v0.1.7.4
+
+- AMD GPUs on Windows: fragment shaders that read their quad neighbour (light lines along triangle edges, speckles) now use the quad operations the driver guarantees, as on Intel ([#49](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/49), [#57](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/57)). Checked on an RX 6750 XT and another AMD card; not validated on an RX 9070 XT. `NXRT_VK_QUAD_SHUFFLE=0/1` forces it off or on.
+- AMD GPUs whose driver cannot run fragment shaders on 32 lanes: shuffles stay inside each 32-lane group instead of reading out of range ([#49](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/49)). `NXRT_VK_LANES32=0/1` overrides.
+- Ultrawide: full-screen movies are shown at 16:9 of the same height, so the subtitles, "Hold B" and the loading icon are no longer squeezed ([#8](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/8)). Tested at 2560x1080 and 3440x1440; not on a real ultrawide monitor. `NXRT_MOVIE_16X9=0` turns it off.
+- Audio: when the output device stalls and the queue fills up, playback now runs up to 5 % faster until the backlog is gone, instead of staying seconds behind ([#36](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/36)). The log line once a second also shows how many frames the device played in the wall time, to spot a device clock that is not 48000 Hz. The cause of a slow device is not known and external DACs are not tested.
+- Quick Update is enough from v0.1.7: the recompiled game code is unchanged.
+
 ## v0.1.7.3
 
 - Windows: the game and its code no longer stay locked after Liftoff was run as administrator ([#50](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/50)). Setup, updates, save restores and portable data moves build in folders that keep the destination's permissions. An installation already affected can be repaired from an administrator terminal with `icacls "<file>" /reset` on `Orbitals.exe` and `Orbitals_code.dll`, or reinstalled.

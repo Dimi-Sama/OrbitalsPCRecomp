@@ -968,8 +968,8 @@ uint32_t *vkspv_type_images(const uint32_t *w, size_t n, int nb, const uint32_t 
 // ---------- Quad shuffles in fragment shaders (helper invocations) ----------
 // Maxwell computes a fragment shader's derivatives with SHFL across the 2x2 quad; the translator writes OpGroupNonUniformShuffle with an index computed
 // from the lane. Vulkan does not make helper invocations (the quad's pixels outside the triangle) active for that operation, only for quad operations:
-// NVIDIA and AMD include them anyway, Intel does not, and a shuffle from a helper lane returns garbage along every triangle edge (the white edges on
-// dark surfaces, KNOWN_ISSUES.md). Each shuffle becomes: a source in the lane's own quad read with OpGroupNonUniformQuadSwap (horizontal / vertical /
+// NVIDIA and Mesa's RADV include them anyway, Intel and AMD's Windows driver do not (#49), and a shuffle from a helper lane returns garbage along
+// every triangle edge (the white edges on dark surfaces, KNOWN_ISSUES.md). Each shuffle becomes: a source in the lane's own quad read with OpGroupNonUniformQuadSwap (horizontal / vertical /
 // diagonal by (index ^ lane) & 3; helpers take part), any other source with the original shuffle. The same values wherever the original is defined.
 // Returns the new length (*pw replaced) and *count shuffles rewritten; n when nothing changed
 size_t vkspv_quad_shuffles(uint32_t **pw, size_t n, int *count) {
@@ -1024,10 +1024,14 @@ size_t vkspv_quad_shuffles(uint32_t **pw, size_t n, int *count) {
     free(w); *pw = o.w;
     return o.n;
 }
-// NXRT_VK_QUAD_SHUFFLE: 1 every device, 0 none; default: Intel only (the devices that leave helper invocations out of shuffles)
+// NXRT_VK_QUAD_SHUFFLE: 1 every device, 0 none; default: the devices that leave helper invocations out of shuffles: Intel, and AMD under Windows
 static int quad_shuffle_on(void) {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("NXRT_VK_QUAD_SHUFFLE"); on = e && *e ? *e == '1' : g_vk.props.vendorID == 0x8086;
+    if (on < 0) { const char *e = getenv("NXRT_VK_QUAD_SHUFFLE"); int amd_windows = 0;
+#ifdef _WIN32
+        amd_windows = g_vk.props.vendorID == 0x1002;
+#endif
+        on = e && *e ? *e == '1' : g_vk.props.vendorID == 0x8086 || amd_windows;
         VKLOG("fragment shader quad shuffles through quad operations: %s", on ? "on" : "off"); }
     return on;
 }
@@ -1160,6 +1164,15 @@ vks_shader *vksh_make(const char *key, const uint8_t *spv, size_t spv_size, cons
         if (dd && *dd) { char p[MAX_PATH]; snprintf(p, sizeof p, "%s/%s-quad.spv", dd, key); FILE *f = fopen(p, "wb"); if (f) { fwrite(w, 4, qn, f); fclose(f); } }
         if (nq) { nw = qn; static _Atomic uint64_t nsh; uint64_t k2 = atomic_fetch_add(&nsh, 1) + 1;
             if (k2 <= 4 || !(k2 % 50)) VKLOG("shader %s: %d quad shuffle%s through quad operations (%llu shaders so far)", key, nq, nq > 1 ? "s" : "", (unsigned long long)k2); }
+    }
+    if (s->stage == VKS_FS && g_vk.fs_lanes32) {   // #49, #57: no 32-lane fragment shaders on this device (vk_spv_issue2.c)
+        size_t ln = 0; unsigned nl = 0;
+        uint32_t *lw = vkspv_lanes32(w, nw, &ln, &nl);
+        if (lw) { free(w); w = lw; nw = ln;
+            const char *dd = getenv("NXRT_VK_TYPED_DUMP");   // test: <dir>/<key>-lanes.spv (spirv-val them)
+            if (dd && *dd) { char p[MAX_PATH]; snprintf(p, sizeof p, "%s/%s-lanes.spv", dd, key); FILE *f = fopen(p, "wb"); if (f) { fwrite(w, 4, nw, f); fclose(f); } }
+            static _Atomic uint64_t nsh; uint64_t k2 = atomic_fetch_add(&nsh, 1) + 1;
+            if (k2 <= 4 || !(k2 % 100)) VKLOG("shader %s: %u lane operations kept to groups of 32 (%llu shaders so far)", key, nl, (unsigned long long)k2); }
     }
     // Issue #2: synchronize the particle sort shaders identified by KingsmanZer0.
     if (g_vk.warp_sync && s->stage == VKS_CS && vk_is_particle_sort_shader(key)) {

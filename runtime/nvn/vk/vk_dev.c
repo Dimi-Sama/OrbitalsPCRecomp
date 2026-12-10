@@ -368,7 +368,12 @@ int vk_dev_open(const vk_dev_opts *o, const char *const *inst_exts, uint32_t n_i
             sg.subgroupSize, p13.minSubgroupSize, p13.maxSubgroupSize,
             p13.requiredSubgroupSizeStages, g_vk.sg32_stages,
             g_vk.compute32_particle_sort_only ? " (RADV NAVI10/NAVI14: compute 32 lanes for particle sort only)" :
-            e && *e == '0' ? " (NXRT_VK_SUBGROUP32=0)" : ""); }
+            e && *e == '0' ? " (NXRT_VK_SUBGROUP32=0)" : "");
+      // Fragment shaders that cannot be asked for 32 lanes and may get more are rewritten to work in groups of 32 (#49, #57)
+      const char *l = getenv("NXRT_VK_LANES32");
+      g_vk.fs_lanes32 = l && (!strcmp(l, "0") || !strcmp(l, "1")) ? *l == '1'
+          : !(g_vk.sg32_stages & VK_SHADER_STAGE_FRAGMENT_BIT) && p13.maxSubgroupSize > 32;
+      VKLOG("fragment shaders kept to groups of 32 lanes: %s", g_vk.fs_lanes32 ? "yes" : "no"); }
     // The game's compute shaders can hand values between lanes through shared memory with no barrier
     // (the particle sort d032ce5090303e01: duplicated and 0x0badf00d indices on the Steam Deck, giant green / blue sprites in the space scene).
     // RADV benefits from Volatile. On the proprietary NVIDIA driver the RTX 4090 report found more flashes with it.
