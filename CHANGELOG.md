@@ -2,6 +2,11 @@
 
 The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
+## v0.1.7.5
+
+- The game no longer closes itself after the window stays minimized for about two minutes ([#64](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/64)). With nothing shown while minimized, the game waited for its frames to be displayed and its own watchdog stopped it (`svcBreak`). Frames dropped while minimized now count as shown. Checked on an RTX 5070 Laptop: minimized for 200 s, then restored with a correct picture.
+- Quick Update is enough from v0.1.7: the recompiled game code is unchanged.
+
 ## v0.1.7.4
 
 - AMD GPUs on Windows: fragment shaders that read their quad neighbour (light lines along triangle edges, speckles) now use the quad operations the driver guarantees, as on Intel ([#49](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/49), [#57](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/57)). Checked on an RX 6750 XT and another AMD card; not validated on an RX 9070 XT. `NXRT_VK_QUAD_SHUFFLE=0/1` forces it off or on.
