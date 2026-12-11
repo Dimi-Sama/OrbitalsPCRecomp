@@ -2,6 +2,17 @@
 
 The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
+## v0.1.7.6-rc1 — Release Candidate (performance)
+
+A test build focused on CPU performance, for the testers of [#11](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11). **The game code has to be recompiled once** (Liftoff offers it; saves, settings and shader caches are kept).
+
+- Graphics translation: the second recording thread now hands its work over in blocks, and descriptor sets are reused by their contents. On an RTX 5070 Laptop the translation thread went from 14.8 to 10.7 ms per frame. The second thread is on from 8 processors.
+- Recompiled game code: scalar SIMD floating point and some vector forms run inline, reciprocal (square root) estimates come from tables, the game's memcpy/memset run as host calls, and condition flags stay in local variables when only the next instructions read them. On 2 cores of the laptop: 41.6 → about 44 FPS; with all cores the game threads are the limit (no change).
+- Unlocked frame rate: the console display's vsync events now follow the unlocked rate; before, they stayed at 60 Hz and capped the game near 60 FPS.
+- Installation from a NUP extracts its files side by side, largest first: −14 % on an SSD ([#63](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/63)).
+- Recompilation compiles the largest generated files first, so the last core is not left with a big file ([#62](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/62)).
+- Not in this build: FSR / DLSS (coming later). Steam Deck: the GPU is the limit there, expect little change.
+
 ## v0.1.7.5
 
 - The game no longer closes itself after the window stays minimized for about two minutes ([#64](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/64)). With nothing shown while minimized, the game waited for its frames to be displayed and its own watchdog stopped it (`svcBreak`). Frames dropped while minimized now count as shown. Checked on an RTX 5070 Laptop: minimized for 200 s, then restored with a correct picture.
