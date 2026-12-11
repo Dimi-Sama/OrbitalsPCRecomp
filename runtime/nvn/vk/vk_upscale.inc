@@ -148,8 +148,11 @@ static int up_reprojection(const up_camera *c, float *out) {
     return 1;
 }
 
-// ---------- FSR through AMD's loader ----------
-#if defined(_WIN32)
+// ---------- FSR through AMD's loader (Windows) or the FSR 3.1 library built from AMD's MIT sources (Linux) ----------
+#if 1
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 #include "third_party/ffx_api/ffx_api.h"
 #include "third_party/ffx_api/ffx_upscale.h"
 #include "third_party/ffx_api/vk/ffx_api_vk.h"
@@ -198,11 +201,22 @@ static int fsr_load(void) {
     if (g_fsr.state) return g_fsr.state > 0;
     g_fsr.state = -1;
     if (!vkCmdPushDescriptorSetKHR || !g_vk.max_push_desc) { VKRED("upscale fsr: the device has no push descriptors"); return 0; }
-    wchar_t path[1024]; const char *dir = getenv("NXRT_VK_FSR_DIR");
+    const char *dir = getenv("NXRT_VK_FSR_DIR");
+#if defined(_WIN32)
+    wchar_t path[1024];
     if (dir && *dir) { MultiByteToWideChar(CP_UTF8, 0, dir, -1, path, 960); wcscat(path, L"\\amd_fidelityfx_loader_vk.dll"); }
     else { DWORD n = GetModuleFileNameW(NULL, path, 960); while (n && path[n - 1] != L'\\') n--; path[n] = 0; wcscat(path, L"amd_fidelityfx_loader_vk.dll"); }
     g_fsr.dll = LoadLibraryExW(path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!g_fsr.dll) { VKRED("upscale fsr: AMD's amd_fidelityfx_loader_vk.dll was not found (NXRT_VK_FSR_DIR or next to the executable): the game's own enlargement is kept"); return 0; }
+    const char *name = "AMD's amd_fidelityfx_loader_vk.dll";
+#else
+    // libamd_fidelityfx_vk.so: FSR 3.1 built from AMD's MIT sources (tools/fsr3-linux), or one the player supplies
+    char path[1100];
+    if (dir && *dir) snprintf(path, sizeof path, "%s/libamd_fidelityfx_vk.so", dir);
+    else { ssize_t n = readlink("/proc/self/exe", path, 1000); if (n < 0) n = 0; path[n] = 0; char *slash = strrchr(path, '/'); if (slash) slash[1] = 0; strcat(path, "libamd_fidelityfx_vk.so"); }
+    g_fsr.dll = LoadLibraryA(path);
+    const char *name = "libamd_fidelityfx_vk.so";
+#endif
+    if (!g_fsr.dll) { VKRED("upscale fsr: %s was not found (NXRT_VK_FSR_DIR or next to the executable): the game's own enlargement is kept", name); return 0; }
     g_fsr.create = (PfnFfxCreateContext)(void *)GetProcAddress(g_fsr.dll, "ffxCreateContext");
     g_fsr.destroy = (PfnFfxDestroyContext)(void *)GetProcAddress(g_fsr.dll, "ffxDestroyContext");
     g_fsr.dispatch = (PfnFfxDispatch)(void *)GetProcAddress(g_fsr.dll, "ffxDispatch");
