@@ -696,7 +696,9 @@ static unsigned __stdcall present_main(void *arg) {
         static int dropping;
         int drop = !vkw_is_open() || vkw_minimized();
         if (drop != dropping) { dropping = drop; VKLOG("present: %s at present %llu", drop ? "window minimized, presents dropped from here" : "presenting again", (unsigned long long)n); }
-        if (drop) { free(it.capture_path); atomic_fetch_add(&g_p.dropped, 1); finish_item(n, &it, 1); continue; }
+        // Not shown, but reported to the game as shown now: Orbitals waits in nn::vi::ListFrameHistory for its frames to be displayed,
+        // and with nothing displayed while the window is minimized it stopped there and aborted after 2 minutes (issue #64)
+        if (drop) { free(it.capture_path); atomic_fetch_add(&g_p.dropped, 1); finish_item(n, &it, 0); continue; }
         uint64_t st = atomic_load(&g_p.stall_ns); if (st) sleep_until(now_ns() + st);
         // The game's present period on a fixed cadence: a present is not handed over before its slot (k periods after the first), so a producer that runs
         // ahead is held to the period on any display rate (FIFO then shows it at the next vsync); late frames go at once and the cadence restarts from them
