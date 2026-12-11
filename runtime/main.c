@@ -206,6 +206,9 @@ RtAPI g_rtapi={swr_svc,rt_undef,rt_note_hint,rt_ticks,rt_brk,rt_fpcr,rt_sev,rt_w
 /* SWR_MODULE_INTERFACE_END */
 
 /* ============================================================ system errors */
+#ifndef _WIN32
+#include <dlfcn.h>   /* dladdr: which library a crash is in */
+#endif
 void crash_report(void* host_pc, void* fault, int sig){
   KThread* t=kthread_cur();
   u64 ga=(u64)((u8*)fault-g_mem);
@@ -213,6 +216,8 @@ void crash_report(void* host_pc, void* fault, int sig){
   { extern void mem_report(char*,int); char mr[200]; mem_report(mr,sizeof mr); logf_(0,"  memory: %s\n",mr);
 #ifdef _WIN32
     { extern char __ImageBase; u64 b=(u64)(size_t)&__ImageBase, p=(u64)(size_t)host_pc; if(p>=b && p<b+0x10000000ull) logf_(0,"  in the runtime itself (exe offset +%llx), thread %s\n",(unsigned long long)(p-b), kthread_cur()? "of the game" : "of the runtime (GPU, audio or window)"); }
+#else
+    { Dl_info di; if(host_pc && dladdr(host_pc,&di) && di.dli_fname) logf_(0,"  in %s +%llx (%s)\n",di.dli_fname,(unsigned long long)((u8*)host_pc-(u8*)di.dli_fbase),di.dli_sname? di.dli_sname : "no symbol"); }
 #endif
     if(ga && ga<0x1000000ull) logf_(0,"  the address is a null pointer plus an offset: the game probably got NULL from its allocator (out of memory?). If the game needs more memory than the console's 3.2 GB (Tears of the Kingdom), try memory_gb=6 in the .ini; older games can break with it, so leave it at 0 for those\n"); }
   if(g_mod){ /* closest recompiled fn below host pc */
