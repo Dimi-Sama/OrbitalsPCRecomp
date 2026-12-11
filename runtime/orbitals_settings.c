@@ -259,7 +259,8 @@ int orbitals_scene_available(void){ return scene_slot!=0; }
 int orbitals_scene_requested(void){ return __atomic_load_n(&scene_request,__ATOMIC_RELAXED); }
 
 void orbitals_scene_request(int height){
-  if(height==0 || height==540 || height==720 || height==900 || height==1080)
+  /* any height from 270 (a quarter of 1080p, for an upscaler to enlarge) to 1080; F1 still cycles 540 / 720 / 900 / 1080 */
+  if(height==0 || (height>=270 && height<=1080))
     __atomic_store_n(&scene_request,height,__ATOMIC_RELAXED);
 }
 
@@ -279,7 +280,7 @@ void orbitals_scene_poll(void){
   if(!scene_applied) scene_original=__atomic_load_n(bits,__ATOMIC_RELAXED);
   u32 next=scene_original;
   if(height){
-    float percent=height==540? 50.0f : height==720? 66.6667f : height==900? 83.3333f : 100.0f;
+    float percent=height==540? 50.0f : height==720? 66.6667f : height==900? 83.3333f : height==1080? 100.0f : (float)height/10.8f;
     memcpy(&next,&percent,sizeof next);
   }
   __atomic_store_n(bits,next,__ATOMIC_RELEASE);

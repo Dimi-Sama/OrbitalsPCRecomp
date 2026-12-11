@@ -383,7 +383,7 @@ static const IniOpt INI_INPUT[]={
 
 static const IniOpt INI_GRAPHICS[]={
   {"resolution","1","Internal 3D resolution: 1 = native, 2 = double, 0.75 / 0.5 = faster (applies live)"},
-  {"scene_resolution","0","Orbitals 3D resolution (F1): 0 = game or launcher setting, 540 / 720 / 900 / 1080 = scene height"},
+  {"scene_resolution","0","Orbitals 3D resolution (F1): 0 = game or launcher setting, 270-1080 = scene height (F1 cycles 540 / 720 / 900 / 1080)"},
   {"dynamic_resolution","0","1 = lower the resolution automatically when the GPU can't keep up (down to dynamic_resolution_min)"},
   {"dynamic_resolution_min","0.6","Lowest internal resolution allowed by dynamic_resolution"},
   {"game_dynamic_resolution","0","1 = let the game lower its own resolution like on the console (0 = always full resolution)"},
