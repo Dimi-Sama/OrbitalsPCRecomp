@@ -40,3 +40,31 @@ uint64_t GetProviderCount(ffxStructType_t descType, void* device)
 {
     return GetProviderVersions(descType, device, UINT64_MAX, nullptr, nullptr);
 }
+
+// The Vulkan backend points its frame generation hook here; frame generation (its swap chain) is not part of this library.
+#include <FidelityFX/host/backends/vk/ffx_vk.h>
+FfxErrorCode ffxSetFrameGenerationConfigToSwapchainVK(FfxFrameGenerationConfig const*)
+{
+    return FFX_ERROR_INVALID_ARGUMENT;
+}
+
+// The Vulkan functions the backend calls by name, taken from the system's libvulkan.so.1 on first use (the game has it loaded already;
+// the cross sysroot has no libvulkan to link against).
+#include <dlfcn.h>
+static void* vk_fn(const char* name)
+{
+    static void* lib = nullptr;
+    if (!lib) lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_NOLOAD);
+    if (!lib) lib = dlopen("libvulkan.so.1", RTLD_NOW);
+    return lib ? dlsym(lib, name) : nullptr;
+}
+#define VK_FORWARD(ret, name, params, args) \
+    extern "C" ret name params { static auto fn_ = (ret(*) params)vk_fn(#name); return fn_ args; }
+VK_FORWARD(PFN_vkVoidFunction, vkGetDeviceProcAddr, (VkDevice d, const char* n), (d, n))
+VK_FORWARD(VkResult, vkCreateBuffer, (VkDevice d, const VkBufferCreateInfo* c, const VkAllocationCallbacks* a, VkBuffer* b), (d, c, a, b))
+VK_FORWARD(VkResult, vkEnumerateDeviceExtensionProperties, (VkPhysicalDevice p, const char* l, uint32_t* n, VkExtensionProperties* e), (p, l, n, e))
+VK_FORWARD(void, vkGetPhysicalDeviceFeatures, (VkPhysicalDevice p, VkPhysicalDeviceFeatures* f), (p, f))
+VK_FORWARD(void, vkGetPhysicalDeviceFeatures2, (VkPhysicalDevice p, VkPhysicalDeviceFeatures2* f), (p, f))
+VK_FORWARD(void, vkGetPhysicalDeviceMemoryProperties, (VkPhysicalDevice p, VkPhysicalDeviceMemoryProperties* m), (p, m))
+VK_FORWARD(void, vkGetPhysicalDeviceProperties, (VkPhysicalDevice p, VkPhysicalDeviceProperties* q), (p, q))
+VK_FORWARD(void, vkGetPhysicalDeviceProperties2, (VkPhysicalDevice p, VkPhysicalDeviceProperties2* q), (p, q))
