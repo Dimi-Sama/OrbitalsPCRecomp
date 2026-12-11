@@ -26,6 +26,9 @@ UI64 = re.compile(r"([0-9A-Fa-fxX']+)ui64\b")
 
 
 def fix(text):
+    # The backend calls vkGetBufferMemoryRequirements2KHR without a null check; the driver returns NULL for that name when the
+    # extension was not enabled on the device (core in Vulkan 1.1, which the runtime requires), so ask for the core name.
+    text = text.replace('"vkGetBufferMemoryRequirements2KHR")', '"vkGetBufferMemoryRequirements2")')
     return UI64.sub(lambda m: m.group(1) + "ull", text)
 
 

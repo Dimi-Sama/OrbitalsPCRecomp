@@ -255,6 +255,14 @@ static struct FfxApiResource up_res(VkImage img, VkFormat f, uint32_t w, uint32_
 
 // The view's images and FSR context, made for the largest sizes it can have (the whole source and the whole target: a view grows and
 // shrinks during the game's split-screen transitions) and used with smaller ones through FSR's dynamic resolution. Made again only if larger.
+// FSR's own messages (errors and warnings) into the log
+static void fsr_message(uint32_t type, const wchar_t *message) {
+    char text[512]; size_t i = 0;
+    for (; message && message[i] && i < sizeof text - 1; i++) text[i] = message[i] < 128 ? (char)message[i] : '?';
+    text[i] = 0;
+    VKLOG("upscale fsr: AMD %s: %s", type == FFX_API_MESSAGE_TYPE_ERROR ? "error" : "warning", text);
+}
+
 static up_fsr_view *fsr_view(int v, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh, int with_fsr) {
     up_fsr_view *u = &g_fsr.v[v];
     if (u->made && u->w >= w && u->h >= h && u->ow >= ow && u->oh >= oh) return u;
@@ -279,10 +287,16 @@ static up_fsr_view *fsr_view(int v, uint32_t w, uint32_t h, uint32_t ow, uint32_
     if (vk_once_end(cb)) { g_fsr.state = -1; return NULL; }
     u->w = w; u->h = h; u->ow = ow; u->oh = oh; u->made = 1;
     if (!with_fsr) { VKLOG("upscale dlss: view %d, up to %ux%u -> %ux%u", v, w, h, ow, oh); return u; }
+// The Linux library is FSR 3.1 from the SDK 1.1.4, whose Vulkan backend description has the type 2.4 calls _DEPRECATED (same layout)
+#if defined(_WIN32)
     struct ffxCreateBackendVKDesc backend = {{FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK, NULL}, {g_vk.dev, g_vk.pd, vkGetDeviceProcAddr}};
+#else
+    struct ffxCreateBackendVKDesc backend = {{FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK_DEPRECATED, NULL}, {g_vk.dev, g_vk.pd, vkGetDeviceProcAddr}};
+#endif
     struct ffxCreateContextDescUpscale desc = {{FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE, &backend.header}};
     desc.flags = FFX_UPSCALE_ENABLE_DEPTH_INVERTED | FFX_UPSCALE_ENABLE_DEPTH_INFINITE | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE | FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION;
     desc.maxRenderSize = (struct FfxApiDimensions2D){w, h}; desc.maxUpscaleSize = (struct FfxApiDimensions2D){ow, oh};
+    desc.fpMessage = fsr_message;
     ffxReturnCode_t r = g_fsr.create(&u->ctx, &desc.header, NULL);
     if (r != FFX_API_RETURN_OK) { VKRED("upscale fsr: no FSR context (%d) for %ux%u -> %ux%u", (int)r, w, h, ow, oh); g_fsr.state = -1; return NULL; }
     struct ffxQueryGetProviderVersion pv = {{FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION, NULL}};
