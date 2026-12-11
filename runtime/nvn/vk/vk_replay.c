@@ -1572,6 +1572,7 @@ static int read_u32(uint64_t a, uint32_t *v) {   // guest memory, guarded
 }
 static int rawdump_images(uint64_t frame, const uint64_t *serials, int count);
 #include "vk_temporal_capture.inc"
+#include "vk_upscale.inc"
 // A draw's row in the flight recording: the program it would use and its arguments, whether or not it is made
 static vkf_row *fl_draw(const p_draw *dw, const p_draw_idx *di) {
     vkf_row *r = vkf_row_next(); if (!r) return NULL;
@@ -1643,6 +1644,7 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
       if (sw == 0x100) flip = !flip;   // NEGATIVE_Y: clip y negated, the viewport flipped about its centre
       else if (sw) RED_ONCE(53, "viewport swizzle %d,%d,%d,%d not implemented (drawn unswizzled)", S->vp_sw[0][0], S->vp_sw[0][1] ^ 2, S->vp_sw[0][2] ^ 4, S->vp_sw[0][3] ^ 6); }
     if (flip) { vp.y += vp.height; vp.height = -vp.height; }
+    if (upscale_draw(sh[1], vp)) { if (fr) fr->flags |= FL_HIDDEN; return; }
     vp.minDepth = vp.minDepth < 0 ? 0 : vp.minDepth > 1 ? 1 : vp.minDepth; vp.maxDepth = vp.maxDepth < 0 ? 0 : vp.maxDepth > 1 ? 1 : vp.maxDepth;
     VkCommandBuffer cb = vks_cb();
     // M6 phase B: target 0 blending with output 1 as its second source takes the dual-source variant (nvn_mtl.m pso_reads_src1 / fs_dual), an alpha function other than
