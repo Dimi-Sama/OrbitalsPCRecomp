@@ -42,7 +42,7 @@ void vkpc_note_created(int n);
 enum { SUPPORT_SIZE = 1408, ZERO_SIZE = 65536, NTEX = 256, MAXB = 192, NQ = 4096 };
 
 static vkr_stats_t g_st;
-static uint64_t g_pd_frame, g_pd_last; static int g_pd;   // NXRT_VK_PASSDUMP=<present>[-<present>]: the frames after those presents, pass by pass and draw by draw, in the log
+static uint64_t g_pd_frame, g_pd_last, g_pd_frame_now; static int g_pd;   // NXRT_VK_PASSDUMP=<present>[-<present>]: the frames after those presents, pass by pass and draw by draw, in the log
 #define PD(...) do { if (g_pd) nxrt_logf("[pd] " __VA_ARGS__); } while (0)
 static vkt_image *g_td[1024]; static int g_ntd, g_td_on; static uint64_t g_td_frame;   // NXRT_VK_TEXDUMP=<present>: the images that frame drew into or wrote, as PNG at the next present
 static int g_no_tex, g_raw_on; static void td_note(vkt_image *im) { if (!g_td_on || !im || g_no_tex) return; for (int i = 0; i < g_ntd; i++) if (g_td[i] == im) return; if (g_ntd < 1024) g_td[g_ntd++] = im; }
@@ -1808,7 +1808,21 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
             }
             else if (bb->kind == VKB_CBUF || bb->kind == VKB_SBUF) { const p_bind_buf *u = bb->kind == VKB_CBUF ? &S->ubo[s][bb->reg] : &S->ssbo[s][bb->reg];
                 float f[8] = {0}; if (u->addr && u->size >= 32) memcpy(f, (const void *)(uintptr_t)u->addr, 32); else if (u->addr && u->size >= 16) memcpy(f, (const void *)(uintptr_t)u->addr, 16);
-                PD("  st%d b%u %s slot%d addr=%#llx size=%llu first %g,%g,%g,%g %g,%g,%g,%g", s, bb->binding, bb->kind == VKB_CBUF ? "cbuf" : "sbuf", bb->reg, (unsigned long long)u->addr, (unsigned long long)u->size, f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7]); }
+                PD("  st%d b%u %s slot%d addr=%#llx size=%llu first %g,%g,%g,%g %g,%g,%g,%g", s, bb->binding, bb->kind == VKB_CBUF ? "cbuf" : "sbuf", bb->reg, (unsigned long long)u->addr, (unsigned long long)u->size, f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7]);
+                // NXRT_VK_PD_CBUF_BYTES=<size>: every constant buffer of that size in full, once per address and frame (locating the
+                // fields of a uniform buffer, e.g. Unreal's view: matrices, jitter)
+                static long pd_cbuf = -1; if (pd_cbuf < 0) { const char *e = getenv("NXRT_VK_PD_CBUF_BYTES"); pd_cbuf = e ? atol(e) : 0; }
+                static uint64_t pd_seen[16]; static unsigned pd_nseen; static uint64_t pd_seen_frame;
+                if (pd_cbuf && u->addr && u->size == (uint64_t)pd_cbuf) {
+                    if (pd_seen_frame != g_pd_frame_now) { pd_seen_frame = g_pd_frame_now; pd_nseen = 0; }
+                    unsigned k = 0; while (k < pd_nseen && pd_seen[k] != u->addr) k++;
+                    if (k == pd_nseen && pd_nseen < 16) {
+                        pd_seen[pd_nseen++] = u->addr;
+                        const float *w = (const float *)(uintptr_t)u->addr;
+                        for (uint64_t o = 0; o + 16 <= u->size; o += 16)
+                            PD("    cbuf %#llx +%llu: %g %g %g %g", (unsigned long long)u->addr, (unsigned long long)o, w[o / 4], w[o / 4 + 1], w[o / 4 + 2], w[o / 4 + 3]);
+                    }
+                } }
         }
         if (di && di->count > 0 && di->count <= 12) { char t[200]; int o = 0; int isz = di->itype == 0 ? 1 : di->itype == 1 ? 2 : 4;
             for (int k = 0; k < di->count; k++) { uint32_t x = 0; memcpy(&x, (const uint8_t *)(uintptr_t)di->ibuf + (size_t)k * isz, (size_t)isz); o += snprintf(t + o, sizeof t - o, " %u", x); }
@@ -2857,7 +2871,7 @@ void vkr_frame(uint64_t frame) {
       if (nat < 0) { nat = 0; t0 = now_ns(); for (const char *e = getenv("NXRT_VK_PASSDUMP_AT_S"); e && *e && nat < 8; ) { char *q; at[nat] = strtoull(e, &q, 10); nf[nat] = 1;
                        if (*q == ':') nf[nat] = strtoull(q + 1, &q, 10); nat++; e = *q ? q + 1 : q; } }
       if (cur < nat && now_ns() - t0 >= at[cur] * 1000000000ull) { g_pd_frame = frame; g_pd_last = frame + (nf[cur] ? nf[cur] : 1) - 1; VKLOG("pass dump by time: frames %llu-%llu", (unsigned long long)g_pd_frame, (unsigned long long)g_pd_last); cur++; } }
-    g_pd = g_pd_frame && frame >= g_pd_frame && frame <= g_pd_last;
+    g_pd = g_pd_frame && frame >= g_pd_frame && frame <= g_pd_last; g_pd_frame_now = frame;
     if (g_td_frame && frame == g_td_frame + 1 && g_ntd) {   // the dump frame's images, now that its work is done
         vks_finish();
         for (int i = 0; i < g_ntd; i++) {
