@@ -5,6 +5,7 @@ The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 ## v0.1.7.5
 
 - The game no longer closes itself after the window stays minimized for about two minutes ([#64](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/64)). With nothing shown while minimized, the game waited for its frames to be displayed and its own watchdog stopped it (`svcBreak`). Frames dropped while minimized now count as shown. Checked on an RTX 5070 Laptop: minimized for 200 s, then restored with a correct picture.
+- Esc no longer closes the game: it was too easy to press by accident. Close the window or press Alt+F4 to quit; Esc still closes the F1 and F10 menus.
 - Quick Update is enough from v0.1.7: the recompiled game code is unchanged.
 
 ## v0.1.7.4
