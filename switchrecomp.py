@@ -342,7 +342,7 @@ def write_discovered(path, key, entries):
 
 
 def generation_environment():
-    flags = [name for name in ('SWR_A64_NO_INLINE_SIMD', 'SWR_NO_BUILTIN_PATCHES', 'SWR_NO_HOST_ROUTINES') if os.environ.get(name)]
+    flags = [name for name in ('SWR_A64_NO_INLINE_SIMD', 'SWR_NO_BUILTIN_PATCHES', 'SWR_NO_HOST_ROUTINES', 'SWR_NO_FUSED_FLAGS') if os.environ.get(name)]
     return {'generation_flags': flags} if flags else {}
 
 

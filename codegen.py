@@ -8,7 +8,7 @@ codegen: analysis -> C.
   - fallback interpreter from the same a64.py templates
   - output split into chunks so they compile in parallel
 """
-import array, bisect, sys
+import array, bisect, re, sys
 from pathlib import Path
 import a64
 from a64 import lit, TABLE
@@ -299,6 +299,96 @@ def fix_undef(code, pc, w):
     return code.replace('UNDEF()', 'c->rt->undef(c,%s,%s)' % (lit(pc), lit(w)))
 
 
+# Flags in local variables: a compare (SUBS / ADDS / ANDS and their aliases CMP / CMN / TST) right before the conditional branch
+# that reads it, when no other instruction can read those flags, sets SwrFlags on the stack (registers, once compiled) instead of
+# c->n / z / cf / vf. "Can read" is decided on the C of each instruction: one naming a flag, or handing the CPU to any helper but
+# the flag setters below, reads them; so do calls, returns, indirect branches and anything outside the function. Only when every
+# path from both of the branch's successors meets a flag setter first, within FLAG_SCAN instructions, are the flags dead.
+# SWR_NO_FUSED_FLAGS=1 turns it off.
+_FLAG_FIELDS = ('c->n', 'c->z', 'c->cf', 'c->vf')
+_FLAG_SETTER = re.compile(r'\b(subs64|subs32|adds64|adds32|logic64|logic32)\(c,')
+_CPU_ARG = re.compile(r'[(,]\s*c\s*[,)]')
+FLAG_SCAN = 64
+
+
+def flag_use(code):
+    """'set' (sets all four flags, reads none), 'none' (leaves them alone) or 'read' (may read them)"""
+    if any(name in code for name in _FLAG_FIELDS): return 'read'
+    setters = _FLAG_SETTER.findall(code)
+    if _CPU_ARG.search(_FLAG_SETTER.sub('', code)) or len(setters) > 1: return 'read'
+    return 'set' if setters else 'none'
+
+
+def flags_dead(prog, start, sset):
+    """whether the flags at start are written before anything could read them, on every path"""
+    todo = [start]; seen = set()
+    while todo:
+        a = todo.pop()
+        if a in seen: continue
+        seen.add(a)
+        if len(seen) > FLAG_SCAN or a not in sset: return False
+        w, r = prog.decode(a)
+        if w is None or r is None: return False
+        if isinstance(r, str):
+            use = flag_use(r)
+            if use == 'read': return False
+            if use == 'none': todo.append(a + 4)
+            continue
+        if r[0] == 'b': todo.append(r[1])
+        elif r[0] == 'bc':
+            if any(name in r[1] for name in _FLAG_FIELDS): return False
+            todo.append(r[2])
+            if r[1] != '1': todo.append(a + 4)
+        else: return False   # calls, returns, indirect branches, supervisor calls, breakpoints
+    return True
+
+
+_FLAG_WRITE = re.compile(r'c->(n|z|cf|vf)\s*=(?!=)')
+FLAG_REGION = 16
+
+
+def flag_reader(code):
+    """C that only reads the flags by name (CSEL, CSET, CSINC, ...): it can read the local copy instead"""
+    return (any(name in code for name in _FLAG_FIELDS) and not _FLAG_WRITE.search(code) and not _CPU_ARG.search(code)
+            and not _FLAG_SETTER.search(code) and 'UNDEF' not in code)
+
+
+def local_flags(code):
+    for name in ('n', 'z', 'cf', 'vf'):
+        code = re.sub(r'c->%s\b' % name, 'f_.' + name, code)
+    return code
+
+
+def fused_flags(prog, s, i, L, sset):
+    """(C, instructions taken) for the setter at s[i] and the readers that follow it in straight line, with no label between
+    them, when the flags are dead wherever control leaves them (each conditional branch's target, the instruction after the
+    last reader); None otherwise"""
+    if _FUSE_OFF or i + 1 >= len(s): return None
+    w, r = prog.decode(s[i])
+    if not isinstance(r, str) or flag_use(r) != 'set': return None
+    parts = [_FLAG_SETTER.sub(lambda m: m.group(1) + '_f(&f_,', r)]
+    last = None   # index in s of the last reader taken, and parts up to it
+    j = i + 1
+    while j < len(s) and j - i <= FLAG_REGION and s[j] == s[j - 1] + 4 and s[j] not in L:
+        w, r = prog.decode(s[j])
+        if w is None or r is None: break
+        if isinstance(r, str):
+            if flag_reader(r): parts.append(local_flags(r))
+            elif flag_use(r) == 'none' and 'UNDEF' not in r: parts.append(r); j += 1; continue
+            else: break
+        elif r[0] == 'bc' and r[1] != '1' and r[2] in sset and not _CPU_ARG.search(r[1]) and flags_dead(prog, r[2], sset):
+            parts.append('if(%s) goto L_%X;' % (local_flags(r[1]), r[2]))
+        else: break
+        last = (j, len(parts)); j += 1
+    if last is None: return None
+    j, n = last
+    if not flags_dead(prog, s[j] + 4, sset): return None
+    return ' { SwrFlags f_; %s }' % ' '.join(parts[:n]), j - i + 1
+
+
+_FUSE_OFF = bool(__import__('os').environ.get('SWR_NO_FUSED_FLAGS'))
+
+
 def emit_function(prog, f, funcs):
     s = f.addrs; sset = set(s)
     L = f.leaders
@@ -324,8 +414,13 @@ def emit_function(prog, f, funcs):
         if t in funcs and t not in dyn: return '%s(c,%s);' % (funcs[t].name, lit(t))
         return 'CALLDYN(%s);' % lit(t)
 
+    skip = 0
     for i, x in enumerate(s):
+        if i < skip: continue
         if x in L: out.append('L_%X:' % x)
+        fused = fused_flags(prog, s, i, L, sset)
+        if fused:   # its instructions are contiguous and the one after them follows in s (flags_dead found it there)
+            out.append(fused[0]); skip = i + fused[1]; continue
         w, r = prog.decode(x)
         nxt = x + 4
         if w is None or r is None:
