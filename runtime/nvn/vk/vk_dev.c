@@ -86,6 +86,7 @@ int vk_dev_open(const vk_dev_opts *o, const char *const *inst_exts, uint32_t n_i
     if (g_vk.up) return 0;
     InitializeSRWLock(&g_vk.qlock);
     vk_am_init();   // NXRT_VK_AFTERMATH=1: before the instance and the device, as the SDK asks
+    { int vk_dlss_pre_instance(void); vk_dlss_pre_instance(); }   // NXRT_VK_UPSCALE=dlss: the instance through the DLSS module (vk_dlss.c)
     if (vkf_load_global()) { VKRED("no Vulkan loader (vulkan-1.dll): the Vulkan renderer cannot start"); return -1; }
     uint32_t iv = VK_API_VERSION_1_0; if (vkEnumerateInstanceVersion) vkEnumerateInstanceVersion(&iv);
     if (iv < VK_API_VERSION_1_3) { VKRED("the Vulkan loader is version %u.%u, 1.3 is needed", VK_API_VERSION_MAJOR(iv), VK_API_VERSION_MINOR(iv)); return -1; }
@@ -316,6 +317,7 @@ int vk_dev_open(const vk_dev_opts *o, const char *const *inst_exts, uint32_t n_i
     if (vkf_load_device(g_vk.dev)) { VKRED("the Vulkan device lacks core entry points"); return -1; }
     { void vkd_install(void); vkd_install(); }   // NXRT_VK_DEFER=1: the replay's commands recorded on a thread of their own (vk_defer.c)
     vkGetDeviceQueue(g_vk.dev, g_vk.qfam, 0, &g_vk.q);
+    { void vk_dlss_post_device(void); vk_dlss_post_device(); }
     VkSemaphoreTypeCreateInfo tci = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, NULL, VK_SEMAPHORE_TYPE_TIMELINE, 0};
     VkSemaphoreCreateInfo sci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &tci, 0};
     if (vkCreateSemaphore(g_vk.dev, &sci, NULL, &g_vk.tl) != VK_SUCCESS) { VKRED("cannot create the GPU timeline semaphore"); return -1; }

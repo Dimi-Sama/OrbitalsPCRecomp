@@ -34,6 +34,17 @@ int vkf_load_global(void) {
     return vkCreateInstance && vkEnumerateInstanceExtensionProperties ? 0 : -1;
 }
 
+// The instance and the device created through another vkGetInstanceProcAddr (the DLSS module's: NVIDIA's layer adds what DLSS needs).
+// Before vkf_load_global; the Vulkan loader is still loaded, the other one forwards to it.
+int vkf_use_loader(PFN_vkGetInstanceProcAddr gipa) {
+    if (!gipa) return -1;
+    vkGetInstanceProcAddr = gipa;
+#define L(n) n = (PFN_##n)vkGetInstanceProcAddr(NULL, #n);
+    VKF_GLOBAL(L)
+#undef L
+    return vkCreateInstance && vkEnumerateInstanceExtensionProperties ? 0 : -1;
+}
+
 int vkf_load_instance(VkInstance inst) {
     int missing = 0;
 #define L(n) if (!(n = (PFN_##n)vkGetInstanceProcAddr(inst, #n))) { fprintf(stderr, "vulkan: no %s\n", #n); missing++; }

@@ -1645,8 +1645,8 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
       else if (sw) RED_ONCE(53, "viewport swizzle %d,%d,%d,%d not implemented (drawn unswizzled)", S->vp_sw[0][0], S->vp_sw[0][1] ^ 2, S->vp_sw[0][2] ^ 4, S->vp_sw[0][3] ^ 6); }
     if (flip) { vp.y += vp.height; vp.height = -vp.height; }
     if (upscale_draw(sh[1], vp)) { if (fr) fr->flags |= FL_HIDDEN; return; }
-    if (upscale_mode() == UPSCALE_FSR && P.di && P.hd) upscale_note_camera(sh[0], vp, P.di);
-    if (upscale_mode() == UPSCALE_FSR && P.di && P.hd) upscale_jitter_viewport(&vp, P.di);
+    if (upscale_mode() >= UPSCALE_FSR && P.di && P.hd) upscale_note_camera(sh[0], vp, P.di);
+    if (upscale_mode() >= UPSCALE_FSR && P.di && P.hd) upscale_jitter_viewport(&vp, P.di);
     vp.minDepth = vp.minDepth < 0 ? 0 : vp.minDepth > 1 ? 1 : vp.minDepth; vp.maxDepth = vp.maxDepth < 0 ? 0 : vp.maxDepth > 1 ? 1 : vp.maxDepth;
     VkCommandBuffer cb = vks_cb();
     // M6 phase B: target 0 blending with output 1 as its second source takes the dual-source variant (nvn_mtl.m pso_reads_src1 / fs_dual), an alpha function other than
