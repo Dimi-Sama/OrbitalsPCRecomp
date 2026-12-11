@@ -3,19 +3,24 @@
 // scene_resolution=540, into a 480x540 intermediate) then UPSCALE_STEP2 (the intermediate into the 1920x1080 output, at the view's
 // viewport). With NXRT_VK_UPSCALE set, the first draw only notes its source and the second is replaced by the runtime's own step.
 // NXRT_VK_UPSCALE=blit: one linear blit from the view's part of the source into the view's viewport (checks the hook: the picture
-// should look the same as the game's, give or take the filter).
+//   should look the same as the game's, give or take the filter).
+// NXRT_VK_UPSCALE=fsr (Windows): AMD FSR through AMD's signed Vulkan loader (amd_fidelityfx_loader_vk.dll in NXRT_VK_FSR_DIR, else next to
+//   the executable). The provider is AMD's choice for the device: FSR 4 on the GPUs it supports, FSR 3.1 elsewhere. Per view: its colour
+//   (after the game's tonemap), its depth and the camera's motion (upscale_prep.comp, from the view uniform buffer's matrices; the game
+//   has no velocity buffer). The scene is jittered by moving the views' viewports (NXRT_VK_UPSCALE_JITTER=0 turns that off).
 #define UPSCALE_STEP1 0x2f85c99f9ad2ed4dull
 #define UPSCALE_STEP2 0x4c0eb1fff8a74f4eull
-enum { UPSCALE_OFF, UPSCALE_BLIT };
+enum { UPSCALE_OFF, UPSCALE_BLIT, UPSCALE_FSR };
 
 static VkImageLayout xfer_in(VkCommandBuffer cb, vkt_image *im, int dst);
 static void xfer_out(VkCommandBuffer cb, vkt_image *im, VkImageLayout l);
+void vkd_drain(void);
 
 static int upscale_mode(void) {
     static int mode = -1;
     if (mode < 0) {
         const char *e = getenv("NXRT_VK_UPSCALE");
-        mode = e && !strcmp(e, "blit") ? UPSCALE_BLIT : UPSCALE_OFF;
+        mode = !e ? UPSCALE_OFF : !strcmp(e, "blit") ? UPSCALE_BLIT : !strcmp(e, "fsr") ? UPSCALE_FSR : UPSCALE_OFF;
         if (mode) VKLOG("upscale: the game's view enlargement replaced (%s)", e);
     }
     return mode;
@@ -40,6 +45,324 @@ static vkt_image *upscale_bound_texture(const vks_shader *shader) {
     return found;
 }
 
+// ---------- The camera of each view (Unreal's view uniform buffer, 6048 bytes in Orbitals) ----------
+// Offsets found with NXRT_VK_PD_CBUF_BYTES (perf-v019/RAPPORT-temporal.md): +0 TranslatedWorldToClip (rows, row vectors), +448 ViewToClip,
+// +944 the camera's world position. A point p in the world: clip = [p - camera, 1] * TranslatedWorldToClip.
+#define UP_VIEW_UB_BYTES 6048
+#define UP_VIEW_TO_CLIP 448
+#define UP_CAMERA 944
+typedef struct {
+    float m[16], camera[3], y_scale;   // this frame's (captured from the view's geometry draws)
+    float pm[16], pcamera[3];          // the previous frame's
+    uint64_t frame, pframe;            // the frames they come from
+    vkt_image *depth;                  // the depth buffer the view was drawn with
+    int have, phave;
+} up_camera;
+static up_camera g_up_cam[2];
+static uint64_t g_up_frame;
+
+// The sub-pixel jitter (FSR and DLSS reconstruct detail from it): Halton (2, 3), 32 phases, in render pixels, y down. The scene's draws of
+// each view are moved by it through their viewport (upscale_jitter_viewport), so the game's matrices stay as they are.
+static float g_up_jitter[2];
+static float up_halton(uint32_t i, uint32_t base) { float f = 1, r = 0; while (i) { f /= (float)base; r += f * (float)(i % base); i /= base; } return r; }
+static int up_jitter_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("NXRT_VK_UPSCALE_JITTER"); on = upscale_mode() == UPSCALE_FSR && !(e && *e == '0'); } return on; }
+static void upscale_frame(uint64_t frame) {
+    g_up_frame = frame;
+    uint32_t i = (uint32_t)(frame % 32) + 1;
+    g_up_jitter[0] = up_jitter_on() ? up_halton(i, 2) - 0.5f : 0;
+    g_up_jitter[1] = up_jitter_on() ? up_halton(i, 3) - 0.5f : 0;
+}
+// A draw of the scene into a view (the depth buffer the view's camera was captured with, a viewport of the view's size): moved by the jitter
+static void upscale_jitter_viewport(VkViewport *vp, vkt_image *depth) {
+    if (!up_jitter_on() || !depth) return;
+    const up_camera *c = &g_up_cam[vp->x > 0.5f];
+    if (!c->have || c->depth != depth) return;
+    float w = vp->width, h = vp->height < 0 ? -vp->height : vp->height;
+    if (w * 2 > (float)depth->w + 0.5f || w < (float)depth->w / 4 || h < (float)depth->h / 2) return;
+    vp->x += g_up_jitter[0]; vp->y += g_up_jitter[1];
+}
+
+// From a draw of the scene: the view's matrices, once a frame (the first draw of the view whose vertex stage has the view buffer bound)
+static void upscale_note_camera(const vks_shader *vs, VkViewport vp, vkt_image *depth) {
+    if (!vs || !depth || vp.width <= 0 || vp.width * 2 > (float)depth->w + 0.5f) return;
+    int v = vp.x > 0.5f;
+    up_camera *c = &g_up_cam[v];
+    if (c->have && c->frame == g_up_frame) return;
+    for (int i = 0; i < vs->nb; i++) {
+        const vks_bind *b = &vs->b[i];
+        if (b->kind != VKB_CBUF || b->reg < 0 || b->reg >= 16) continue;
+        const p_bind_buf *u = &S->ubo[0][b->reg];
+        if (!u->addr || u->size != UP_VIEW_UB_BYTES) continue;
+        const float *w = (const float *)(uintptr_t)u->addr;
+        float m[16], cam[3], ys = w[UP_VIEW_TO_CLIP / 4 + 5];
+        memcpy(m, w, sizeof m); memcpy(cam, w + UP_CAMERA / 4, sizeof cam);
+        int ok = ys > 0 && isfinite(ys);
+        for (int k = 0; k < 16 && ok; k++) ok = isfinite(m[k]);
+        if (!ok) continue;
+        if (c->have && c->frame != g_up_frame) { memcpy(c->pm, c->m, sizeof c->pm); memcpy(c->pcamera, c->camera, sizeof c->pcamera); c->pframe = c->frame; c->phave = 1; }
+        memcpy(c->m, m, sizeof m); memcpy(c->camera, cam, sizeof cam); c->y_scale = ys; c->frame = g_up_frame; c->have = 1; c->depth = depth;
+        return;
+    }
+}
+
+static int up_invert(const float *m, float *out) {   // 4x4 inverse (row-major), 0 when singular
+    float inv[16];
+    inv[0] = m[5]*m[10]*m[15] - m[5]*m[11]*m[14] - m[9]*m[6]*m[15] + m[9]*m[7]*m[14] + m[13]*m[6]*m[11] - m[13]*m[7]*m[10];
+    inv[4] = -m[4]*m[10]*m[15] + m[4]*m[11]*m[14] + m[8]*m[6]*m[15] - m[8]*m[7]*m[14] - m[12]*m[6]*m[11] + m[12]*m[7]*m[10];
+    inv[8] = m[4]*m[9]*m[15] - m[4]*m[11]*m[13] - m[8]*m[5]*m[15] + m[8]*m[7]*m[13] + m[12]*m[5]*m[11] - m[12]*m[7]*m[9];
+    inv[12] = -m[4]*m[9]*m[14] + m[4]*m[10]*m[13] + m[8]*m[5]*m[14] - m[8]*m[6]*m[13] - m[12]*m[5]*m[10] + m[12]*m[6]*m[9];
+    inv[1] = -m[1]*m[10]*m[15] + m[1]*m[11]*m[14] + m[9]*m[2]*m[15] - m[9]*m[3]*m[14] - m[13]*m[2]*m[11] + m[13]*m[3]*m[10];
+    inv[5] = m[0]*m[10]*m[15] - m[0]*m[11]*m[14] - m[8]*m[2]*m[15] + m[8]*m[3]*m[14] + m[12]*m[2]*m[11] - m[12]*m[3]*m[10];
+    inv[9] = -m[0]*m[9]*m[15] + m[0]*m[11]*m[13] + m[8]*m[1]*m[15] - m[8]*m[3]*m[13] - m[12]*m[1]*m[11] + m[12]*m[3]*m[9];
+    inv[13] = m[0]*m[9]*m[14] - m[0]*m[10]*m[13] - m[8]*m[1]*m[14] + m[8]*m[2]*m[13] + m[12]*m[1]*m[10] - m[12]*m[2]*m[9];
+    inv[2] = m[1]*m[6]*m[15] - m[1]*m[7]*m[14] - m[5]*m[2]*m[15] + m[5]*m[3]*m[14] + m[13]*m[2]*m[7] - m[13]*m[3]*m[6];
+    inv[6] = -m[0]*m[6]*m[15] + m[0]*m[7]*m[14] + m[4]*m[2]*m[15] - m[4]*m[3]*m[14] - m[12]*m[2]*m[7] + m[12]*m[3]*m[6];
+    inv[10] = m[0]*m[5]*m[15] - m[0]*m[7]*m[13] - m[4]*m[1]*m[15] + m[4]*m[3]*m[13] + m[12]*m[1]*m[7] - m[12]*m[3]*m[5];
+    inv[14] = -m[0]*m[5]*m[14] + m[0]*m[6]*m[13] + m[4]*m[1]*m[14] - m[4]*m[2]*m[13] - m[12]*m[1]*m[6] + m[12]*m[2]*m[5];
+    inv[3] = -m[1]*m[6]*m[11] + m[1]*m[7]*m[10] + m[5]*m[2]*m[11] - m[5]*m[3]*m[10] - m[9]*m[2]*m[7] + m[9]*m[3]*m[6];
+    inv[7] = m[0]*m[6]*m[11] - m[0]*m[7]*m[10] - m[4]*m[2]*m[11] + m[4]*m[3]*m[10] + m[8]*m[2]*m[7] - m[8]*m[3]*m[6];
+    inv[11] = -m[0]*m[5]*m[11] + m[0]*m[7]*m[9] + m[4]*m[1]*m[11] - m[4]*m[3]*m[9] - m[8]*m[1]*m[7] + m[8]*m[3]*m[5];
+    inv[15] = m[0]*m[5]*m[10] - m[0]*m[6]*m[9] - m[4]*m[1]*m[10] + m[4]*m[2]*m[9] + m[8]*m[1]*m[6] - m[8]*m[2]*m[5];
+    double det = (double)m[0]*inv[0] + (double)m[1]*inv[4] + (double)m[2]*inv[8] + (double)m[3]*inv[12];
+    if (det == 0 || !isfinite(det)) return 0;
+    for (int i = 0; i < 16; i++) out[i] = (float)(inv[i] / det);
+    return 1;
+}
+static void up_mul(const float *a, const float *b, float *out) {   // row-major a * b
+    for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) {
+        double s = 0; for (int k = 0; k < 4; k++) s += (double)a[r * 4 + k] * b[k * 4 + c];
+        out[r * 4 + c] = (float)s;
+    }
+}
+// Current NDC -> previous clip, as a row-major matrix for row vectors: inverse(M) * translate(camera - previous camera) * previous M.
+// Laid out row by row it reads, in GLSL's column-major mat4, as the transposed matrix, so the shader multiplies m * v. 0: no history.
+static int up_reprojection(const up_camera *c, float *out) {
+    if (!c->have || !c->phave || c->pframe + 1 != c->frame) return 0;
+    float inv[16], t[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, c->camera[0] - c->pcamera[0], c->camera[1] - c->pcamera[1], c->camera[2] - c->pcamera[2], 1}, a[16];
+    if (!up_invert(c->m, inv)) return 0;
+    up_mul(inv, t, a); up_mul(a, c->pm, out);
+    return 1;
+}
+
+// ---------- FSR through AMD's loader ----------
+#if defined(_WIN32)
+#include "third_party/ffx_api/ffx_api.h"
+#include "third_party/ffx_api/ffx_upscale.h"
+#include "third_party/ffx_api/vk/ffx_api_vk.h"
+typedef struct {
+    uint32_t w, h, ow, oh;   // render and output sizes the images and the context were made for
+    VkImage img[4]; vk_alloc mem[4]; VkImageView view[3];   // colour, depth, motion (inputs); output
+    VkImageView src_depth; VkImage src_depth_img;            // the depth aspect of the game's depth buffer
+    ffxContext ctx; int made;
+    uint64_t last_ns;
+} up_fsr_view;
+static struct {
+    int state;   // 0 not tried, 1 ready, -1 unusable (logged once)
+    HMODULE dll; PfnFfxCreateContext create; PfnFfxDestroyContext destroy; PfnFfxDispatch dispatch; PfnFfxQuery query;
+    VkPipeline pipe; VkPipelineLayout layout; VkDescriptorSetLayout dsl;
+    up_fsr_view v[2];
+} g_fsr;
+enum { UP_COLOR, UP_DEPTH, UP_MOTION, UP_OUT };
+#include "upscale_prep_comp.h"   // shaders/upscale_prep.comp (tools/build_nvn.py)
+
+static int fsr_load(void) {
+    if (g_fsr.state) return g_fsr.state > 0;
+    g_fsr.state = -1;
+    if (!vkCmdPushDescriptorSetKHR || !g_vk.max_push_desc) { VKRED("upscale fsr: the device has no push descriptors"); return 0; }
+    wchar_t path[1024]; const char *dir = getenv("NXRT_VK_FSR_DIR");
+    if (dir && *dir) { MultiByteToWideChar(CP_UTF8, 0, dir, -1, path, 960); wcscat(path, L"\\amd_fidelityfx_loader_vk.dll"); }
+    else { DWORD n = GetModuleFileNameW(NULL, path, 960); while (n && path[n - 1] != L'\\') n--; path[n] = 0; wcscat(path, L"amd_fidelityfx_loader_vk.dll"); }
+    g_fsr.dll = LoadLibraryExW(path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!g_fsr.dll) { VKRED("upscale fsr: AMD's amd_fidelityfx_loader_vk.dll was not found (NXRT_VK_FSR_DIR or next to the executable): the game's own enlargement is kept"); return 0; }
+    g_fsr.create = (PfnFfxCreateContext)(void *)GetProcAddress(g_fsr.dll, "ffxCreateContext");
+    g_fsr.destroy = (PfnFfxDestroyContext)(void *)GetProcAddress(g_fsr.dll, "ffxDestroyContext");
+    g_fsr.dispatch = (PfnFfxDispatch)(void *)GetProcAddress(g_fsr.dll, "ffxDispatch");
+    g_fsr.query = (PfnFfxQuery)(void *)GetProcAddress(g_fsr.dll, "ffxQuery");
+    if (!g_fsr.create || !g_fsr.destroy || !g_fsr.dispatch || !g_fsr.query) { VKRED("upscale fsr: the AMD loader lacks its entry points"); return 0; }
+    VkDescriptorSetLayoutBinding b[3] = {
+        {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
+    VkDescriptorSetLayoutCreateInfo dci = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, 3, b};
+    if (vkCreateDescriptorSetLayout(g_vk.dev, &dci, NULL, &g_fsr.dsl)) return 0;
+    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 96};
+    VkPipelineLayoutCreateInfo lci = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &g_fsr.dsl, 1, &pr};
+    if (vkCreatePipelineLayout(g_vk.dev, &lci, NULL, &g_fsr.layout)) return 0;
+    VkShaderModuleCreateInfo mci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, sizeof upscale_prep_comp_spv, upscale_prep_comp_spv};
+    VkShaderModule m; if (vkCreateShaderModule(g_vk.dev, &mci, NULL, &m)) return 0;
+    VkComputePipelineCreateInfo pci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, NULL, 0,
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", NULL}, g_fsr.layout, VK_NULL_HANDLE, -1};
+    VkResult r = vkCreateComputePipelines(g_vk.dev, VK_NULL_HANDLE, 1, &pci, NULL, &g_fsr.pipe);
+    vkDestroyShaderModule(g_vk.dev, m, NULL);
+    if (r) return 0;
+    g_fsr.state = 1;
+    VKLOG("upscale fsr: AMD loader ready");
+    return 1;
+}
+
+static int up_image(VkFormat f, uint32_t w, uint32_t h, VkImageUsageFlags usage, VkImage *img, vk_alloc *mem, VkImageView *view) {
+    VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, f, {w, h, 1}, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL,
+                            usage, VK_SHARING_MODE_EXCLUSIVE, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED};
+    if (vkCreateImage(g_vk.dev, &ci, NULL, img) != VK_SUCCESS) return 0;
+    VkMemoryRequirements mr; vkGetImageMemoryRequirements(g_vk.dev, *img, &mr);
+    if (vk_alloc_mem(&mr, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, mem)) return 0;
+    vkBindImageMemory(g_vk.dev, *img, mem->mem, mem->off);
+    if (view) {
+        VkImageViewCreateInfo vci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, *img, VK_IMAGE_VIEW_TYPE_2D, f, {0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        if (vkCreateImageView(g_vk.dev, &vci, NULL, view) != VK_SUCCESS) return 0;
+    }
+    return 1;
+}
+
+static struct FfxApiResource up_res(VkImage img, VkFormat f, uint32_t w, uint32_t h, uint32_t state, uint32_t usage) {
+    struct FfxApiResource r = {0};
+    r.resource = (void *)img;
+    r.description.type = FFX_API_RESOURCE_TYPE_TEXTURE2D;
+    r.description.format = f == VK_FORMAT_R16G16B16A16_SFLOAT ? FFX_API_SURFACE_FORMAT_R16G16B16A16_FLOAT : f == VK_FORMAT_R32_SFLOAT ? FFX_API_SURFACE_FORMAT_R32_FLOAT
+                         : f == VK_FORMAT_R16G16_SFLOAT ? FFX_API_SURFACE_FORMAT_R16G16_FLOAT : FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM;
+    r.description.width = w; r.description.height = h; r.description.depth = 1; r.description.mipCount = 1; r.description.usage = usage;
+    r.state = state;
+    return r;
+}
+
+// The view's images and FSR context, made for the largest sizes it can have (the whole source and the whole target: a view grows and
+// shrinks during the game's split-screen transitions) and used with smaller ones through FSR's dynamic resolution. Made again only if larger.
+static up_fsr_view *fsr_view(int v, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh) {
+    up_fsr_view *u = &g_fsr.v[v];
+    if (u->made && u->w >= w && u->h >= h && u->ow >= ow && u->oh >= oh) return u;
+    if (u->made) {
+        vkDeviceWaitIdle(g_vk.dev);
+        g_fsr.destroy(&u->ctx, NULL);
+        for (int i = 0; i < 4; i++) { if (i < 3 && u->view[i]) vkDestroyImageView(g_vk.dev, u->view[i], NULL); if (u->img[i]) vkDestroyImage(g_vk.dev, u->img[i], NULL); vk_free_mem(&u->mem[i]); }
+        memset(u, 0, sizeof *u);
+    }
+    const VkImageUsageFlags in = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (!up_image(VK_FORMAT_R16G16B16A16_SFLOAT, w, h, in, &u->img[UP_COLOR], &u->mem[UP_COLOR], &u->view[UP_COLOR]) ||
+        !up_image(VK_FORMAT_R32_SFLOAT, w, h, in, &u->img[UP_DEPTH], &u->mem[UP_DEPTH], &u->view[UP_DEPTH]) ||
+        !up_image(VK_FORMAT_R16G16_SFLOAT, w, h, in, &u->img[UP_MOTION], &u->mem[UP_MOTION], &u->view[UP_MOTION]) ||
+        !up_image(VK_FORMAT_R8G8B8A8_UNORM, ow, oh, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, &u->img[UP_OUT], &u->mem[UP_OUT], NULL)) {
+        VKRED("upscale fsr: its images could not be made"); g_fsr.state = -1; return NULL;
+    }
+    VkCommandBuffer cb = vk_once_begin();
+    for (int i = 0; i < 4; i++)
+        vk_image_barrier(cb, u->img[i], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, i == UP_OUT ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                         VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    if (vk_once_end(cb)) { g_fsr.state = -1; return NULL; }
+    struct ffxCreateBackendVKDesc backend = {{FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK, NULL}, {g_vk.dev, g_vk.pd, vkGetDeviceProcAddr}};
+    struct ffxCreateContextDescUpscale desc = {{FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE, &backend.header}};
+    desc.flags = FFX_UPSCALE_ENABLE_DEPTH_INVERTED | FFX_UPSCALE_ENABLE_DEPTH_INFINITE | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE | FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION;
+    desc.maxRenderSize = (struct FfxApiDimensions2D){w, h}; desc.maxUpscaleSize = (struct FfxApiDimensions2D){ow, oh};
+    ffxReturnCode_t r = g_fsr.create(&u->ctx, &desc.header, NULL);
+    if (r != FFX_API_RETURN_OK) { VKRED("upscale fsr: no FSR context (%d) for %ux%u -> %ux%u", (int)r, w, h, ow, oh); g_fsr.state = -1; return NULL; }
+    struct ffxQueryGetProviderVersion pv = {{FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION, NULL}};
+    g_fsr.query(&u->ctx, &pv.header);
+    VKLOG("upscale fsr: view %d, %ux%u -> %ux%u, provider %s", v, w, h, ow, oh, pv.versionName ? pv.versionName : "?");
+    u->w = w; u->h = h; u->ow = ow; u->oh = oh; u->made = 1;
+    return u;
+}
+
+static VkImageView fsr_depth_view(up_fsr_view *u, vkt_image *d) {
+    if (u->src_depth && u->src_depth_img == d->img) return u->src_depth;
+    VkImageViewCreateInfo vci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, d->img, VK_IMAGE_VIEW_TYPE_2D, d->fi->vk, {0}, {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1}};
+    VkImageView view;
+    if (vkCreateImageView(g_vk.dev, &vci, NULL, &view) != VK_SUCCESS) return VK_NULL_HANDLE;
+    u->src_depth = view; u->src_depth_img = d->img;   // (the previous one is left: a depth buffer is replaced rarely)
+    return view;
+}
+
+// One view through FSR: source (sx0, sy0, sw, sh) of the source colour into (x0, y0, w, h) of the pass's target. 1: done
+static int fsr_view_upscale(int v, vkt_image *source, int32_t sx0, int32_t sy0, uint32_t sw, uint32_t sh, vkt_image *target, int32_t x0, int32_t y0, uint32_t w, uint32_t h) {
+    up_camera *c = &g_up_cam[v];
+    if (!fsr_load() || !c->have || !c->depth || source->fi->vk != VK_FORMAT_R16G16B16A16_SFLOAT || c->depth->w != source->w || c->depth->h != source->h) return 0;
+    up_fsr_view *u = fsr_view(v, source->w, source->h, target->w, target->h);
+    if (!u) return 0;
+    VkImageView dview = fsr_depth_view(u, c->depth);
+    if (!dview) return 0;
+    float k[16]; int history = up_reprojection(c, k);
+    if (!history) { static const float id[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}; memcpy(k, id, sizeof k); }
+    VkCommandBuffer cb = vks_cb();
+    barrier_all(cb);
+    // colour: the view's part of the source
+    vk_image_barrier(cb, u->img[UP_COLOR], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                     VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    VkImageLayout ls = xfer_in(cb, source, 0);
+    VkImageCopy cp = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {sx0, sy0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {sw, sh, 1}};
+    vkCmdCopyImage(cb, source->img, ls, u->img[UP_COLOR], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+    xfer_out(cb, source, ls);
+    vk_image_barrier(cb, u->img[UP_COLOR], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                     VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    // depth and motion: upscale_prep.comp
+    vkt_image *d = c->depth;
+    VkImageLayout dread = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    if (d->rest != VK_IMAGE_LAYOUT_GENERAL)
+        vk_image_barrier(cb, d->img, d->aspect, d->rest, dread, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_MEMORY_READ_BIT,
+                         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    else dread = VK_IMAGE_LAYOUT_GENERAL;
+    for (int i = UP_DEPTH; i <= UP_MOTION; i++)
+        vk_image_barrier(cb, u->img[i], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+                         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_fsr.pipe);
+    VkDescriptorImageInfo ii[3] = {{VK_NULL_HANDLE, dview, dread}, {VK_NULL_HANDLE, u->view[UP_DEPTH], VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, u->view[UP_MOTION], VK_IMAGE_LAYOUT_GENERAL}};
+    VkWriteDescriptorSet wr[3];
+    for (uint32_t i = 0; i < 3; i++) wr[i] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, VK_NULL_HANDLE, i, 0, 1,
+                                                                    i ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &ii[i], NULL, NULL};
+    vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_fsr.layout, 0, 3, wr);
+    struct { float k[16]; int32_t origin[2], extent[2]; float jitter[4]; } pc = {{0}, {sx0, sy0}, {(int32_t)sw, (int32_t)sh}, {g_up_jitter[0], g_up_jitter[1], 0, 0}};
+    memcpy(pc.k, k, sizeof pc.k);
+    vkCmdPushConstants(cb, g_fsr.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+    vkCmdDispatch(cb, (sw + 7) / 8, (sh + 7) / 8, 1);
+    if (dread != VK_IMAGE_LAYOUT_GENERAL)
+        vk_image_barrier(cb, d->img, d->aspect, dread, d->rest, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT,
+                         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_MEMORY_READ_BIT);
+    for (int i = UP_DEPTH; i <= UP_MOTION; i++)
+        vk_image_barrier(cb, u->img[i], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    // FSR records with the driver's own entry points: what the deferral ring holds goes into cb first
+    vkd_drain();
+    uint64_t now = now_ns();
+    struct ffxDispatchDescUpscale dd = {{FFX_API_DISPATCH_DESC_TYPE_UPSCALE, NULL}};
+    dd.commandList = (void *)cb;
+    dd.color = up_res(u->img[UP_COLOR], VK_FORMAT_R16G16B16A16_SFLOAT, u->w, u->h, FFX_API_RESOURCE_STATE_COMPUTE_READ, FFX_API_RESOURCE_USAGE_READ_ONLY);
+    dd.depth = up_res(u->img[UP_DEPTH], VK_FORMAT_R32_SFLOAT, u->w, u->h, FFX_API_RESOURCE_STATE_COMPUTE_READ, FFX_API_RESOURCE_USAGE_READ_ONLY);
+    dd.motionVectors = up_res(u->img[UP_MOTION], VK_FORMAT_R16G16_SFLOAT, u->w, u->h, FFX_API_RESOURCE_STATE_COMPUTE_READ, FFX_API_RESOURCE_USAGE_READ_ONLY);
+    dd.output = up_res(u->img[UP_OUT], VK_FORMAT_R8G8B8A8_UNORM, u->ow, u->oh, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS, FFX_API_RESOURCE_USAGE_UAV);
+    dd.jitterOffset = (struct FfxApiFloatCoords2D){g_up_jitter[0], g_up_jitter[1]};
+    dd.motionVectorScale = (struct FfxApiFloatCoords2D){1, 1};
+    dd.renderSize = (struct FfxApiDimensions2D){sw, sh};
+    dd.upscaleSize = (struct FfxApiDimensions2D){w, h};
+    dd.enableSharpening = true; dd.sharpness = 0.3f;
+    dd.frameTimeDelta = u->last_ns ? (float)((now - u->last_ns) / 1e6) : 16.7f;
+    if (dd.frameTimeDelta <= 0 || dd.frameTimeDelta > 200) dd.frameTimeDelta = 16.7f;
+    dd.preExposure = 1.0f;
+    dd.reset = !history;
+    dd.cameraNear = 10.0f; dd.cameraFar = 1e8f;
+    dd.cameraFovAngleVertical = 2.0f * atanf(1.0f / c->y_scale);
+    dd.viewSpaceToMetersFactor = 0.01f;   // Unreal units: centimetres
+    dd.flags = 0;
+    u->last_ns = now;
+    ffxReturnCode_t r = g_fsr.dispatch(&u->ctx, &dd.header);
+    if (r != FFX_API_RETURN_OK) { VKRED("upscale fsr: dispatch failed (%d): the game's own enlargement from now on", (int)r); g_fsr.state = -1; return 0; }
+    // the result into the view's viewport
+    vk_image_barrier(cb, u->img[UP_OUT], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                     VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    VkImageLayout ld = xfer_in(cb, target, 1);
+    VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int32_t)w, (int32_t)h, 1}},
+                      {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{x0, y0, 0}, {x0 + (int32_t)w, y0 + (int32_t)h, 1}}};
+    vkCmdBlitImage(cb, u->img[UP_OUT], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target->img, ld, 1, &bl, VK_FILTER_NEAREST);
+    xfer_out(cb, target, ld);
+    vk_image_barrier(cb, u->img[UP_OUT], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+                     VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_WRITE_BIT);
+    g_last_pipe = VK_NULL_HANDLE; ds_forget();   // FSR bound pipelines and sets of its own
+    return 1;
+}
+#else
+static int fsr_view_upscale(int v, vkt_image *source, int32_t sx0, int32_t sy0, uint32_t sw, uint32_t sh, vkt_image *target, int32_t x0, int32_t y0, uint32_t w, uint32_t h) {
+    (void)v; (void)source; (void)sx0; (void)sy0; (void)sw; (void)sh; (void)target; (void)x0; (void)y0; (void)w; (void)h;
+    static int said; if (!said++) VKRED("upscale fsr: not available on this platform yet: the game's own enlargement is kept");
+    return 0;
+}
+#endif
+
 // 1: the draw was handled here (skipped, or replaced); vp is the Vulkan viewport the draw would use
 static int upscale_draw(const vks_shader *ps, VkViewport vp) {
     if (!ps || !upscale_mode()) return 0;
@@ -59,6 +382,12 @@ static int upscale_draw(const vks_shader *ps, VkViewport vp) {
     int32_t sx0 = (int32_t)(x0 / (float)P.w * (float)source->w + 0.5f), sx1 = (int32_t)((x0 + w) / (float)P.w * (float)source->w + 0.5f);
     int32_t sy0 = (int32_t)(y0 / (float)P.h * (float)source->h + 0.5f), sy1 = (int32_t)((y0 + h) / (float)P.h * (float)source->h + 0.5f);
     PASS_END();
+    if (upscale_mode() == UPSCALE_FSR &&
+        fsr_view_upscale(x0 > 0.5f, source, sx0, sy0, (uint32_t)(sx1 - sx0), (uint32_t)(sy1 - sy0), target, (int32_t)x0, (int32_t)y0, (uint32_t)w, (uint32_t)h)) {
+        target->content = 1;
+        if (!g_upscale_done++) VKLOG("upscale: first view through FSR, %dx%d -> %.0fx%.0f", sx1 - sx0, sy1 - sy0, w, h);
+        return 1;
+    }
     VkCommandBuffer cb = vks_cb();
     barrier_all(cb);
     VkImageLayout ls = xfer_in(cb, source, 0), ld = xfer_in(cb, target, 1);

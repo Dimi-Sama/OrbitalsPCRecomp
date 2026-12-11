@@ -1,0 +1,36 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+// One view's inputs for a temporal upscaler (vk_upscale.inc): its depth copied out of the shared depth buffer, and the camera's motion
+// at every pixel (current pixel -> where the same point was last frame, in pixels; the game has no velocity buffer).
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform texture2D scene_depth;          // the depth aspect of the game's depth buffer (both views side by side)
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D depth_out;
+layout(set = 0, binding = 2, rg16f) uniform writeonly image2D motion_out;
+
+layout(push_constant) uniform View {
+    mat4 current_to_previous_clip;   // current NDC (x right, y up, reversed z) -> previous clip
+    ivec2 origin;                    // the view's top-left pixel in scene_depth
+    ivec2 extent;                    // the view's size
+    vec4 jitter_pixels;              // xy: this frame's sub-pixel offset of the scene (the runtime moves the view's viewport by it), zw: unused
+} view;
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, view.extent))) return;
+    float depth = texelFetch(scene_depth, view.origin + pixel, 0).r;
+    vec2 mv = vec2(0.0);
+    if (depth > 0.0 && depth <= 1.0) {   // 0 is the reversed depth's clear value: the sky moves with the camera's rotation only
+        // the surface at this pixel was drawn shifted by the jitter: unshifted, it is at pixel - jitter (the matrices have no jitter)
+        vec2 current = vec2(pixel) + 0.5 - view.jitter_pixels.xy;
+        vec2 ndc = current * (vec2(2.0, -2.0) / vec2(view.extent)) + vec2(-1.0, 1.0);
+        vec4 previous = view.current_to_previous_clip * vec4(ndc, depth, 1.0);
+        if (previous.w > 0.0) {
+            vec2 previous_pixel = (previous.xy / previous.w * vec2(0.5, -0.5) + 0.5) * vec2(view.extent);
+            vec2 d = previous_pixel - current;
+            if (!any(isnan(d)) && !any(isinf(d))) mv = d;
+        }
+    }
+    imageStore(depth_out, pixel, vec4(depth));
+    imageStore(motion_out, pixel, vec4(mv, 0.0, 0.0));
+}

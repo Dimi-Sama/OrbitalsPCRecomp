@@ -480,4 +480,8 @@ void vkd_end(int slot, VkCommandBuffer up, VkCommandBuffer mn) {
     atomic_store(&g_ndcb, 0);
 }
 int vkd_deferred(VkCommandBuffer cb) { return g_on && deferred(cb); }
+// For code that records into the submission's buffers through entry points of its own (a library such as AMD's FSR loads the driver's
+// functions itself, so its calls would bypass the ring): everything queued is recorded first, then that code may call the driver directly
+// from the recording thread while the recorder is idle. Only the thread recording the submission may call this.
+void vkd_drain(void) { if (g_on) drain(); }
 void vkd_stats(uint64_t *calls, uint64_t *bytes_waits, uint64_t *rec_ns, uint64_t *rec_cyc) { *calls = s_calls; *bytes_waits = atomic_load(&s_waits); *rec_ns = atomic_load(&s_rec_ns); *rec_cyc = atomic_load(&s_rec_cyc); }
