@@ -383,8 +383,9 @@ static void gt_report(void) {
     if (vkGetQueryPoolResults(g_vk.dev, g_gtp, 0, (uint32_t)n, (size_t)n * 8, t, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) != VK_SUCCESS) { VKLOG("gputime: no results"); return; }
     double per = g_vk.props.limits.timestampPeriod / 1e6, kinds[128] = {0}; int cnt[128] = {0};
     for (int i = 1; i < n; i++) { double ms = (double)(t[i] - t[i - 1]) * per; if (t[i] < t[i - 1]) ms = 0; kinds[(int)g_gtl[i].kind & 127] += ms; cnt[(int)g_gtl[i].kind & 127]++; o[i - 1][0] = ms; o[i - 1][1] = i; }
-    VKLOG("gputime: %.2f ms from the first mark to the last; passes %.2f (%d), dispatches %.2f (%d), before each submission's first work (uploads and idle) %.2f (%d), the end of submissions %.2f (%d)",
-          (double)(t[n - 1] - t[0]) * per, kinds['p'], cnt['p'], kinds['d'], cnt['d'], kinds['s'], cnt['s'], kinds['e'], cnt['e']);
+    VKLOG("gputime: %.2f ms from the first mark to the last; passes %.2f (%d), dispatches %.2f (%d), before each submission's first work (uploads and idle) %.2f (%d), the end of submissions %.2f (%d); before snapshots %.2f (%d), snapshots %.2f (%d), dispatch write-backs %.2f (%d)",
+          (double)(t[n - 1] - t[0]) * per, kinds['p'], cnt['p'], kinds['d'], cnt['d'], kinds['s'], cnt['s'], kinds['e'], cnt['e'],
+          kinds['b'], cnt['b'], kinds['a'], cnt['a'], kinds['w'], cnt['w']);
     qsort(o, (size_t)n - 1, sizeof o[0], gt_cmp);
     for (int i = 0; i < n - 1; i++) { const gt_label *l = &g_gtl[(int)o[i][1]]; VKLOG("gputime: %6.2f ms  %c %ux%u %s, %llu draws (mark %d)", o[i][0], l->kind, l->w, l->h, l->name, (unsigned long long)l->draws, (int)o[i][1]); }
 }
@@ -1988,10 +1989,12 @@ static void dispatch(const p_dispatch *dp) {
     VkDescriptorSet ds = write_set(cs, 5, &swrites);
     if (!ds) return;
     barrier_all(cb);
+    if (g_gt_on && g_nwb) gt_mark(cb, 'b', 0, 0, 0, "before dispatch snapshots");
     int snap = 0;
     for (int i = 0; i < g_nwb; i++) snap |= vkm_wb_prepare(&g_wb[i]);   // the ranges before the shader: only the words it changes go back to guest memory
     // The snapshot copies read what the shader is about to write: the shader waits for them (write after read: an execution dependency is enough)
     if (snap) vk_mem_barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, 0, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 0);
+    if (g_gt_on && g_nwb) gt_mark(cb, 'a', 0, 0, 0, "dispatch snapshots");
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe); g_last_pipe = VK_NULL_HANDLE;
     if (!cs->push) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &ds, 0, NULL);
     if (g_pd) {
@@ -2020,7 +2023,10 @@ static void dispatch(const p_dispatch *dp) {
         g_nbnc = 0;
         if (!g_nwb) barrier_all(cb);
     }
-    if (g_nwb) wb_flush();
+    if (g_nwb) {
+        wb_flush();
+        if (g_gt_on) gt_mark(cb, 'w', 0, 0, 0, "dispatch write-back");
+    }
     if (vkv_on()) for (int i = 0; i < cs->nb; i++) { const vks_bind *bb = &cs->b[i]; vkt_reg rg;
         if (bb->kind == VKB_IMG && bb->reg >= 0 && bb->reg < 32 && vkt_reg_copy((int)(S->img[5][bb->reg] & 0xfffff), &rg)) { vkt_image *im = vkt_by_serial(rg.t.serial);
             if (im) { uint32_t lv = rg.has_view && rg.v.set_levels ? rg.v.base_level : 0, ly = rg.has_view && rg.v.set_layers ? rg.v.min_layer : 0; vkv_image(cb, im, lv, ly, mipd(im->w, lv), mipd(im->h, lv), bb->binding, vkf_key(cs->key), 1); } } }
