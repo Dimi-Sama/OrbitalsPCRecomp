@@ -208,6 +208,10 @@ def module_cflags(cc, opt, target_win, extra_flags=()):
     # -march=native) GCC would otherwise fuse them into one rounding; the fused guest instructions use fma() explicitly (cpu.h)
     flags = ['-O' + opt, '-fno-strict-aliasing', '-fwrapv', '-ffp-contract=off', '-w', '-I', RT, '-foptimize-sibling-calls',
              '-fno-semantic-interposition']
+    # GCC at -O2: five passes that cost a quarter of the compile time on the generated code and gave no measurable speed (#62:
+    # full build 34 -> 26 min with 6 jobs; route on 2 cores 43.1 FPS either way, same pictures)
+    if opt == '2' and 'gcc' in os.path.basename(cc).lower() and not is_zig(cc):
+        flags += ['-fno-gcse', '-fno-tree-pre', '-fno-tree-vrp', '-fno-thread-jumps', '-fno-schedule-insns2']
     if not target_win:
         flags += ['-fPIC', '-fvisibility=hidden']
     return flags + list(extra_flags)
