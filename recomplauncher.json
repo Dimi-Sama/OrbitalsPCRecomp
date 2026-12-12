@@ -34,7 +34,7 @@
       {
         "id": "shaders",
         "label": "Prepare the shaders",
-        "default": false,
+        "default": true,
         "note": "About 15 more minutes, so the first playthrough doesn't pause to translate them.",
         "args": ["--shaders"]
       }
