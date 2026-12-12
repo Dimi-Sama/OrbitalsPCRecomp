@@ -212,6 +212,10 @@ def module_cflags(cc, opt, target_win, extra_flags=()):
     # full build 34 -> 26 min with 6 jobs; route on 2 cores 43.1 FPS either way, same pictures)
     if opt == '2' and 'gcc' in os.path.basename(cc).lower() and not is_zig(cc):
         flags += ['-fno-gcse', '-fno-tree-pre', '-fno-tree-vrp', '-fno-thread-jumps', '-fno-schedule-insns2']
+    # Clang through the kit's zig: caps on LLVM's time in very large functions, the same code out (Longshot's ir_unit_flags, #62).
+    # -6 % compile time on the generated code; FPS on the scripted route unchanged
+    if is_zig(cc):
+        flags += ['-mllvm', '-rotation-max-header-size=0', '-mllvm', '-cgpp-huge-func=1000', '-mllvm', '-grow-region-complexity-budget=1000']
     if not target_win:
         flags += ['-fPIC', '-fvisibility=hidden']
     return flags + list(extra_flags)
