@@ -80,7 +80,8 @@ class RecompLauncherTest(unittest.TestCase):
         expected = b"first update"
         updated_main = pack_update(expected)
         manifest = json.loads((core.REPO / "recomplauncher.json").read_text(encoding="utf-8"))
-        clang_args = next(option["args"] for option in manifest["prepare"]["options"] if option["id"] == "clang")
+        gcc_args = next(option["args"] for option in manifest["prepare"]["options"] if option["id"] == "gcc")
+        clang_args = []   # Clang is the default (#62)
         with patch.object(core, "install_from_files", side_effect=compile_fixture) as compile:
             code, out = self.run_managed("--prepare", f"--game={archive}", *clang_args)
         self.assertEqual(code, 0, out)
@@ -94,7 +95,7 @@ class RecompLauncherTest(unittest.TestCase):
         expected = b"different update"
         updated_main = pack_update(expected)
         with patch.object(core, "install_from_files", side_effect=compile_fixture) as compile:
-            code, out = self.run_managed("--prepare", f"--game={archive}")
+            code, out = self.run_managed("--prepare", f"--game={archive}", *gcc_args)
         self.assertEqual(code, 0, out)
         compile.assert_called_once()
         self.assertFalse(compile.call_args.kwargs["clang"])

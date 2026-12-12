@@ -234,9 +234,8 @@ class LauncherWindowTest(LauncherWindow):
         install = self.buttons(app.page)["Install"]
         self.assertTrue(install.instate(["!disabled"]))
         compiler = next(w for w in self.every(app.page) if w.winfo_class() == "TCombobox")
-        self.assertEqual(compiler.get(), "GCC")
-        self.assertEqual(tuple(compiler.cget("values")), ("GCC", "Clang"))
-        compiler.current(1)
+        self.assertEqual(compiler.get(), "Clang")
+        self.assertEqual(tuple(compiler.cget("values")), ("Clang", "GCC"))
         native = self.root / "game"
         build_fixture(native)
         with (native / core.EXE).open("ab") as image:
@@ -294,7 +293,7 @@ class LauncherWindowTest(LauncherWindow):
 
         def setup(source, destination, *, from_nup, local, task, on_extract, on_progress, clang, reuse_game=None):
             self.assertTrue(from_nup)
-            self.assertFalse(clang)
+            self.assertTrue(clang)   # the default (#62)
             on_extract(core.NupProgress("Extracting and verifying game data", 1, 2))
             while not task.stopped:
                 time.sleep(0.02)

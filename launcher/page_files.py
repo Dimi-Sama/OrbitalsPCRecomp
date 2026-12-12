@@ -167,7 +167,7 @@ class FilesPage:
         row = tk.Frame(body, bg=body.cget("bg"))
         row.pack(anchor="w", pady=(px(4), px(6)))
         label(row, "Game-code compiler", bg=body.cget("bg"), color=INK).pack(side="left", padx=(0, px(10)))
-        compiler = ttk.Combobox(row, textvariable=app.install_compiler, values=("GCC", "Clang"), width=12,
+        compiler = ttk.Combobox(row, textvariable=app.install_compiler, values=("Clang", "GCC"), width=12,
                                 state="disabled" if busy else "readonly")
         compiler.pack(side="left")
 
@@ -179,7 +179,7 @@ class FilesPage:
         compiler.bind("<Right>", lambda _: select(1))
         compiler.bind("<Up>", lambda _: dialogs.toward(compiler, 0, -1, app.page) and "break")
         compiler.bind("<Down>", lambda _: dialogs.toward(compiler, 0, 1, app.page) and "break")
-        self.text(body, "GCC is the default. Clang usually compiles faster and downloads Zig on first use.")
+        self.text(body, "Clang is the default: about 40 % less compile time, the same speed in game. It downloads Zig on first use.")
         self.text(body, "Allow 20 to 60 minutes for recompilation. You can stop a NUP extraction before recompilation starts.")
         self.buttons(body, ("INSTALL", app.start_install, True, lacks == [] and not problem and not busy),
                      *((("Select an existing installation folder", app.locate, False, not busy),) if not app.game else ()), first=lacks == [])

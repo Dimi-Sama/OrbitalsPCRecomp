@@ -291,9 +291,8 @@ def apply(game, choice, *, install_dir=None, on_progress=lambda *args: None, man
                         saved_manifest = build.read_manifest(root / core.MODULE)
                         cpu_flags = cpu_level.module_flags(saved_manifest) if saved_manifest and cpu_level.module_runs_here(
                             saved_manifest) else []
-                    if clang is None:   # a recompilation keeps the installed module's compiler unless asked otherwise
-                        saved_manifest = build.read_manifest(root / core.MODULE)
-                        clang = bool(saved_manifest) and module_clang(saved_manifest)
+                    if clang is None:   # Clang unless GCC is asked for (#62: about 40 % less compile time, the same speed in game)
+                        clang = True
                     if cpu_flags and not cpu_level.supports_v3():
                         raise core.LauncherError("This processor lacks AVX2: choose game code for any processor.")
                     core.install_from_files(data, install_dir, on_progress, game_dir=stage, cflags=cpu_flags, task=task, clang=clang,

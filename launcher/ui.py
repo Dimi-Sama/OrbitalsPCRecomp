@@ -64,7 +64,7 @@ class Launcher:
         self.task, self.stoppable, self.pace = Task(), False, Pace()   # the running job's stop switch and time left (tasks.py)
         self.install_step = None     # of the installation that runs
         self.install_target = None
-        self.install_compiler = tk.StringVar(root, "GCC")
+        self.install_compiler = tk.StringVar(root, "Clang")
         self.setup_open = self.closing = False
         self.job_bar = self.stop_button = None
         self.job = None
@@ -386,12 +386,12 @@ class Launcher:
             self.page_state.set("The game code is optimized and ready to play.")
 
         compiler = dialogs.choose(self.root, "Which compiler?",
-                                  "GCC is the default. Clang (experimental) compiles the game code about 2 to 3 times faster with "
-                                  "less memory, and the game runs at the same speed. Clang is downloaded once (" + ("88" if core.WINDOWS else "54") + " MB, checked).",
-                                  ("GCC", "Clang", "Cancel"))
+                                  "Clang is the default: it compiles the game code in about 40 % less time than GCC with less memory, "
+                                  "and the game runs at the same speed. Clang is downloaded once (" + ("88" if core.WINDOWS else "54") + " MB, checked).",
+                                  ("Clang", "GCC", "Cancel"))
         if compiler not in (0, 1):
             return
-        clang = compiler == 1
+        clang = compiler == 0
         self.background("Optimizing the compiled game…", lambda: code_update.apply(
             game, code_update.RECOMPILE, cpu_flags=flags, task=self.task, clang=clang, local=self.local,
             on_progress=lambda s, n, t: self.events.put(("progress", (s, n, t)))),
