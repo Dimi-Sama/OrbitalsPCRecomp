@@ -19,6 +19,7 @@ extern "C" {
 // The runtime's log (host/log.c) and clock; tests that run without nxrt_core supply their own (tests/vk_test.h)
 void nxrt_logf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 uint64_t now_ns(void);
+void vkpc_use_begin(void), vkpc_use_end(void);   // around a pipeline creation into g_vk.pcache (vk_pcache.c)
 #define VKLOG(...) nxrt_logf("[vk] " __VA_ARGS__)
 // at most 8 lines per call site: a failure that repeats every frame must not become the log (500,000 lines of out-of-memory cost more than the failures)
 #define VKRED(...) do { static int n_; if (n_ < 8) { n_++; nxrt_logf("[vk] [RED] " __VA_ARGS__); } } while (0)

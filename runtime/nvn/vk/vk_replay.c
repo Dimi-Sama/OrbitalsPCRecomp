@@ -622,7 +622,8 @@ static VkPipeline clear_pipe(const ckey *k) {
                                         asp & VK_IMAGE_ASPECT_DEPTH_BIT ? cf : VK_FORMAT_UNDEFINED, asp & VK_IMAGE_ASPECT_STENCIL_BIT ? cf : VK_FORMAT_UNDEFINED};
     VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &ri, 0, k->ds ? 1u : 2u, st, &vi, &ia, NULL, &vp, &rs, &ms, &dss, &cbs, &dy, g_cpl,
                                        VK_NULL_HANDLE, 0, VK_NULL_HANDLE, -1};
-    if (vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &ci, NULL, &p) != VK_SUCCESS) { RED_ONCE(23, "the clear-draw pipeline for format %u could not be made: masked clears are lost", k->fmt); return VK_NULL_HANDLE; }
+    vkpc_use_begin(); VkResult cr = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &ci, NULL, &p); vkpc_use_end();
+    if (cr != VK_SUCCESS) { RED_ONCE(23, "the clear-draw pipeline for format %u could not be made: masked clears are lost", k->fmt); return VK_NULL_HANDLE; }
     vkpc_note_created(1); vk_hm_put(&g_cpipe, k, (void *)p);
     return p;
 }

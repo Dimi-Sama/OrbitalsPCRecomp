@@ -17,8 +17,13 @@ static struct {
     uint64_t loaded;
     HANDLE thread, wake; _Atomic int stop;
     SRWLOCK lk;
-    int quiet_ms;
+    int quiet_ms, guard;
 } g_pc;
+
+// Intel's Windows driver crashes (igvk64.dll, #65) when the saver reads the cache while another thread makes a pipeline into it,
+// though the API allows it. There, pipeline creation holds the lock shared and the save holds it alone. NXRT_VK_PCACHE_GUARD=0/1.
+void vkpc_use_begin(void) { if (g_pc.guard) AcquireSRWLockShared(&g_pc.lk); }
+void vkpc_use_end(void) { if (g_pc.guard) ReleaseSRWLockShared(&g_pc.lk); }
 
 static int cache_dir(wchar_t *out, size_t n) {
     const char *e = getenv("NXRT_VK_CACHE_DIR");
@@ -48,6 +53,13 @@ static unsigned __stdcall saver_main(void *arg) {
 // Creates g_vk.pcache from the saved file (when it was made by this device and driver) and starts the saver
 int vkpc_init(void) {
     InitializeSRWLock(&g_pc.lk);
+    { const char *e = getenv("NXRT_VK_PCACHE_GUARD");
+#ifdef _WIN32
+      g_pc.guard = e && *e ? *e == '1' : g_vk.props.vendorID == 0x8086;
+#else
+      g_pc.guard = e && *e == '1';
+#endif
+      if (g_pc.guard) VKLOG("pipeline cache: saves wait for pipeline creation to finish (Intel driver, NXRT_VK_PCACHE_GUARD)"); }
     const char *q = getenv("NXRT_VK_PCACHE_QUIET_MS"); g_pc.quiet_ms = q ? atoi(q) : 2000;
     wchar_t dir[MAX_PATH];
     void *data = NULL; size_t size = 0;

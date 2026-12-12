@@ -252,7 +252,7 @@ static VkPipeline gpl_part(const uint8_t key[32], VkGraphicsPipelineCreateInfo *
     const void *saved = ci->pNext; ci->pNext = &li; VkPipelineCreateFlags sf = ci->flags;
     ci->flags |= VK_PIPELINE_CREATE_LIBRARY_BIT_KHR | VK_PIPELINE_CREATE_RETAIN_LINK_TIME_OPTIMIZATION_INFO_BIT_EXT;
     VkPipeline p = VK_NULL_HANDLE;
-    VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, ci, NULL, &p);
+    vkpc_use_begin(); VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, ci, NULL, &p); vkpc_use_end();
     ci->pNext = saved; ci->flags = sf;
     if (r != VK_SUCCESS) { static int n; if (n++ < 8) VKRED("pipeline part %#x could not be made (%d): whole pipelines for it", what, r); p = VK_NULL_HANDLE; }
     AcquireSRWLockExclusive(&g_pl);
@@ -393,7 +393,7 @@ VkPipeline vkp_graphics(const vkp_gkey *k, VkPipelineLayout *layout) {
                  t_last.ok = 0; return q; }
         g_st_gpl_failed++;
     }
-    VkResult r = *layout ? vkCreateGraphicsPipelines(g_vk.dev, cap ? VK_NULL_HANDLE : g_vk.pcache, 1, &ci, NULL, &p) : VK_ERROR_INITIALIZATION_FAILED;
+    vkpc_use_begin(); VkResult r = *layout ? vkCreateGraphicsPipelines(g_vk.dev, cap ? VK_NULL_HANDLE : g_vk.pcache, 1, &ci, NULL, &p) : VK_ERROR_INITIALIZATION_FAILED; vkpc_use_end();
     if (cap && r == VK_SUCCESS) pipe_stats_report(p, k);
     note_time(t0);
     if (r != VK_SUCCESS) {
@@ -463,7 +463,7 @@ VkPipeline vkp_compute(const vks_shader *cs, VkPipelineLayout *layout) {
     VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, NULL, 0,
                                       {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, subgroup32 ? &g_vk.sg32 : NULL, 0, VK_SHADER_STAGE_COMPUTE_BIT, cs->mod, "main", NULL}, *layout, VK_NULL_HANDLE, -1};
     VkPipeline p = VK_NULL_HANDLE;
-    VkResult r = *layout ? vkCreateComputePipelines(g_vk.dev, g_vk.pcache, 1, &ci, NULL, &p) : VK_ERROR_INITIALIZATION_FAILED;
+    vkpc_use_begin(); VkResult r = *layout ? vkCreateComputePipelines(g_vk.dev, g_vk.pcache, 1, &ci, NULL, &p) : VK_ERROR_INITIALIZATION_FAILED; vkpc_use_end();
     note_time(t0);
     if (r != VK_SUCCESS) { g_st.failed++; VKRED("compute pipeline %s could not be created (%d): its dispatches are skipped", cs->key, r); put_first(&g_cs, &cs, VK_NULL_HANDLE); return VK_NULL_HANDLE; }
     VkPipeline q = put_first(&g_cs, &cs, p);

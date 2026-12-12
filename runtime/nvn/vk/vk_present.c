@@ -186,11 +186,12 @@ static int make_pipeline(VkFormat fmt) {
     VkPipelineRenderingCreateInfo ri = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, 0, 1, &fmt, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED};
     VkGraphicsPipelineCreateInfo pci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &ri, 0, 2, st, &vi, &ia, NULL, &vp, &rs, &ms, NULL, &cb, &ds, g_p.pl,
                                         VK_NULL_HANDLE, 0, VK_NULL_HANDLE, -1};
-    VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pci, NULL, &g_p.pipe);
+    vkpc_use_begin(); VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pci, NULL, &g_p.pipe); vkpc_use_end();
     if (g_p.ov_pipe) { vkDestroyPipeline(g_vk.dev, g_p.ov_pipe, NULL); g_p.ov_pipe = VK_NULL_HANDLE; }
     if (r == VK_SUCCESS) {
         pci.pColorBlendState = &ocb;
-        if (vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pci, NULL, &g_p.ov_pipe) != VK_SUCCESS) { g_p.ov_pipe = VK_NULL_HANDLE; VKLOG("present: no overlay pipeline (the FPS counter stays hidden)"); }
+        vkpc_use_begin(); VkResult ovr = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pci, NULL, &g_p.ov_pipe); vkpc_use_end();
+        if (ovr != VK_SUCCESS) { g_p.ov_pipe = VK_NULL_HANDLE; VKLOG("present: no overlay pipeline (the FPS counter stays hidden)"); }
     }
     void vkpc_note_created(int n); vkpc_note_created(g_p.ov_pipe ? 2 : 1);
     vkDestroyShaderModule(g_vk.dev, vs, NULL); vkDestroyShaderModule(g_vk.dev, fs, NULL);
