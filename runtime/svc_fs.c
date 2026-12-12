@@ -197,15 +197,25 @@ static FILE* rf_open(const char* path){
    a read every 0.1-1.5 s. The game draws them over the whole window texture, so at an ultrawide TV resolution they come out
    stretched: the present (vk_present.c) shows the picture at 16:9 while this says yes. Held 3.5 s after the last read (a movie pauses 2-3 s between its first reads and the rest), 0.75 s once the
    end of the file has been read (what is left plays from the decoder's buffer). Not seen for a RomFS image read as one file. */
-static u64 g_movie_ns; static int g_movie_eof;
+/* A skipped movie (Hold B) stops being read before the end of its file, so the 3.5 s hold kept the next gameplay at 16:9 for seconds
+   (#8). Once the game has drawn the movie's frames (vk_replay.c: its Bink output shader), the movie ends 0.4 s after the last one (NXRT_MOVIE_BINK_END=0: the read timer alone). */
+static u64 g_movie_ns, g_movie_bink0; static int g_movie_eof;
+static u64 g_bink_ns, g_bink_n;
+void swr_bink_drawn(void){ __atomic_store_n(&g_bink_ns, plat_ns(), __ATOMIC_RELAXED); __atomic_add_fetch(&g_bink_n, 1, __ATOMIC_RELAXED); }
 static void movie_note(const RFile* f, u64 off, u64 n){
   size_t pl=strlen(f->path);
   if(pl<4 || strcmp(f->path+pl-4,".bk2") || strstr(f->path,"/Movies/UI/")) return;
+  u64 now=plat_ns(), last=__atomic_load_n(&g_movie_ns,__ATOMIC_RELAXED);
+  if(!last || now-last>=3500000000ull) __atomic_store_n(&g_movie_bink0, __atomic_load_n(&g_bink_n,__ATOMIC_RELAXED), __ATOMIC_RELAXED);   /* a new movie */
   __atomic_store_n(&g_movie_eof, off+n>=f->off+f->size, __ATOMIC_RELAXED);
-  __atomic_store_n(&g_movie_ns, plat_ns(), __ATOMIC_RELEASE); }
+  __atomic_store_n(&g_movie_ns, now, __ATOMIC_RELEASE); }
 int swr_movie_playing(void){
   u64 t=__atomic_load_n(&g_movie_ns,__ATOMIC_ACQUIRE); if(!t) return 0;
-  return plat_ns()-t < (__atomic_load_n(&g_movie_eof,__ATOMIC_RELAXED)? 750000000ull : 3500000000ull); }
+  if(plat_ns()-t >= (__atomic_load_n(&g_movie_eof,__ATOMIC_RELAXED)? 750000000ull : 3500000000ull)) return 0;
+  static int bink=-1; if(bink<0){ const char* e=getenv("NXRT_MOVIE_BINK_END"); bink=!(e && *e=='0'); }
+  if(bink && __atomic_load_n(&g_bink_n,__ATOMIC_RELAXED)>__atomic_load_n(&g_movie_bink0,__ATOMIC_RELAXED) &&
+     plat_ns()-__atomic_load_n(&g_bink_ns,__ATOMIC_RELAXED)>400000000ull) return 0;
+  return 1; }
 
 int romfs_read(u64 off, void* dst, u64 size){
   u8* d=dst;

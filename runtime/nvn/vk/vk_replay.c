@@ -14,6 +14,8 @@
 #include "vk_fmt.h"
 #include "vk_shader.h"
 #include "vk_pipe.h"
+
+void swr_bink_drawn(void);   // svc_fs.c: a frame of a Bink movie was drawn (swr_movie_playing)
 #include "vk_hmap.h"
 #include "vk_shot.h"
 #include "vk_flight.h"
@@ -1775,6 +1777,8 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
     }
     if (g_ub_draw_ovl) { g_ub_draws++; if (!g_ub_draw_bad) g_ub_draws_ok++; }
     if (g_gt_on) snprintf(g_gt_fs, sizeof g_gt_fs, "%s", sh[1] ? sh[1]->key : "-");
+    // Orbitals' Bink movie output (YCbCr planes to RGB): the moment a movie stops being drawn, for svc_fs.c swr_movie_playing
+    if (sh[1] && sh[1]->key[0] == '7' && !memcmp(sh[1]->key, "713acbd4828f1b09", 16)) swr_bink_drawn();
     if (g_pd) {
         char b[400]; int o = 0;
         for (int i = 0; i < P.ncolor; i++) o += snprintf(b + o, sizeof b - o, " a%d{en%d wm%x %d,%d,%d/%d,%d,%d raw%#llx}", i, (int)ben[i], (unsigned)wm[i], beq[i].srcColorBlendFactor, beq[i].dstColorBlendFactor, beq[i].colorBlendOp,
