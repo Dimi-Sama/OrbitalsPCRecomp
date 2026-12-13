@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 import getpass
 import hashlib
+import importlib.util
 import ipaddress
 import json
 import os
@@ -591,6 +592,48 @@ def run_game(command, exe, env, host, frames="game"):
             time.sleep(0.5)
 
 
+def lobby_module():
+    # The Windows embeddable interpreter can exclude the script directory.
+    path = Path(__file__).resolve().with_name("orbitals_lobby.py")
+    spec = importlib.util.spec_from_file_location("orbitals_lobby", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def launch_lobby(args, exe, data, cache, env):
+    host = args.role == "host"
+    command = [str(exe), "--renderer=vulkan"]
+    select_runtime(command, exe, args.frames, env["SWR_ORBITALS_DISPLAY"])
+    configure_graphics(exe.parent, env)
+    env.setdefault("SWR_HOST_THREAD_STACK_MB", "256")
+    env.update(SWR_LAN_ROLE=args.role, SWR_LAN_PORT=str(args.port))
+    lobby = lobby_module()
+    with tempfile.TemporaryDirectory(prefix="session-", dir=cache) as folder:
+        try:
+            with lobby.connect(host, addresses, args.bind) as session:
+                make_overlay(Path(folder), data, host, session.local, session.peer)
+                env.update(SWR_LAN_BIND=session.local, SWR_LAN_PEER=session.peer,
+                           SWR_LAN_KEY=session.value(b"probe")[:16].hex())
+                print("Both players joined. Checking the game UDP connection...", flush=True)
+                # The probe uses the game executable, so it also tests game-specific
+                # firewall rules. The real game gets an independent session key.
+                result = subprocess.run([str(exe), "--check-lan"], cwd=exe.parent, env=env, timeout=40)
+                if result.returncode:
+                    raise ValueError("Game connection failed. Check UDP 47015 on both PCs.")
+                env.update(SWR_LAN_KEY=session.value(b"game")[:16].hex(),
+                           SWR_ROMFS_EXTRA_OVERLAY=folder)
+                session.countdown()
+        except (KeyboardInterrupt, lobby.Cancelled):
+            print("\nLobby closed. No game started.")
+            return None
+        except lobby.PairingUnavailable as exc:
+            raise ValueError(str(exc)) from exc
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError("The game connection check timed out. Check UDP 47015.") from exc
+        return run_game(command, exe, env, host, args.frames)
+
+
 def launch(args):
     exe = args.exe.resolve(strict=True)
     cache = exe.parent / "Orbitals_lan_cache"
@@ -607,7 +650,9 @@ def launch(args):
         configure_graphics(exe.parent, env)
         with start_game([str(exe), "--renderer=vulkan"], exe, env, args.frames) as proc:
             return proc.wait()
-    local, peer = addresses(args.peer, args.bind, args.port)
+    auto = getattr(args, "lobby", False)
+    if not auto:
+        local, peer = addresses(args.peer, args.bind, args.port)
     world = getattr(args, "wait_world", False) or env.get("SWR_LAN_WAIT_WORLD") == "1"
     if world:
         env["SWR_LAN_WAIT_WORLD"] = "1"
@@ -637,6 +682,10 @@ def launch(args):
         raise ValueError("Recompile your copy of the game first. The native code module is missing.")
     if os.environ.get("SWR_ROMFS_EXTRA_OVERLAY"):
         raise ValueError("This session already has an extra overlay. Run from a clean terminal.")
+    if auto:
+        if identity != FULL_BUILD or not world or args.check:
+            raise ValueError("Lobbies require Orbitals 1.0.5 Full and World Wait on both PCs.")
+        return launch_lobby(args, exe, data, cache, env)
     key = validate_key(os.environ.get("SWR_LAN_KEY") or getpass.getpass("Shared 32-hex-digit key (hidden): "))
     env.update(SWR_LAN_ROLE=args.role, SWR_LAN_BIND=local, SWR_LAN_PEER=peer,
                SWR_LAN_PORT=str(args.port), SWR_LAN_KEY=key)
@@ -663,6 +712,9 @@ def menu(frames="game", display="game", sync_loads=False, wait_world=False):
     identity = build_id(GAME.with_name("Orbitals_data"))
     edition = "Friend's Pass" if identity == PASS_BUILD else "Full" if identity == FULL_BUILD else "Unknown"
     print(f"\nOrbitals 1.0.5  |  {edition}  |  Experimental LAN\nSwitchRecomp by MZ Labs\n")
+    lobbies = wait_world and identity == FULL_BUILD and Path(__file__).with_name("orbitals_lobby.py").is_file()
+    if lobbies:
+        print("H   Open a lobby and wait for player 2\nJ   Find a lobby and join\n")
     print("1   Play offline\n2   Test connection as host\n3   Test connection as client")
     print("4   Join a game (experimental)")
     if identity == FULL_BUILD:
@@ -698,6 +750,18 @@ def menu(frames="game", display="game", sync_loads=False, wait_world=False):
         if choice == "p":
             if launch(argparse.Namespace(role="prepare", exe=GAME)):
                 return 1
+            continue
+        if lobbies and choice in ("h", "j"):
+            try:
+                result = launch(argparse.Namespace(role="host" if choice == "h" else "join",
+                                    lobby=True, exe=GAME, bind=None, check=False, port=47015,
+                                    frames=frames, display=display, sync_loads=True, wait_world=True))
+            except (OSError, ValueError) as error:
+                print(f"Lobby error. {error}\nUse H or J to retry, or 5 and 4 for manual LAN.")
+                continue
+            if result is not None:
+                return result
+            print("H   Open lobby     J   Find lobby     Q   Quit")
             continue
         if choice in ("2", "3", "4") or (choice == "5" and identity == FULL_BUILD):
             role = "host" if choice in ("2", "5") else "join"

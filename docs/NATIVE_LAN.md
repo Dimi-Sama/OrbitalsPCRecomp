@@ -1,5 +1,7 @@
 # Experimental native LAN on Windows and Linux
 
+**[Open or find a lobby](LAN_LOBBIES.md)** in the World Wait launcher with **H** or **J**. The host waits for the other player and approves the pairing before both games launch.
+
 **Experimental game and cutscene wait** · [Pause the game clock during paired loads](LAN_WORLD_WAIT.md) with `--wait-world` on both PCs. Use this separately from the controls-only test below.
 
 **Optional loading test** · [Coordinate controls while both games load, collect reports and test another transition](LAN_TRANSITIONS.md). Start both launchers with `--sync-loads`. Ordinary LAN and offline launches keep their existing behavior.

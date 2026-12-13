@@ -4,6 +4,8 @@ This mode extends [native LAN](NATIVE_LAN.md) with two automatic waits in the Vu
 
 ## Try it on two PCs
 
+**[Use the lobby browser](LAN_LOBBIES.md)** for automatic pairing and a joint countdown. Choose **H** on the host and **J** on the other PC instead of the manual entry in step 2.
+
 1. Use matching Orbitals 1.0.5 Full builds and the same updated runtime and launcher on both PCs. Back up saves before testing a progression change. For the Windows update, extract it beside `Start Orbitals Dev.cmd` and open `Test World Wait.cmd`. In a source checkout with a built game, run the command below on both PCs.
 2. Choose **5** on the host and **4** on the other PC. Enter the other machine's IPv4 address and the same private key as usual. Wait for both title screens, then choose **Play Local** in each game. The connected lobby should show **Play Online**. Start from the host.
 3. Leave the first movie unskipped for 15 seconds. Compare its opening shots and dialogue. Check whether either character can move before both screens finish loading, then try a checkpoint restart and a level change. Repeat with the other PC hosting. Record any difference in the first visible action and listen for skipped dialogue.
