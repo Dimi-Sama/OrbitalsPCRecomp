@@ -2,7 +2,7 @@
 
 Liftoff uses **SwitchRecomp by MZ Labs**. Each PC runs its own game and exchanges Unreal gameplay datagrams with one peer. Neither screen streaming nor controller forwarding is involved. LAN is off on ordinary startup.
 
-**Status** — The [earlier TCC build](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/67) reached Repair the Ship on a desktop and laptop over a home LAN. The GCC performance build reached the same level in two separate processes on one Windows laptop with isolated saves and loopback addresses. The host moved Maki and the client moved Omura. Both copies showed each movement. One offline instance also reached split-screen gameplay with two scripted controllers. Two physical PCs with the new build, shared puzzles, progression and VPN play still need testing.
+**Status** — The [earlier TCC build](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/67) reached Repair the Ship on a desktop and laptop over a home LAN. The GCC performance build reached the same level in two separate processes on one Windows laptop with isolated saves and loopback addresses. The host moved Maki and the client moved Omura. Both copies showed each movement. One offline instance also reached split-screen gameplay with two scripted controllers. The current GCC build also ran on two physical Windows PCs. The tester saw both characters move correctly on both screens, with [long stalls during play](#two-windows-pcs-on-the-dev-integration). Shared puzzles, progression and VPN play still need testing.
 
 **Split screen is expected.** [Orbitals uses it in online co-op](https://www.gaming.net/reviews/orbitals-review/). Both PCs show Maki on the left and Omura on the right during the opening gameplay. Each player controls one character.
 
@@ -190,7 +190,24 @@ These samples also used one offline process. The two windowed runs used 1920×10
 
 The average uses Vulkan presents. The three frame-time columns use the game’s `frames.csv` submission intervals. Match the `n` column to the screenshot present numbers because the log and CSV start at different times. Discard the first second after the initial capture and stop before the final capture. Counting by raw log seconds would incorrectly include capture stalls. The p95 here uses individual intervals across the sample.
 
-Windows reported sound in the game session at the title and in split-screen. The runtime reported zero audio underrun frames. In the repeated movement test the renderer logged 100 ms of texture uploads on frame 11755 and 64 ms of GPU waits on frame 11757. Both reported 0 ms of pipeline creation. Preparing shaders alone cannot address this stall. CPU speed and memory pressure varied across the runs. None reached sustained 60 FPS. Two-PC behavior with this profile remains untested.
+Windows reported sound in the game session at the title and in split-screen. The runtime reported zero audio underrun frames. In the repeated movement test the renderer logged 100 ms of texture uploads on frame 11755 and 64 ms of GPU waits on frame 11757. Both reported 0 ms of pipeline creation. Preparing shaders alone cannot address this stall. CPU speed and memory pressure varied across the runs. None reached sustained 60 FPS.
+
+### Two Windows PCs on the dev integration
+
+Both PCs ran Full 1.0.5 with the GCC game module, Smooth and the same runtime built from `1072647` on `dev` at `26ed24c`. The tester saw both characters move correctly on both screens, with stutters. This run did not verify puzzle state, checkpoint persistence or VPN behavior.
+
+The comparison uses seconds 245–405 after the first authenticated peer event on each PC. Both gameplay markers had started, every focus sample in the window showed the game in the foreground, and the window ends before shutdown. The clocks are aligned approximately. Average FPS, p95 and the count above 50 ms use consecutive game submissions entirely inside that window. The last column uses the largest reported Vulkan present interval from complete reporting windows inside the sample.
+
+| Role and output window | Average FPS | p95 submission interval | Over 50 ms | Longest present gap |
+| --- | ---: | ---: | ---: | ---: |
+| Laptop host, 1920×1200 | 50.65 | 25.01 ms | 48 | 5.03 s |
+| Desktop client, 1920×1080 | 49.58 | 22.28 ms | 60 | 9.02 s |
+
+Both PCs answered all 80 ICMP probes in each direction in this window. Median RTT was 1 ms on both sides. Neither runtime logged a disconnect in the window. ICMP cannot establish UDP delivery or rule out network jitter. The client logged a peer disconnect at the end of the session, around host shutdown. The client audio underrun counter rose during startup and stayed flat during the sample.
+
+Both renderers prewarmed all 1,437 listed pipelines. The slowest host replay frame took 5,034 ms, including 4,534 ms of pipeline creation and 3 ms of texture uploads. On the client the slowest replay frame took 9,018 ms with 4,154 ms of pipeline creation and 2 ms of uploads. Pipeline creation accounts for only part of the client pause. The surrounding 60-frame reporting intervals added 81 and 83 pipelines respectively. Neither runtime logged a wait for shader translation.
+
+The host recorded 150 additional pipeline states. A separate offline startup with a copy of that PC's cache prewarmed 1,587 of 1,587 entries with zero skipped. A repeat of the same two-PC route with both caches intact is still needed to measure the effect on gameplay. Keep each PC's `Orbitals_nvn/vk` folder in place between runs.
 
 ## Implementation and limits
 
