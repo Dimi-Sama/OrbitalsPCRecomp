@@ -9,6 +9,7 @@ Co-op space adventure, split screen, controllers, the game's own rendering — r
 
 [![Get it on RecompLauncher](https://recomplauncher.com/assets/press/launcher/badge-dark.svg)](https://recomplauncher.com/game/orbitalspcrecomp)
 [![Verified developer on RecompStore](https://recompstore.com/assets/press/verified-dark.svg)](https://recompstore.com/dev/dimi-sama)
+[![Listed on PlayPorted](https://playported.com/badge.svg)](https://playported.com/ports/3695-orbitals/)
 
 [![Windows setup](https://img.shields.io/badge/Windows-Setup-0078D4?style=for-the-badge)](#windows)
 [![Linux setup](https://img.shields.io/badge/Linux-Setup-1A9FFF?style=for-the-badge&logo=linux&logoColor=white)](#linux)
