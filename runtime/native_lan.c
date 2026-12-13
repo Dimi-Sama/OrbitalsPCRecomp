@@ -515,6 +515,14 @@ void native_lan_tick(void) {
     pm_unlock(&gate);
 }
 
+int native_lan_finished(int camera) {
+    if (!active) return 0;
+    pm_lock(&gate);
+    int end=lan_session_update(camera==1,camera==2);
+    pm_unlock(&gate);
+    return end;
+}
+
 void native_lan_stop(void) {
     if (!active) return;
     pm_lock(&gate);

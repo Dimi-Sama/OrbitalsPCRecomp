@@ -514,11 +514,14 @@ SYNC_EVENT = re.compile(
     r"unavailable, allocation failed|(?:start|end|gap) present \d+ at \d+ ms)"
     r"|LAN: (?:peer supports loading coordination|peer disconnected, resetting session|"
     r"peer authenticated \(gameplay connection pending\)|"
-    r"cooperative world wait enabled|world \d+ holding (?:game|movie) story \d+|"
-    r"world \d+ resume (?:game|movie) after \d+ ms|"
+    r"cooperative world wait enabled|world \d+ holding (?:game|movie|frame) story \d+|"
+    r"world \d+ resume (?:game|movie|frame) after \d+ ms|"
+    r"playback \d+ (?:story \d+ requested|first draw queued|first present submitted|"
+    r"draw unavailable|presentation timeout)|"
+    r"host returned to menu|session ended by host (?:menu|exit)|returning joiner to launcher|"
     r"load \d+ peer \d+ (?:loading|cleared|traffic|ready|release|cancel) elapsed \d+ ms wait \d+ ms"
     r"(?: - (?:lost observation|load timeout|wait timeout|peer status expired|peer moved on|"
-    r"unpaired card|world timeout|story mismatch|id exhausted))?|"
+    r"unpaired card|world timeout|story mismatch|frame timeout|id exhausted))?|"
     r"queue peak \d+/\d+, full \d+, no endpoint \d+, wrong source \d+, discarded on disconnect \d+|"
     r"stopped, guest datagrams sent \d+ received \d+))")
 
@@ -572,10 +575,12 @@ def run_game(command, exe, env, host, frames="game"):
             *lines, partial = (partial + data).split(b"\n")
             now = time.monotonic()
             for line in lines:
-                if b"LAN: load " in line or b"LAN: world " in line or b"LAN: peer supports loading" in line:
+                if b"LAN: " in line:
                     event = line.decode(errors="replace").strip()
                     if SYNC_EVENT.fullmatch(event):
                         print(event, flush=True)
+                        if "LAN: session ended by host " in event:
+                            print("The host ended this session. Closing the joining game.", flush=True)
                 if b"LAN:" in line or b"[vk] pipeline prewarm done:" in line:
                     message = progress.update(line.decode(errors="replace"), now)
                     if message:
@@ -683,6 +688,8 @@ def launch(args):
     if os.environ.get("SWR_ROMFS_EXTRA_OVERLAY"):
         raise ValueError("This session already has an extra overlay. Run from a clean terminal.")
     if auto:
+        if b"LAN: playback " not in markers:
+            raise ValueError("Install the playback update on both PCs, including Orbitals_Wait.exe.")
         if identity != FULL_BUILD or not world or args.check:
             raise ValueError("Lobbies require Orbitals 1.0.5 Full and World Wait on both PCs.")
         return launch_lobby(args, exe, data, cache, env)

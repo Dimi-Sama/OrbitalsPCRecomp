@@ -23,4 +23,9 @@ int lan_guest_held(void);
 void lan_guest_checkpoint(void);
 void lan_begin_movie(unsigned movie);
 int lan_world_enabled(void);
+/* Render workers publish the first Bink draw, without taking the LAN mutex. */
+void lan_story_drawn(void);
+uint32_t lan_before_present(void);
+void lan_after_present(uint32_t load);
+int lan_session_update(int menu, int playing);
 #endif

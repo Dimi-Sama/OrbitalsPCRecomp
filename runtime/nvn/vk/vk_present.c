@@ -832,12 +832,16 @@ static unsigned __stdcall present_main(void *arg) {
             else { sleep_until(last_present - 500000); }
             last_present += per;
         }
+        // Wait outside both the present queue lock and the Vulkan queue lock.
+        // The LAN front end can release this even when guest threads are parked.
+        uint32_t story_load = lan_before_present();
         int r = present_one(&it);
         if (r == 1) r = present_one(&it);   // the swapchain was out of date: once more at the new size
         free(it.capture_path);
         if (r) { if (!atomic_fetch_add(&g_p.dropped, 1)) VKLOG("present %llu dropped (no usable swapchain: %d)", (unsigned long long)n, r); finish_item(n, &it, 1); continue; }
         uint64_t now = now_ns();
         atomic_fetch_add(&g_p.count, 1); atomic_fetch_add(&g_vk.presents, 1);
+        if (story_load) lan_after_present(story_load);
         stats(now);
         finish_item(n, &it, 0);
     }

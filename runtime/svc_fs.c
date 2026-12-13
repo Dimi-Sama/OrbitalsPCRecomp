@@ -212,7 +212,11 @@ static FILE* rf_open(const char* path){
 static u64 g_movie_ns, g_movie_bink0; static int g_movie_eof;
 static u64 g_bink_ns, g_bink_n;
 /* The movie stays active while the game waits for the other machine. */
-void swr_bink_drawn(void){ __atomic_store_n(&g_bink_ns, lan_play_clock(), __ATOMIC_RELAXED); __atomic_add_fetch(&g_bink_n, 1, __ATOMIC_RELAXED); }
+void swr_bink_drawn(void){
+  __atomic_store_n(&g_bink_ns, lan_play_clock(), __ATOMIC_RELAXED);
+  __atomic_add_fetch(&g_bink_n, 1, __ATOMIC_RELAXED);
+  lan_story_drawn();
+}
 static void movie_note(const RFile* f, u64 off, u64 n){
   size_t pl=strlen(f->path);
   if(pl<4 || strcmp(f->path+pl-4,".bk2") || strstr(f->path,"/Movies/UI/")) return;

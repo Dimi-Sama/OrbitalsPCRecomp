@@ -684,6 +684,13 @@ int swr_main(int argc, char** argv){
   while(!g_quit){
     video_poll(); hid_update(); vsync_tick_vt(); orbitals_scene_poll();
     native_lan_tick();
+    /* A host can return to the title menu without exiting the process.
+       A confirmed end follows the normal window-close cleanup on the joiner. */
+    if(lan_world_enabled() && native_lan_finished(orbitals_lan_camera())){
+      static u64 finish_at;
+      if(!finish_at) finish_at=plat_ns()+1500000000ull;
+      if(plat_ns()>=finish_at){ LOG("LAN: returning joiner to launcher\n"); g_quit=1; }
+    }
 #if defined(SWR_RECORD_AUDIO)
     {extern void rec_watchdog(void); rec_watchdog(); }
 #endif

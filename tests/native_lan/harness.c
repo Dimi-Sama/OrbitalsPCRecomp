@@ -323,7 +323,7 @@ static int test_travel_pair(int mixed, int world) {
             if (!frozen) frozen=lan_play_clock();
             assert(frozen==lan_play_clock());
             if (link_state.held==WAIT_MOVIE) movie_seen=1;
-            if (link_state.held==WAIT_WORLD) game_seen=1;
+            if (link_state.held==WAIT_WORLD || link_state.held==WAIT_FRAME) game_seen=1;
             plat_sleep_ns(5000000);
             continue; /* no guest read/write progress while parked */
         }
@@ -354,7 +354,14 @@ static int test_travel_pair(int mixed, int world) {
         } else if (state==1 && now-base>=(world ? (fast?1000:1400) : (fast?700:1200))) {
             test_card(&watch,0,now);
             state=2;
-        } else if (state==2 && now-base>=(world?1900:1500)) {
+        } else if (state==2 && world && !released && !link_state.drawn && now-base>=(fast?1090:1510)) {
+            /* Both cards have different exit times. Neither side can declare
+               ready until it reaches the renderer event for this load. */
+            assert(link_state.transition.local.phase==TR_CLEAR);
+            lan_story_drawn();
+            u64 seen=((u64)link_state.transition.local.id<<2)|DRAW_SEEN;
+            assert(__atomic_compare_exchange_n(&story_frame,&seen,seen+1,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED));
+        } else if (state==2 && now-base>=(world?1990:1500)) {
             if (!mixed) {
                 if (world && fast) assert(movie_seen && game_seen);
                 assert(held && (world || waited) && read_held && !lan_load_gate());
@@ -430,6 +437,104 @@ static void test_long_load(void) {
     assert(load_update(&watch,120300*ms,4,0,1)==-1);
 }
 
+static void test_return_menu(void) {
+    assert(native_lan_install() && active && lan_world_enabled());
+    LanLink *l=&link_state;
+    l->remote=l->local^1;
+    l->ready=l->game_tx=l->game_rx=1;
+    l->transition.local=(LanStatus){3,4,TR_RELEASE};
+    u64 now=plat_ns()/1000000;
+    l->last_game_send=now-7000;
+    l->last_rx=now;
+    assert(!native_lan_finished(1) && !l->menu_since); /* title screen */
+    assert(!native_lan_finished(2) && l->played);
+    assert(!native_lan_finished(0) && !l->menu_since); /* no camera */
+    assert(!native_lan_finished(1) && l->menu_since);
+    l->last_game_send=now;
+    assert(!native_lan_finished(1) && !l->menu_since); /* active game */
+    l->last_game_send=now-7000;
+    l->transition.local.phase=TR_LOADING;
+    assert(!native_lan_finished(1) && !l->menu_since);
+    l->transition.local.phase=TR_RELEASE;
+    assert(!native_lan_finished(1) && l->menu_since);
+    l->menu_since=now-MENU_CONFIRM_MS;
+    assert(!native_lan_finished(1) && l->ending && l->next_end);
+    /* Receiving the same command on a joining game is subject to normal
+       authentication, nonce and sequence checks, even during a hold. */
+    l->role=2; l->ending=0;
+    u8 b[HEADER+MAC]={'O','R','B',2,SESSION_END,1};
+    memcpy(b+8,&l->remote,8);
+    memcpy(b+16,&l->local,8);
+    b[24]=7;
+    assert(sign_message(l,b,HEADER,b+HEADER));
+    b[HEADER]^=1;
+    accept_packet(l,b,sizeof b,now,enqueue);
+    assert(!native_lan_finished(0));
+    b[HEADER]^=1;
+    l->transition.started=now;
+    set_world_hold(l,WAIT_WORLD);
+    assert(lan_guest_held());
+    accept_packet(l,b,sizeof b,now,enqueue);
+    assert(native_lan_finished(0) && !lan_guest_held());
+    native_lan_stop();
+}
+
+static void test_movie_before_fade(void) {
+    assert(native_lan_install() && active && lan_world_enabled());
+    LanLink *l=&link_state;
+    l->remote=l->local^1;
+    l->ready=l->game_tx=l->game_rx=1;
+    u64 now=plat_ns()/1000000;
+    tr_observe(&l->transition,(LanStatus){8,1,TR_LOADING},1,now);
+    l->peer_movie_load=8; l->peer_movie=1;
+    lan_load_card(1);
+    transition_tick(l,now);
+    lan_begin_movie(1);
+    lan_story_drawn();
+    u64 seen=((u64)1<<2)|DRAW_SEEN;
+    assert(__atomic_compare_exchange_n(&story_frame,&seen,seen+1,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED));
+    transition_tick(l,now+100);
+    assert(l->held==WAIT_FRAME && lan_guest_held() && l->transition.local.phase==TR_LOADING);
+    /* The host waits for a frame, even though both file reads have occurred. */
+    transition_tick(l,now+1100);
+    assert(l->held==WAIT_FRAME && story_frame);
+    l->peer_drawn=1;
+    transition_tick(l,now+1400);
+    assert(!lan_guest_held() && !story_frame && l->transition.local.phase==TR_LOADING);
+    lan_load_card(-1);
+    transition_tick(l,now+1800);
+    assert(l->held==WAIT_WORLD && lan_guest_held());
+    tr_observe(&l->transition,(LanStatus){8,1,TR_READY},2,now+2700);
+    transition_tick(l,now+2700);
+    assert(!lan_guest_held() && l->transition.local.phase==TR_RELEASE);
+    native_lan_stop();
+}
+
+static void test_render_wait(void) {
+    assert(native_lan_install() && active && lan_world_enabled());
+    LanLink *l=&link_state;
+    l->remote=l->local^1;
+    l->ready=l->game_tx=l->game_rx=1;
+    u64 now=plat_ns()/1000000;
+    tr_observe(&l->transition,(LanStatus){7,1,TR_LOADING},1,now);
+    l->peer_movie_load=7; l->peer_movie=1;
+    lan_load_card(1);
+    transition_tick(l,now);
+    lan_begin_movie(1);
+    assert(!lan_guest_held());
+    lan_load_card(-1);
+    transition_tick(l,now);
+    assert(!lan_guest_held() && l->transition.local.phase==TR_CLEAR);
+    tr_observe(&l->transition,(LanStatus){7,1,TR_LOADING},2,now+DRAW_GRACE_MS);
+    transition_tick(l,now+DRAW_GRACE_MS);
+    assert(lan_guest_held() && !story_frame && l->transition.local.phase==TR_READY);
+    lan_story_drawn();
+    assert(!lan_before_present()); /* a late draw cannot rearm an expired wait */
+    disconnect_peer(l);
+    assert(!lan_guest_held());
+    native_lan_stop();
+}
+
 static void test_world(void) {
     const char *name="/Orbitals/Content/Movies/Cutscenes/bk2/BK2_Orbitals_S01_Animatics.bk2";
     assert(lan_story_id(name)==1);
@@ -499,6 +604,9 @@ int main(int argc,char **argv) {
     if (!strcmp(argv[1],"mixed")) return test_travel_pair(1,0);
     if (!strcmp(argv[1],"world")) return test_travel_pair(0,1);
     if (!strcmp(argv[1],"clock")) { test_world(); return 0; }
+    if (!strcmp(argv[1],"return_menu")) { test_return_menu(); return 0; }
+    if (!strcmp(argv[1],"render_wait")) { test_render_wait(); return 0; }
+    if (!strcmp(argv[1],"before_fade")) { test_movie_before_fade(); return 0; }
     if (!strcmp(argv[1],"long_load")) { test_long_load(); return 0; }
     if (!strcmp(argv[1],"pair")) return native_lan_check();
     if (!strcmp(argv[1],"sdk")) { test_sdk(); return 0; }

@@ -15,7 +15,8 @@ import sys
 import time
 
 PORT = 47016
-MAGIC = b"ORB-LAN\x01" + bytes.fromhex("d6efcc0a51c1c792e1a83d986077ce97")
+# Require matching first-frame support for both lobby participants.
+MAGIC = b"ORB-LAN\x02" + bytes.fromhex("d6efcc0a51c1c792e1a83d986077ce97")
 QUERY, OFFER, HELLO = (MAGIC + x for x in (b"?", b"!", b"+"))
 EMPTY = bytes(8)
 BROADCAST_NETS = tuple(map(ipaddress.IPv4Network, (
