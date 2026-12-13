@@ -1,5 +1,7 @@
 # Experimental native LAN on Windows
 
+**For maintainers** · [How Play Local enters a network session, what the two PCs recorded, and why loading can finish at different times](NATIVE_LAN_INTEGRATION.md).
+
 Liftoff uses **SwitchRecomp by MZ Labs**. Each PC runs its own game and exchanges Unreal gameplay datagrams with one peer. Neither screen streaming nor controller forwarding is involved. LAN is off on ordinary startup.
 
 **Status** — The [earlier TCC build](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/67) reached Repair the Ship on a desktop and laptop over a home LAN. The GCC performance build reached the same level in two separate processes on one Windows laptop with isolated saves and loopback addresses. The host moved Maki and the client moved Omura. Both copies showed each movement. One offline instance also reached split-screen gameplay with two scripted controllers. The current GCC build also ran on two physical Windows PCs. The tester saw both characters move correctly on both screens, with [long stalls during play](#two-windows-pcs-on-the-dev-integration). Shared puzzles, progression and VPN play still need testing.
@@ -193,6 +195,8 @@ The average uses Vulkan presents. The three frame-time columns use the game’s 
 Windows reported sound in the game session at the title and in split-screen. The runtime reported zero audio underrun frames. In the repeated movement test the renderer logged 100 ms of texture uploads on frame 11755 and 64 ms of GPU waits on frame 11757. Both reported 0 ms of pipeline creation. Preparing shaders alone cannot address this stall. CPU speed and memory pressure varied across the runs. None reached sustained 60 FPS.
 
 ### Two Windows PCs on the dev integration
+
+**Open loading issue.** The tester saw one PC finish loading ahead of the other. A connected peer can exchange packets before both players can act. Wait for both screens after travel. See the [timeline and proposed checks](NATIVE_LAN_INTEGRATION.md#when-one-pc-finishes-loading-first) for how to distinguish a presentation delay from a persistent world-state mismatch.
 
 Both PCs ran Full 1.0.5 with the GCC game module, Smooth and the same runtime built from `1072647` on `dev` at `26ed24c`. The tester saw both characters move correctly on both screens, with stutters. This run did not verify puzzle state, checkpoint persistence or VPN behavior.
 
