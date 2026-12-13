@@ -2,6 +2,7 @@
 #ifndef ORBITALS_LOAD_WATCH_H
 #define ORBITALS_LOAD_WATCH_H
 #include <stdint.h>
+#include "../../lan_transition.h"
 
 // Sample sparse horizontal lines of the *game viewport*. The first two are
 // black-background checks, the remainder cover the mascot and localized text.
@@ -52,12 +53,14 @@ typedef struct {
 
 // Confirm a change twice. A pipeline stall can interrupt a genuine load
 // for seconds. Discard partial evidence across a gap, never treat missing
-// frames as ready, and cancel stale observations after 15 seconds.
-static inline int load_update(LoadWatch *s, uint64_t ns, uint64_t present, int visible) {
+// frames as ready. World wait can intentionally stop presentation during a
+// movie read. Keep the active card until the transition's own time limit.
+static inline int load_update(LoadWatch *s, uint64_t ns, uint64_t present, int visible, int world) {
+    const uint64_t max_gap = world ? TR_WORLD_LIMIT_MS * 1000000ull : 15000000000ull;
     int lost = 0;
     if (s->last_ns && ns - s->last_ns > 1500000000ull) {
         s->changes = 0;
-        if (ns - s->last_ns > 15000000000ull) {
+        if (ns - s->last_ns > max_gap) {
             lost = s->active;
             s->active = 0;
         }

@@ -7,7 +7,8 @@
 /* Both sides number their own cards. Matching a pair rather than counting in
    lockstep lets a one-sided card (e.g. startup) precede a real transition. */
 enum { TR_IDLE, TR_LOADING, TR_CLEAR, TR_READY, TR_RELEASE, TR_CANCEL };
-enum { TR_STALE_MS=4000, TR_LIMIT_MS=45000, TR_WAIT_MS=20000 };
+enum { TR_STALE_MS=4000, TR_LIMIT_MS=45000, TR_WAIT_MS=20000,
+       TR_WORLD_LIMIT_MS=180000, TR_WORLD_WAIT_MS=120000 };
 typedef struct {
     uint32_t id, match;
     uint8_t phase;
@@ -46,7 +47,9 @@ static inline int tr_gate(const LanTransition *t) {
    can start a local load. A fresh inbound game packet after card exit is a
    traffic check, not proof of an Unreal map or checkpoint identity. */
 static inline const char *tr_step(LanTransition *t, int host, uint64_t now,
-                                  int edge, int game_rx) {
+                                  int edge, int game_rx, int world) {
+    const uint64_t load_limit=world ? TR_WORLD_LIMIT_MS : TR_LIMIT_MS;
+    const uint64_t wait_limit=world ? TR_WORLD_WAIT_MS : TR_WAIT_MS;
     LanStatus *a=&t->local, b=t->peer;
     if (edge==1) {
         if (a->id==UINT32_MAX) {
@@ -61,8 +64,8 @@ static inline const char *tr_step(LanTransition *t, int host, uint64_t now,
     const char *reason=NULL;
     int fresh=t->last_seq && now-t->last_status<TR_STALE_MS;
     if (edge==-2) reason="lost observation";
-    else if (now-t->started>=TR_LIMIT_MS) reason="load timeout";
-    else if (a->phase!=TR_LOADING && now-t->cleared>=TR_WAIT_MS) reason="wait timeout";
+    else if (now-t->started>=load_limit) reason="load timeout";
+    else if (a->phase!=TR_LOADING && now-t->cleared>=wait_limit) reason="wait timeout";
     else if (a->match && !fresh) reason="peer status expired";
     else if (a->match && (b.id!=a->match || b.phase==TR_CANCEL ||
                           (b.match && b.match!=a->id))) reason="peer moved on";

@@ -511,7 +511,7 @@ static void load_consume(frame_t *f) {
     int visible = load_visible(f->load_mem.map, f->load_width, f->load_format);
     f->load_width = 0;
     LoadWatch *s = &g_p.load_state;
-    int change = load_update(s, f->load_ns, f->load_present, visible);
+    int change = load_update(s, f->load_ns, f->load_present, visible, lan_world_enabled());
     if (change) {
         lan_load_card(change);
         uint64_t stamp = change == -2 ? f->load_ns : s->first_ns;

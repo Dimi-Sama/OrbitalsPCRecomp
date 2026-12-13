@@ -61,8 +61,8 @@ uint64_t lan_play_clock(void) {
 }
 
 int lan_guest_held(void) {
-    uint64_t began=__atomic_load_n(&play_clock.began,__ATOMIC_ACQUIRE);
-    return began && lan_elapsed(began,plat_ns())<LAN_PARK_NS;
+    uint64_t until=__atomic_load_n(&play_clock.until,__ATOMIC_ACQUIRE);
+    return until && plat_ns()<until;
 }
 
 void lan_guest_checkpoint(void) {
@@ -75,15 +75,14 @@ static void set_world_hold(LanLink *l, int reason) {
     if (l->held==reason) return;
     u64 now=plat_ns();
     if (l->held) {
-        u64 start=__atomic_load_n(&play_clock.began,__ATOMIC_RELAXED);
-        lan_clock_set(&play_clock,0,now);
+        u64 elapsed=lan_clock_set(&play_clock,0,now);
         LOG("LAN: world %u resume %s after %llu ms\n",l->transition.local.id,
             l->held==WAIT_MOVIE ? "movie" : "game",
-            (unsigned long long)(lan_elapsed(start,now)/1000000));
+            (unsigned long long)(elapsed/1000000));
     }
     l->held=reason;
     if (reason) {
-        lan_clock_set(&play_clock,1,now);
+        lan_clock_set(&play_clock,lan_hold_until(l->transition.started,now),now);
         LOG("LAN: world %u holding %s story %u\n",l->transition.local.id,
             reason==WAIT_MOVIE ? "movie" : "game",l->movie);
     }
@@ -301,16 +300,16 @@ static void transition_tick(LanLink *l, u64 now) {
         set_world_hold(l,RUN_GAME);
         l->movie=0;
     }
-    const char *reason=tr_step(t,l->role==1,now,edge,l->rx_pending);
+    const char *reason=tr_step(t,l->role==1,now,edge,l->rx_pending,l->world);
     if (l->world) {
         /* In this mode readiness is the local card exit. Requiring another
            game read here would deadlock two parked guest threads. */
         if (t->local.phase==TR_CLEAR)
-            reason=tr_step(t,l->role==1,now,0,1);
+            reason=tr_step(t,l->role==1,now,0,1,l->world);
         int paired=tr_gate(t)!=0;
         int same=t->peer.id==t->local.match && t->peer.match==t->local.id;
         unsigned other=same && l->peer_movie_load==t->peer.id ? l->peer_movie : 0;
-        if (paired && l->held && !lan_guest_held()) reason="world timeout";
+        if (!reason && paired && l->held && !lan_guest_held()) reason="world timeout";
         if (paired && l->movie && other && other!=l->movie) reason="story mismatch";
         if (reason) t->local.phase=TR_CANCEL;
         int hold=RUN_GAME;

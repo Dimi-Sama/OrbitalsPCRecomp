@@ -168,60 +168,60 @@ static void test_sdk(void) {
 
 static void test_transition(void) {
     LanTransition a={0}, b={0};
-    tr_step(&a,1,100,1,0);
+    tr_step(&a,1,100,1,0,0);
     assert(!tr_gate(&a));
-    assert(tr_step(&a,1,400,-1,0) && a.local.phase==TR_CANCEL);
+    assert(tr_step(&a,1,400,-1,0,0) && a.local.phase==TR_CANCEL);
     assert(!tr_valid((LanStatus){1,0,TR_READY}));
     assert(!tr_valid((LanStatus){0,1,TR_IDLE}));
     assert(!tr_valid((LanStatus){2,1,99}));
     /* Skipped card leaves different counters. Join clears first this time. */
-    tr_step(&a,1,500,1,0);
-    tr_step(&b,0,550,1,0);
+    tr_step(&a,1,500,1,0,0);
+    tr_step(&b,0,550,1,0,0);
     tr_observe(&a,b.local,1,600);
     tr_observe(&b,a.local,1,600);
-    tr_step(&a,1,600,0,0);
-    tr_step(&b,0,600,0,0);
+    tr_step(&a,1,600,0,0,0);
+    tr_step(&b,0,600,0,0,0);
     assert(tr_gate(&a)==1 && tr_gate(&b)==1 && a.local.match==1 && b.local.match==2);
-    tr_step(&b,0,650,-1,1);
+    tr_step(&b,0,650,-1,1,0);
     assert(tr_gate(&b)==2 && b.local.phase==TR_CLEAR);
-    tr_step(&b,0,660,0,1);
+    tr_step(&b,0,660,0,1,0);
     tr_observe(&a,b.local,3,670);
     tr_observe(&a,(LanStatus){1,2,TR_LOADING},2,680);
-    tr_step(&a,1,700,-1,0);
+    tr_step(&a,1,700,-1,0,0);
     assert(tr_gate(&a)==2 && a.peer.phase==TR_READY);
     LanTransition saved=a;
-    tr_step(&a,1,710,0,1);
+    tr_step(&a,1,710,0,1,0);
     assert(a.local.phase==TR_RELEASE && !tr_gate(&a));
     /* Drop the first release. Wait for the next complete snapshot. */
-    tr_step(&b,0,790,0,1);
+    tr_step(&b,0,790,0,1,0);
     assert(tr_gate(&b)==2);
     tr_observe(&b,a.local,4,880);
-    tr_step(&b,0,880,0,0);
+    tr_step(&b,0,880,0,0,0);
     assert(b.local.phase==TR_RELEASE && !tr_gate(&b));
-    tr_step(&a,1,900,1,0);
+    tr_step(&a,1,900,1,0,0);
     assert(!tr_gate(&a)); /* stale ready from last load */
     a=saved;
-    assert(tr_step(&a,1,5000,0,0) && !tr_gate(&a));
+    assert(tr_step(&a,1,5000,0,0,0) && !tr_gate(&a));
     a=saved;
     tr_observe(&a,(LanStatus){1,2,TR_LOADING},5,21000);
-    assert(tr_step(&a,1,21000,0,1) && !tr_gate(&a));
+    assert(tr_step(&a,1,21000,0,1,0) && !tr_gate(&a));
     a=saved;
     tr_observe(&a,(LanStatus){1,2,TR_CANCEL},5,750);
-    assert(tr_step(&a,1,750,0,0) && !tr_gate(&a));
+    assert(tr_step(&a,1,750,0,0,0) && !tr_gate(&a));
     a=saved;
-    assert(tr_step(&a,1,770,-2,0) && !tr_gate(&a));
+    assert(tr_step(&a,1,770,-2,0,0) && !tr_gate(&a));
     a=saved;
     tr_observe(&a,(LanStatus){2,0,TR_LOADING},5,820);
-    assert(tr_step(&a,1,820,0,1) && !tr_gate(&a));
+    assert(tr_step(&a,1,820,0,1,0) && !tr_gate(&a));
     /* Interruptions cannot generate a false end or strand a peer. */
     LoadWatch w={0};
-    assert(!load_update(&w,100,1,1));
-    assert(load_update(&w,125000100,2,1)==1);
-    assert(!load_update(&w,9250000100ull,3,0) && w.active);
-    assert(load_update(&w,9400000100ull,4,0)==-1);
-    assert(!load_update(&w,9550000100ull,5,1));
-    assert(load_update(&w,9700000100ull,6,1)==1);
-    assert(load_update(&w,25700000100ull,7,0)==-2 && !w.active);
+    assert(!load_update(&w,100,1,1,0));
+    assert(load_update(&w,125000100,2,1,0)==1);
+    assert(!load_update(&w,9250000100ull,3,0,0) && w.active);
+    assert(load_update(&w,9400000100ull,4,0,0)==-1);
+    assert(!load_update(&w,9550000100ull,5,1,0));
+    assert(load_update(&w,9700000100ull,6,1,0)==1);
+    assert(load_update(&w,25700000100ull,7,0,0)==-2 && !w.active);
     /* Equivalent packed 10-bit rows, with two alpha bits. */
     u32 rgb[LOAD_ROWS][320]={0};
     assert(!load_visible((u8 *)rgb,320,LOAD_RGB10));
@@ -294,8 +294,8 @@ static void test_card(LoadWatch *watch, int loading, u64 now) {
     }
     int visible=load_visible((u8 *)pixels,SAMPLE_WIDTH,LOAD_RGBA8);
     assert(visible==loading);
-    assert(!load_update(watch,(now-125)*1000000,now-125,visible));
-    int edge=load_update(watch,now*1000000,now,visible);
+    assert(!load_update(watch,(now-125)*1000000,now-125,visible,lan_world_enabled()));
+    int edge=load_update(watch,now*1000000,now,visible,lan_world_enabled());
     assert(edge==(loading ? 1 : -1));
     lan_load_card(edge);
 }
@@ -376,6 +376,60 @@ static int test_travel_pair(int mixed, int world) {
     return 4;
 }
 
+/* Advance a synthetic wall clock through a slow peer's full budget. The
+   control heartbeat keeps arriving even while neither game presents. */
+static void test_long_load(void) {
+    const u64 ms=1000000ull, start=1000;
+    LanTransition t={0};
+    LanStatus loading={7,1,TR_LOADING};
+    tr_observe(&t,loading,1,start);
+    assert(!tr_step(&t,1,start,1,0,1) && tr_gate(&t)==1);
+    for (u64 age=1000;age<=50000;age+=1000) {
+        tr_observe(&t,loading,age,start+age);
+        assert(!tr_step(&t,1,start+age,0,0,1) && tr_gate(&t)==1);
+    }
+    u64 clear=start+50000;
+    assert(!tr_step(&t,1,clear,-1,0,1));
+    assert(!tr_step(&t,1,clear,0,1,1) && t.local.phase==TR_READY);
+    LanTransition stale=t;
+    assert(tr_step(&stale,1,clear+4000,0,0,1) && !tr_gate(&stale));
+    for (u64 gap=1000;gap<120000;gap+=1000) {
+        tr_observe(&t,loading,50000+gap,clear+gap);
+        assert(!tr_step(&t,1,clear+gap,0,0,1) && tr_gate(&t)==2);
+    }
+    LanTransition success=t;
+    tr_observe(&success,(LanStatus){7,1,TR_READY},170000,clear+119999);
+    assert(!tr_step(&success,1,clear+119999,0,0,1));
+    assert(success.local.phase==TR_RELEASE && !tr_gate(&success));
+    const char *why=tr_step(&t,1,clear+120000,0,0,1);
+    assert(why && !strcmp(why,"wait timeout") && !tr_gate(&t));
+
+    /* Late movie reads cannot extend a load past the overall limit, even
+       if the UI stops ticking. Only actual held time leaves the clock. */
+    LanClock c={0};
+    assert(lan_hold_until(start,clear*ms)==(clear+120000)*ms);
+    u64 late=(start+165000)*ms, end=(start+180000)*ms;
+    assert(lan_hold_until(start,late)==end);
+    lan_clock_set(&c,end,late);
+    assert(lan_clock_adjust(&c,end-1)==late);
+    assert(lan_clock_adjust(&c,end+ms)==late+ms);
+    assert(lan_clock_set(&c,0,end+ms)==15000*ms);
+    assert(lan_clock_adjust(&c,end+2*ms)==late+2*ms);
+    t=(LanTransition){0};
+    tr_observe(&t,loading,1,start);
+    assert(!tr_step(&t,1,start,1,0,1));
+    tr_observe(&t,loading,2,start+179999);
+    assert(!tr_step(&t,1,start+179999,0,0,1));
+    why=tr_step(&t,1,start+180000,0,0,1);
+    assert(why && !strcmp(why,"load timeout") && !tr_gate(&t));
+
+    LoadWatch watch={0};
+    assert(!load_update(&watch,100*ms,1,1,1));
+    assert(load_update(&watch,250*ms,2,1,1)==1);
+    assert(!load_update(&watch,120250*ms,3,0,1) && watch.active);
+    assert(load_update(&watch,120300*ms,4,0,1)==-1);
+}
+
 static void test_world(void) {
     const char *name="/Orbitals/Content/Movies/Cutscenes/bk2/BK2_Orbitals_S01_Animatics.bk2";
     assert(lan_story_id(name)==1);
@@ -383,11 +437,11 @@ static void test_world(void) {
     assert(!lan_story_id("/Orbitals/Content/Movies/Movie_Startup_Logos.bk2"));
     assert(!lan_story_id("/Orbitals/Content/Movies/Cutscenes/bk2/BK2_Orbitals_S99_Animatics.bk2.tmp"));
     LanClock c={0};
-    lan_clock_set(&c,1,100);
+    lan_clock_set(&c,lan_hold_until(0,100),100);
     assert(lan_clock_adjust(&c,800)==100);
     lan_clock_set(&c,0,900);
     assert(lan_clock_adjust(&c,1000)==200);
-    lan_clock_set(&c,1,1200);
+    lan_clock_set(&c,lan_hold_until(0,1200),1200);
     assert(lan_clock_adjust(&c,1300+LAN_PARK_NS)==500);
     lan_clock_set(&c,0,1400+LAN_PARK_NS);
     assert(lan_clock_adjust(&c,1450+LAN_PARK_NS)==650);
@@ -445,6 +499,7 @@ int main(int argc,char **argv) {
     if (!strcmp(argv[1],"mixed")) return test_travel_pair(1,0);
     if (!strcmp(argv[1],"world")) return test_travel_pair(0,1);
     if (!strcmp(argv[1],"clock")) { test_world(); return 0; }
+    if (!strcmp(argv[1],"long_load")) { test_long_load(); return 0; }
     if (!strcmp(argv[1],"pair")) return native_lan_check();
     if (!strcmp(argv[1],"sdk")) { test_sdk(); return 0; }
     if (!strcmp(argv[1],"wrong")) {

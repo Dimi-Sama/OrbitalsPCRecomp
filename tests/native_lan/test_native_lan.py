@@ -505,6 +505,9 @@ class LinkTests(unittest.TestCase):
         self.env["SWR_LAN_SYNC"] = "1"
         self.run_pair("mixed", SWR_LAN_SYNC="0")
 
+    def test_world_wait_slow_disk_deadlines_and_frame_gap(self):
+        self.run_case("long_load", SWR_LAN_SYNC="1", SWR_LAN_WAIT_WORLD="1")
+
     def test_world_time_movie_queue_and_disconnect(self):
         self.run_case("clock", SWR_LAN_SYNC="1", SWR_LAN_WAIT_WORLD="1")
 
