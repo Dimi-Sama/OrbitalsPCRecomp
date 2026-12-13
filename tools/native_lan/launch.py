@@ -22,7 +22,10 @@ PRIVATE_LAN = tuple(ipaddress.IPv4Network((bytes(octets), bits)) for octets, bit
     ((10, 0, 0, 0), 8), ((172, 16, 0, 0), 12), ((192, 168, 0, 0), 16)))
 RANGES = tuple(map(ipaddress.ip_network, (
     "127.0.0.0/8", "100.64.0.0/10", "26.0.0.0/8"))) + PRIVATE_LAN
-GAME = Path(__file__).resolve().parents[2] / "games" / "Orbitals" / "Orbitals.exe"
+WINDOWS = sys.platform == "win32"
+EXE_SUFFIX = ".exe" if WINDOWS else ""
+CODE_SUFFIX = ".dll" if WINDOWS else ".so"
+GAME = Path(__file__).resolve().parents[2] / "games" / "Orbitals" / ("Orbitals" + EXE_SUFFIX)
 FULL_BUILD = "d6efcc0a51c1c792e1a83d986077ce97"
 PASS_BUILD = "84dc546cd0896d09582f02293c4edbce"
 ENGINE = Path("Orbitals/Saved/Config/Switch2/Engine.ini")
@@ -49,11 +52,11 @@ def addresses(peer, bind, port):
         raise ValueError("Use a UDP port between 1024 and 65535.")
     if bind is None:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            sock.connect((str(peer), port))  # Ask Windows for the route. Sends no datagram.
+            sock.connect((str(peer), port))  # Ask the OS for the route. Sends no datagram.
             bind = sock.getsockname()[0]
     local = ipaddress.IPv4Address(bind)
     if network != scope(local) or local == peer:
-        raise ValueError("Use distinct addresses on the same LAN or VPN. Check the Windows route.")
+        raise ValueError("Use distinct addresses on the same LAN or VPN. Check the route to your peer.")
     return str(local), str(peer)
 
 
@@ -192,17 +195,20 @@ def configure_graphics(game, env):
     tools = game / "toolchain"
     if not tools.is_dir():
         tools = game.parent / "toolchain"
-    python = game / "python" / "python.exe"
-    if not python.is_file():
-        python = game.parent / "python" / "python.exe"
     env.update(SWR_GPU="nvn", NXRT_GFX="vulkan")
     env.setdefault("NXRT_VK_WB_GPU", "1")
     env.setdefault("NXRT_VK_FLIGHT", "0")
-    if python.is_file():
-        env["SWR_PYTHON"] = str(python)
+    if WINDOWS:
+        python = game / "python" / "python.exe"
+        if not python.is_file():
+            python = game.parent / "python" / "python.exe"
+        if python.is_file():
+            env["SWR_PYTHON"] = str(python)
+    else:
+        env.setdefault("SWR_PYTHON", sys.executable)
     for var, component in (("NXSHADER_TOOLS", "vulkan-bin"), ("DOTNET_ROOT", "dotnet10")):
         folder = tools / component
-        if folder.is_dir():
+        if folder.is_dir() and (WINDOWS or var not in env):
             env[var] = str(folder)
             env["PATH"] = str(folder) + os.pathsep + env.get("PATH", "")
     return translator
@@ -223,14 +229,15 @@ def prepare_shaders(game, env):
         raise ValueError("Unset NXRT_SHADER_CACHE to use automatic preparation.")
     work = game / "Orbitals_lan_cache" / "prepare"
     python = env.get("SWR_PYTHON", sys.executable)
-    decoder = work / "decoder" / "ooz_kraken.dll"
+    decoder = work / "decoder" / ("ooz_kraken.dll" if WINDOWS else "libooz_kraken.so")
     if not decoder.is_file():
-        print("Building the archive decoder from pinned source. This step needs MinGW g++.", flush=True)
+        compiler = "MinGW g++" if WINDOWS else "a C++ compiler"
+        print(f"Building the archive decoder from pinned source. This step needs {compiler}.", flush=True)
         result = subprocess.run([python, "-B", str(tools / "nxs_kraken.py"), "--out", str(decoder.parent)],
                                 cwd=game, env=env)
         if result.returncode:
             return result.returncode
-    dotnet = str(Path(env["DOTNET_ROOT"]) / "dotnet.exe") if env.get("DOTNET_ROOT") else "dotnet"
+    dotnet = str(Path(env["DOTNET_ROOT"]) / ("dotnet" + EXE_SUFFIX)) if env.get("DOTNET_ROOT") else "dotnet"
     command = [python, "-B", str(tools / "nxs_prepare.py"), "--romfs", str(data / "romfs"),
                "--cache", str(folder), "--work", str(work), "--decoder", str(decoder),
                "--dotnet", dotnet, "--workers", "4"]
@@ -448,14 +455,14 @@ def start_game(command, exe, env, frames):
         print("Game audio is muted by the launch environment.", flush=True)
     apply_frame_profile(env, frames)
     with subprocess.Popen(command, cwd=exe.parent, env=env) as proc:
-        if frames in ("fast", "smooth"):
+        if WINDOWS and frames in ("fast", "smooth"):
             try:
                 count = prefer_fast_cores(proc.pid)
             except OSError:
                 count = 0
             print(f"Game scheduled on {count} performance cores." if count
                   else "Using Windows CPU scheduling.", flush=True)
-        if frames == "smooth":
+        if WINDOWS and frames == "smooth":
             try:
                 timing = prefer_interactive_timing(proc.pid)
             except OSError:
@@ -532,8 +539,8 @@ def launch(args):
     check_build(identity, args.role, args.check)
     if b"--check-lan" not in exe.read_bytes():
         raise ValueError("This runtime lacks the LAN extension. Rebuild it from the fork first.")
-    if not exe.with_name(exe.stem + "_code.dll").is_file():
-        raise ValueError("Recompile your copy of the game first. The game code DLL is missing.")
+    if not exe.with_name(exe.stem + "_code" + CODE_SUFFIX).is_file():
+        raise ValueError("Recompile your copy of the game first. The native code module is missing.")
     if os.environ.get("SWR_ROMFS_EXTRA_OVERLAY"):
         raise ValueError("This session already has an extra overlay. Run from a clean terminal.")
     key = os.environ.get("SWR_LAN_KEY") or getpass.getpass("Shared 32-hex-digit key (hidden): ").strip()
@@ -615,7 +622,7 @@ def main():
                             help="optional per-process frame profile for gameplay only")
     frame_args.add_argument("--display", choices=tuple(DISPLAY_MODES), default="game",
                             help="16:10 TV resolution override for the Smooth runtime")
-    sub.add_parser("menu", help="interactive Windows launcher", parents=[frame_args])
+    sub.add_parser("menu", help="interactive LAN launcher", parents=[frame_args])
     offline = sub.add_parser("offline", help="start without LAN", parents=[frame_args])
     offline.add_argument("--exe", type=Path, default=GAME)
     sub.add_parser("prepare", help="prepare shaders before launch").add_argument("--exe", type=Path, default=GAME)

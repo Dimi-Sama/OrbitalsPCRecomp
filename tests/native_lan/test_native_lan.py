@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import socket
 import struct
 import subprocess
@@ -94,7 +95,10 @@ class LaunchTests(unittest.TestCase):
                 cmd = [sys.executable, "-B", "-c", "raise SystemExit(3)"]
                 with launch.start_game(cmd, Path(sys.executable), dict(os.environ), mode) as proc:
                     self.assertEqual(proc.wait(), 3)
-            timing.assert_called_once_with(proc.pid)
+            if launch.WINDOWS:
+                timing.assert_called_once_with(proc.pid)
+            else:
+                timing.assert_not_called()
 
     def test_frame_profiles_are_opt_in_and_honor_overrides(self):
         env = {"SWR_PRESENT_INTERVAL": "2", "NXRT_VK_COMPLETION_WAKE": "0"}
@@ -156,7 +160,10 @@ class LaunchTests(unittest.TestCase):
                 cmd = [sys.executable, "-B", "-c", "raise SystemExit(9)"]
                 with launch.start_game(cmd, exe, dict(os.environ), mode) as proc:
                     self.assertEqual(proc.wait(), 9)
-            prefer.assert_called_once_with(proc.pid)
+            if launch.WINDOWS:
+                prefer.assert_called_once_with(proc.pid)
+            else:
+                prefer.assert_not_called()
 
     def test_sdk_check_does_not_set_frame_options(self):
         with tempfile.TemporaryDirectory() as tmp, \
@@ -167,7 +174,7 @@ class LaunchTests(unittest.TestCase):
                 mock.patch.object(subprocess, "run") as sdk, redirect_stdout(io.StringIO()):
             exe = Path(tmp) / "Orbitals.exe"
             exe.write_bytes(b"--check-lan")
-            exe.with_name("Orbitals_code.dll").touch()
+            exe.with_name("Orbitals_code" + launch.CODE_SUFFIX).touch()
             sdk.return_value.returncode = 0
             args = launch.argparse.Namespace(exe=exe, role="join", peer="127.0.0.1", bind=None,
                                              port=47015, check=True, frames="fast")
@@ -343,18 +350,23 @@ class LaunchTests(unittest.TestCase):
             self.assertNotIn("NetDriver", existing.read_text())
 
 
-@unittest.skipUnless(sys.platform == "win32", "Win64 SDK link")
+@unittest.skipUnless(sys.platform in ("win32", "linux"), "Windows or Linux SDK link")
 class LinkTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         folder = tempfile.TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
-        cls.exe = Path(folder.name) / "lan-test.exe"
-        gcc = ROOT / "gcc" / "Library" / "bin" / "x86_64-w64-mingw32-gcc.exe"
-        env = dict(os.environ, PATH=str(gcc.parent) + os.pathsep + os.environ["PATH"])
-        subprocess.run([str(gcc) if gcc.exists() else "gcc", "-std=gnu17", "-Wall", "-Wextra",
-                        "-Werror", "-Wno-unused-parameter", "-static", "-Iruntime",
-                        "tests/native_lan/harness.c", "-o", str(cls.exe), "-lws2_32", "-lbcrypt"],
+        cls.exe = Path(folder.name) / ("lan-test" + launch.EXE_SUFFIX)
+        env = dict(os.environ)
+        cc = "gcc"
+        libraries = ["-pthread", "-ldl"]
+        if launch.WINDOWS:
+            gcc = ROOT / "gcc" / "Library" / "bin" / "x86_64-w64-mingw32-gcc.exe"
+            env["PATH"] = str(gcc.parent) + os.pathsep + env["PATH"]
+            cc = str(gcc) if gcc.is_file() else shutil.which(gcc.name) or cc
+            libraries = ["-static", "-lws2_32", "-lbcrypt"]
+        subprocess.run([cc, "-std=gnu17", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
+                        "-Iruntime", "tests/native_lan/harness.c", "-o", str(cls.exe), *libraries],
                        check=True, cwd=ROOT, env=env)
 
     def setUp(self):
@@ -390,7 +402,7 @@ class LinkTests(unittest.TestCase):
     def test_sdk_memory_ports_packets_replay_and_timeout(self):
         self.run_case("sdk")
 
-    @unittest.skipUnless(os.environ.get("ORBITALS_LAN_TEST_EXE"), "requires a local Windows game build")
+    @unittest.skipUnless(os.environ.get("ORBITALS_LAN_TEST_EXE"), "requires a local game build")
     def test_installed_sdk_against_fixture(self):
         """Exercise both roles with one real SDK and a lightweight peer, without starting gameplay."""
         exe = Path(os.environ["ORBITALS_LAN_TEST_EXE"]).resolve(strict=True)

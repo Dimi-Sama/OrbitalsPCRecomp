@@ -1,8 +1,30 @@
-/* C | Orbitals.exe SDK test process | Win64 | UE5, minor version unverified
+/* C | Orbitals SDK test process | UE5, minor version unverified
    Compiles the actual link and SDK callbacks with a bounded guest memory fixture. */
-#include <assert.h>
 #include "lan_link.c"
 #include "native_lan.c"
+#include <assert.h>
+#include <time.h>
+
+#ifdef _WIN32
+void pm_init(PMutex *m) { InitializeSRWLock(&m->l); }
+void pm_lock(PMutex *m) { AcquireSRWLockExclusive(&m->l); }
+void pm_unlock(PMutex *m) { ReleaseSRWLockExclusive(&m->l); }
+u64 plat_ns(void) { return GetTickCount64()*1000000; }
+void plat_sleep_ns(i64 ns) { Sleep((DWORD)(ns/1000000)); }
+#else
+void pm_init(PMutex *m) { pthread_mutex_init(&m->l,NULL); }
+void pm_lock(PMutex *m) { pthread_mutex_lock(&m->l); }
+void pm_unlock(PMutex *m) { pthread_mutex_unlock(&m->l); }
+u64 plat_ns(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC,&now);
+    return (u64)now.tv_sec*1000000000+now.tv_nsec;
+}
+void plat_sleep_ns(i64 ns) {
+    struct timespec wait={ns/1000000000,ns%1000000000};
+    while (nanosleep(&wait,&wait) && errno==EINTR) {}
+}
+#endif
 
 static u8 ram[0x10000];
 u8 *g_mem=ram;
@@ -73,7 +95,7 @@ static void test_wire(void) {
     accept_packet(l,b,sizeof b,7,enqueue);
     assert(by_port(port)->count==2); /* out of order but not a duplicate */
     assert(new_sequence(l,100) && !new_sequence(l,35));
-    l->last_rx=GetTickCount64();
+    l->last_rx=plat_ns()/1000000;
     connected=1;
 }
 
@@ -128,7 +150,7 @@ static void test_sdk(void) {
     assert(check_call(RECEIVE_FROM,fd,768,32,2,800,832)==3 && !memcmp(GP(768),"abc",3));
     assert(gr32(804)==peer_ip && gr32(832)==16 && sockets[fd].count==2);
     assert(check_call(RECEIVE,fd,768,2,0,0,0)==2 && sockets[fd].count==1);
-    link_state.last_rx=GetTickCount64()-11000;
+    link_state.last_rx=plat_ns()/1000000-11000;
     native_lan_tick();
     assert(!sockets[fd].count && !connected);
     assert(!check_call(CLOSE_SOCKET,fd,0,0,0,0,0));
@@ -145,7 +167,7 @@ int main(int argc,char **argv) {
         for (int i=0;i<150;i++) {
             native_lan_tick();
             assert(!connected);
-            Sleep(10);
+            plat_sleep_ns(10000000);
         }
         native_lan_stop();
         return 0;

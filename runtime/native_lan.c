@@ -2,8 +2,12 @@
    SwitchRecomp by MZ Labs. See LICENSE.txt and NOTICE.txt.
    IPv4 address conversion, socket constants and poll semantics adapted from
    mkw-recomp runtime/sdk/ov/ov_socket.c (Adrià, MIT, docs/LICENSE-mkw-recomp.txt). */
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#endif
 #include "rt.h"
 #include "native_lan.h"
 #include "lan_link.h"
@@ -18,7 +22,7 @@ typedef struct {
     Packet *queue;
 } Endpoint;
 static Endpoint sockets[COUNT];
-static SRWLOCK gate=SRWLOCK_INIT;
+static PMutex gate;
 static u32 local_ip, peer_ip, resolver_slots;
 static u64 resolver_base;
 static int active, connected;
@@ -159,7 +163,7 @@ static int lookup(u64 *x) {
     unsigned long port=0;
     if (!guest_span_writable(x[3],8,1)) return 4;
     gw64(x[3],0);
-    if (x[0] && (!read_text(x[0],text,sizeof text) || InetPtonA(AF_INET,text,&ip)!=1 ||
+    if (x[0] && (!read_text(x[0],text,sizeof text) || inet_pton(AF_INET,text,&ip)!=1 ||
                  (ip && ip!=local_ip && ip!=peer_ip))) return 8;
     if (x[1]) {
         char *end;
@@ -214,7 +218,7 @@ static int socket_option(Endpoint *s, u64 *x, int set) {
 /* The engine uses read/write/exception bitsets and a pair of 64-bit time values.
    Never block a guest core indefinitely. The UE receive loop retries timed waits. */
 static int readiness(u64 *x, int poll_mode) {
-    u64 timeout=10, start=GetTickCount64(), masks[3]={0};
+    u64 timeout=10, start=plat_ns()/1000000, masks[3]={0};
     int count=(int)(poll_mode?x[1]:x[0]);
     if (count<0 || count>COUNT || (poll_mode && x[1]>COUNT)) return fail_with(22);
     if (poll_mode) {
@@ -260,7 +264,7 @@ static int readiness(u64 *x, int poll_mode) {
                 if (result&4) { output[1]|=bit; n++; }
             }
         }
-        if (n || GetTickCount64()-start>=timeout) {
+        if (n || plat_ns()/1000000-start>=timeout) {
             if (!poll_mode) {
                 for (int k=0;k<3;k++)
                     if (x[k+1] && !guest_span_writable(x[k+1],8,1)) return fail_with(14);
@@ -268,9 +272,9 @@ static int readiness(u64 *x, int poll_mode) {
             }
             return n;
         }
-        ReleaseSRWLockExclusive(&gate);
-        Sleep(1);
-        AcquireSRWLockExclusive(&gate);
+        pm_unlock(&gate);
+        plat_sleep_ns(1000000);
+        pm_lock(&gate);
         if (!active) return fail_with(4);
         pump();
     }
@@ -409,7 +413,7 @@ static int socket_call(Operation op, u64 *x) {
 static void sdk_call(CPU *c, u64 pc) {
     static unsigned traces[BINDINGS];
     int result=-1;
-    AcquireSRWLockExclusive(&gate);
+    pm_lock(&gate);
     if (active) {
         for (size_t i=0;i<BINDINGS;i++) if (pc==bindings[i].pc) {
             pump();
@@ -430,7 +434,7 @@ static void sdk_call(CPU *c, u64 pc) {
             break;
         }
     }
-    ReleaseSRWLockExclusive(&gate);
+    pm_unlock(&gate);
     c->x[0]=(u64)(i64)result;
     c->pc=c->x[30];
 }
@@ -461,6 +465,7 @@ int native_lan_install(void) {
     trace_calls=getenv("SWR_LAN_TRACE")!=NULL;
     resolver_base=kmem_alloc(4096,MS_TLS,PERM_RW);
     if (!resolver_base) { lan_close(); return 0; }
+    pm_init(&gate);
     for (size_t i=0;i<BINDINGS;i++)
         g_disp[(bindings[i].pc-g_code_lo)/4]=sdk_call;
     active=1;
@@ -470,19 +475,19 @@ int native_lan_install(void) {
 
 void native_lan_tick(void) {
     if (!active) return;
-    AcquireSRWLockExclusive(&gate);
+    pm_lock(&gate);
     pump();
-    ReleaseSRWLockExclusive(&gate);
+    pm_unlock(&gate);
 }
 
 void native_lan_stop(void) {
     if (!active) return;
-    AcquireSRWLockExclusive(&gate);
+    pm_lock(&gate);
     active=connected=0;
     lan_close();
     for (int i=FIRST_FD;i<COUNT;i++) release_endpoint(sockets+i);
     LOG("LAN: stopped, guest datagrams sent %u received %u\n",sent_count,received_count);
-    ReleaseSRWLockExclusive(&gate);
+    pm_unlock(&gate);
 }
 
 /* Diagnostic only. Use the same loaded SDK dispatch slots and guest memory as UE.
@@ -512,10 +517,10 @@ int native_lan_check(void) {
     write_address(a,16,peer_ip,7777);
     u32 challenge=host?0x48545354:0x4a545354;
     u32 answer=host?0x4a545354:0x48545354;
-    u64 start=GetTickCount64(), next=0, success=0;
+    u64 start=plat_ns()/1000000, next=0, success=0;
     int seen=0;
-    while (GetTickCount64()-start<30000) {
-        u64 now=GetTickCount64();
+    while (plat_ns()/1000000-start<30000) {
+        u64 now=plat_ns()/1000000;
         if (now>=next) {
             gw32(a+16,challenge);
             gw32(a+20,seen?answer:0);
@@ -529,7 +534,7 @@ int native_lan_check(void) {
             if (gr32(a+36)==challenge && !success) success=now;
         }
         if (success && now-success>=800) { result=0; break; }
-        Sleep(10);
+        plat_sleep_ns(10000000);
     }
 done:
     LOG("LAN: SDK datagram check %s (no game session)\n",result?"failed":"passed");

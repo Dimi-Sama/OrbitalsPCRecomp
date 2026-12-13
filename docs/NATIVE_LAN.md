@@ -1,4 +1,4 @@
-# Experimental native LAN on Windows
+# Experimental native LAN on Windows and Linux
 
 **For maintainers** · [How Play Local enters a network session, what the two PCs recorded, and why loading can finish at different times](NATIVE_LAN_INTEGRATION.md).
 
@@ -10,13 +10,14 @@ Liftoff uses **SwitchRecomp by MZ Labs**. Each PC runs its own game and exchange
 
 ## What you need
 
-- Two Windows x64 PCs with a working Vulkan installation and a copy of the game on each. Use a private LAN or a VPN network shared only with trusted players. Both sides need this branch's runtime.
+- Two x86-64 systems running Windows, Linux or SteamOS, with a working Vulkan installation and a copy of the game on each. Use a private LAN or a VPN network shared only with trusted players. Both sides need a runtime with native LAN support.
+- Linux and SteamOS need OpenSSL 3 (`libcrypto.so.3`) for LAN sessions. It is loaded when LAN starts.
 - Use the [upstream supported full-game build](../BUILDING.md) `d6efcc0a51c1c792e1a83d986077ce97` for hosting. The best first comparison uses this same build on both machines.
 - The 1.0.5 client seen during development has main build `84dc546cd0896d09582f02293c4edbce`, title ID `040004F027560000`. Its manifest and executable identify it as Global Friend's Pass. The upstream GUI rejects that build. It can run this branch's diagnostic in either role and attempt a client join. Normal invitation or session requirements may prevent joining. No entitlement checks are changed.
 - No ROM, extracted files, keys, shader captures or game DLLs belong in this repository. Each PC builds locally.
 - The portable shader translator needs `runtime/nvn/gfx/dmsh_abi.h` beside the installed tool tree. The launcher checks for it before starting the game. A missing header caused an all-black screen during an early test.
 
-## Build on each PC
+## Build on Windows
 
 Use a checkout containing this change on a writable NTFS drive. From its root, run the commands below in PowerShell. Provide the path to your own extracted folder containing `exefs\main`, `exefs\main.npdm` and `romfs`. The optional temporary paths keep compiler output on the same drive as the repository.
 
@@ -43,6 +44,19 @@ try {
     Remove-Item Env:ORBITALS_LAN_TEST_EXE
 }
 ```
+
+## Start the LAN launcher on Linux or SteamOS
+
+Build the Linux x64 runtime and game module using the [build guide](../BUILDING.md). Use the same game build as your peer and keep the `Orbitals` executable, `Orbitals_code.so` and `Orbitals_data` together. The terminal launcher accepts an explicit install path.
+
+```bash
+python3 -B tools/native_lan/launch.py join 192.168.1.10 --exe /path/to/Orbitals --check
+python3 -B tools/native_lan/launch.py join 192.168.1.10 --exe /path/to/Orbitals
+```
+
+Replace the example IP with your peer's private IPv4 address. Use `host` on the other system and give it your address. Run the first command on both systems to verify the SDK link. Use the second command for gameplay. The launcher prompts for the shared key in both modes. Use `python3 -B tools/native_lan/launch.py menu` for the default checkout installation.
+
+For live shader translation, make .NET 10 and the SPIR-V tools available on `PATH` or set `DOTNET_ROOT` and `NXSHADER_TOOLS` to their directories. You can also prepare shaders in the main launcher and point `NXRT_SHADER_CACHE` at that cache.
 
 ## Native frame rate options
 
@@ -91,7 +105,7 @@ The launcher leaves Windows volume unchanged. Check **F1 → Audio → Master vo
 
 1. Join the same Radmin network or Tailscale network. Use each PC's IPv4 address on that network. Normal private LAN addresses work too. Each player enters the **other PC's IP**. Direct pairing avoids a dependency on broadcast discovery. No router port forwarding is needed.
 2. Allow inbound UDP 47015 from the other PC for the game executable on each machine if Windows Firewall or a VPN policy blocks it. Keep the rule specific to the peer and interface. Leave the firewall enabled.
-3. Open `tools\native_lan\Orbitals LAN.cmd` on both PCs. Press K on one PC to generate a random key. Share it privately. Use the same key on both machines for that session. The key prompt hides typing.
+3. Open the LAN menu on each system. On Windows, run `tools\native_lan\Orbitals LAN.cmd`. On Linux or SteamOS, use the commands above. Press K in either menu or use the `key` command to generate a random key. Share it privately. Use the same key on both machines for that session. The key prompt hides typing.
 4. Run option 2 on the host and option 3 on the other PC within 30 seconds. Both should report an SDK round trip. This diagnostic loads the game module and exchanges test messages via the SDK. It never starts a level.
 5. Close the diagnostic. Reopen the launcher and select **5** on the full-game host. When the launcher says **Host is listening**, select **4** on the joining PC. The host option is hidden for Friend's Pass.
 6. **Leave the host at A Start until both PCs show A Start.** A black screen during loading can last over 90 seconds. The launcher shows **Key accepted** first and **Game packets exchanged** when traffic has flowed both ways on the game port. Keep waiting for both title screens.

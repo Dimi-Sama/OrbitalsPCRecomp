@@ -2,21 +2,99 @@
    LAN v2. Configuration and hex parser adapted from Orbitals_Native_LAN_Experimental.
    LAN address rules adapted from mkw-recomp ov_socket.c, Adrià (MIT, docs/LICENSE-mkw-recomp.txt).
    SwitchRecomp by MZ Labs. See LICENSE.txt and NOTICE.txt. */
+#define _GNU_SOURCE
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <bcrypt.h>
+#else
+#include <arpa/inet.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <sys/socket.h>
+#endif
 #include "rt.h"
 #include "lan_link.h"
 
 enum { HELLO=1, CONFIRM, DATA, BYE, HEADER=36, MAC=32 };
+#ifdef _WIN32
+typedef SOCKET LanSocket;
+#else
+typedef int LanSocket;
+typedef struct evp_md_st EVP_MD;
+static struct {
+    void *lib;
+    int (*random_bytes)(unsigned char *, int);
+    const EVP_MD *(*sha256)(void);
+    unsigned char *(*hmac)(const EVP_MD *, const void *, int, const unsigned char *,
+                           size_t, unsigned char *, unsigned int *);
+} crypto;
+#define INVALID_SOCKET (-1)
+#endif
 typedef struct {
-    SOCKET sock;
+    LanSocket sock;
+#ifdef _WIN32
     BCRYPT_ALG_HANDLE alg;
+    int winsock_ready;
+#endif
     u8 key[16], role;
     u64 local, remote, sent, high, window, last_rx, next_ping;
     int ready;
 } LanLink;
 static LanLink link_state = {.sock=INVALID_SOCKET};
+
+static void wipe(void *data, size_t size) {
+#ifdef _WIN32
+    SecureZeroMemory(data,size);
+#else
+    explicit_bzero(data,size);
+#endif
+}
+
+static int open_socket(LanLink *l, struct sockaddr_in *from, struct sockaddr_in *to) {
+#ifdef _WIN32
+    WSADATA ws;
+    int status=WSAStartup(MAKEWORD(2,2),&ws);
+    if (status) return status;
+    l->winsock_ready=1;
+    l->sock=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);
+    int exclusive=1;
+    if (l->sock==INVALID_SOCKET ||
+        setsockopt(l->sock,SOL_SOCKET,SO_EXCLUSIVEADDRUSE,(const char*)&exclusive,sizeof exclusive))
+        return WSAGetLastError();
+#else
+    l->sock=socket(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK|SOCK_CLOEXEC,IPPROTO_UDP);
+    if (l->sock==INVALID_SOCKET) return errno;
+#endif
+    if (bind(l->sock,(struct sockaddr*)from,sizeof *from) ||
+        connect(l->sock,(struct sockaddr*)to,sizeof *to)) {
+#ifdef _WIN32
+        return WSAGetLastError();
+#else
+        return errno;
+#endif
+    }
+#ifdef _WIN32
+    u_long nonblock=1;
+    if (ioctlsocket(l->sock,FIONBIO,&nonblock)) return WSAGetLastError();
+#endif
+    return 0;
+}
+
+static int crypto_init(LanLink *l) {
+#ifdef _WIN32
+    return !BCryptOpenAlgorithmProvider(&l->alg,BCRYPT_SHA256_ALGORITHM,NULL,BCRYPT_ALG_HANDLE_HMAC_FLAG);
+#else
+    (void)l;
+    /* Load OpenSSL only for LAN. Offline starts don't require libcrypto. */
+    crypto.lib=dlopen("libcrypto.so.3",RTLD_NOW|RTLD_LOCAL);
+    if (!crypto.lib) return 0;
+    crypto.random_bytes=dlsym(crypto.lib,"RAND_bytes");
+    crypto.sha256=dlsym(crypto.lib,"EVP_sha256");
+    crypto.hmac=dlsym(crypto.lib,"HMAC");
+    return crypto.random_bytes && crypto.sha256 && crypto.hmac;
+#endif
+}
 
 static int hex_digit(int c) {
     if (c >= '0' && c <= '9') return c-'0';
@@ -46,7 +124,11 @@ static int address_class(u32 h) {
 }
 
 static int fresh_nonce(LanLink *l) {
+#ifdef _WIN32
     return BCryptGenRandom(NULL,(PUCHAR)&l->local,8,BCRYPT_USE_SYSTEM_PREFERRED_RNG)==0 && l->local;
+#else
+    return crypto.random_bytes((u8*)&l->local,sizeof l->local)==1 && l->local;
+#endif
 }
 
 int lan_open(int host, u32 *local, u32 *remote) {
@@ -58,33 +140,28 @@ int lan_open(int host, u32 *local, u32 *remote) {
     struct sockaddr_in from={.sin_family=AF_INET}, to={.sin_family=AF_INET};
     int cls;
     if ((p && *end) || port<1024 || port>65535 || !ip || !peer ||
-        InetPtonA(AF_INET,ip,&from.sin_addr)!=1 || InetPtonA(AF_INET,peer,&to.sin_addr)!=1 ||
+        inet_pton(AF_INET,ip,&from.sin_addr)!=1 || inet_pton(AF_INET,peer,&to.sin_addr)!=1 ||
         from.sin_addr.s_addr==to.sin_addr.s_addr ||
         !(cls=address_class(ntohl(from.sin_addr.s_addr))) ||
         cls!=address_class(ntohl(to.sin_addr.s_addr)) || !decode_key(getenv("SWR_LAN_KEY"),l->key)) {
         WARN("LAN: invalid bind/peer pair, port or session key\n");
-        SecureZeroMemory(l->key,sizeof l->key);
+        wipe(l->key,sizeof l->key);
         return 0;
     }
     l->role=host?1:2;
     from.sin_port=to.sin_port=htons((u16)port);
-    WSADATA ws;
-    if (WSAStartup(MAKEWORD(2,2),&ws)) {
-        SecureZeroMemory(l->key,sizeof l->key);
+    int error=open_socket(l,&from,&to);
+    if (error) {
+        WARN("LAN: UDP setup failed (socket error %d)\n",error);
+        lan_close();
         return 0;
     }
-    l->sock=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);
-    u_long nonblock=1;
-    int exclusive=1;
-    if (l->sock==INVALID_SOCKET ||
-        setsockopt(l->sock,SOL_SOCKET,SO_EXCLUSIVEADDRUSE,(const char*)&exclusive,sizeof exclusive) ||
-        bind(l->sock,(struct sockaddr*)&from,sizeof from) ||
-        connect(l->sock,(struct sockaddr*)&to,sizeof to) ||
-        ioctlsocket(l->sock,FIONBIO,&nonblock) ||
-        BCryptOpenAlgorithmProvider(&l->alg,BCRYPT_SHA256_ALGORITHM,NULL,BCRYPT_ALG_HANDLE_HMAC_FLAG) ||
-        !fresh_nonce(l)) {
-        WARN("LAN: UDP bind/connect or crypto initialization failed (Winsock %d)\n",WSAGetLastError());
-        if (l->sock==INVALID_SOCKET) WSACleanup();
+    if (!crypto_init(l) || !fresh_nonce(l)) {
+#ifdef _WIN32
+        WARN("LAN: BCrypt initialization failed\n");
+#else
+        WARN("LAN: OpenSSL 3 initialization failed (libcrypto.so.3 required)\n");
+#endif
         lan_close();
         return 0;
     }
@@ -94,14 +171,20 @@ int lan_open(int host, u32 *local, u32 *remote) {
     return 1;
 }
 
-/* Fixed little-endian fields for the Win64 pair, independent of compiler padding.
+/* Fixed little-endian fields for the x86-64 pair, independent of compiler padding.
    The authenticated header carries both session nonces and virtual UDP ports. */
 static int sign_message(LanLink *l, u8 *bytes, int n, u8 *out) {
+#ifdef _WIN32
     BCRYPT_HASH_HANDLE hash;
     if (BCryptCreateHash(l->alg,&hash,NULL,0,l->key,sizeof l->key,0)) return 0;
     int ok=!BCryptHashData(hash,bytes,n,0) && !BCryptFinishHash(hash,out,MAC,0);
     BCryptDestroyHash(hash);
     return ok;
+#else
+    unsigned int length=0;
+    return crypto.hmac(crypto.sha256(),l->key,sizeof l->key,bytes,n,out,&length) &&
+           length==MAC;
+#endif
 }
 
 static int transmit(int type, u16 src, u16 dst, const u8 *data, int n) {
@@ -187,8 +270,8 @@ static void accept_packet(LanLink *l, u8 *b, int len, u64 now, LanReceive receiv
 
 int lan_poll(LanReceive receive) {
     LanLink *l=&link_state;
-    u64 now=GetTickCount64();
     if (l->sock==INVALID_SOCKET) return 0;
+    u64 now=plat_ns()/1000000;
     if (l->ready && now-l->last_rx>10000) disconnect_peer(l);
     if (l->sock==INVALID_SOCKET) return 0;
     if (now>=l->next_ping) {
@@ -197,8 +280,12 @@ int lan_poll(LanReceive receive) {
     }
     for (int i=0;i<64 && l->sock!=INVALID_SOCKET;i++) {
         u8 b[HEADER+LAN_MAX_DATA+MAC];
+#ifdef _WIN32
         int n=recv(l->sock,(char*)b,sizeof b,0);
-        if (n==SOCKET_ERROR) break;
+#else
+        int n=recv(l->sock,b,sizeof b,MSG_TRUNC);
+#endif
+        if (n<0) break;
         accept_packet(l,b,n,now,receive);
     }
     return l->ready;
@@ -207,11 +294,15 @@ int lan_poll(LanReceive receive) {
 void lan_close(void) {
     LanLink *l=&link_state;
     if (l->ready) transmit(BYE,0,0,NULL,0);
+#ifdef _WIN32
     if (l->alg) BCryptCloseAlgorithmProvider(l->alg,0);
-    if (l->sock!=INVALID_SOCKET) {
-        closesocket(l->sock);
-        WSACleanup();
-    }
-    SecureZeroMemory(l,sizeof *l);
+    if (l->sock!=INVALID_SOCKET) closesocket(l->sock);
+    if (l->winsock_ready) WSACleanup();
+#else
+    if (l->sock!=INVALID_SOCKET) close(l->sock);
+    if (crypto.lib) dlclose(crypto.lib);
+    memset(&crypto,0,sizeof crypto);
+#endif
+    wipe(l,sizeof *l);
     l->sock=INVALID_SOCKET;
 }
