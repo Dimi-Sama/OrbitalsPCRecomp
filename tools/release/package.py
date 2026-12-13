@@ -68,7 +68,7 @@ def source_files(ref):
 def audit(name, files):
     bad = []
     for path, _, data in files:
-        why = audit_rules.name_reason(path)
+        why = audit_rules.name_reason(path, data)
         if why and path not in THIRD: bad.append(f'{path}: {why}')
         for r in audit_rules.text_reasons(path, data): bad.append(f'{path}: {r}')
         if path in THIRD and path.startswith('bin/runtime'):   # prebuilt runtimes: no build machine path (-ffile-prefix-map, stripped debug info)

@@ -3,6 +3,7 @@
 import os
 import queue
 import re
+import secrets
 import subprocess
 import threading
 import tkinter as tk
@@ -10,7 +11,7 @@ import webbrowser
 from pathlib import Path
 from tkinter import filedialog, ttk
 
-from . import VERSION, code_update, core, cpu_level, desktop, dialogs
+from . import VERSION, code_update, core, cpu_level, desktop, dialogs, lan
 from .core import (DEFAULT_SETTINGS, LOG, REPO, WINDOWS, InstallationLinksMissing, LauncherError, NupProgress,
                    Profiles, check_update, detect_installation, download_update, finish_session, game_source, game_supported, UNSUPPORTED_GAME_TEXT,
                    inspect_install_destination, install_fraction, installation, json_bytes, latest_run, launch,
@@ -649,7 +650,10 @@ class Launcher:
         settings, tools = ("SETTINGS", "Graphics, controls, general", go("Graphics"), True), ("TOOLS", "Shortcuts, updates, reports, logs", go("Tools"), True)
         if self.game:
             menu = [("PLAY", "The game is running" if self.process else "Start the game · two players: plug in a second controller",
-                     lambda: self.action(self.play), not busy), settings, ("SAVES", "Back up, import, export", go("Saves"), True),
+                     lambda: self.action(self.play), not busy),
+                    ("LAN CO-OP", "Host or join on Windows or Linux",
+                     lambda: self.action(lambda: self.play(lan_mode=True)), not busy),
+                    settings, ("SAVES", "Back up, import, export", go("Saves"), True),
                     ("GAME FILES", "What is installed, shaders", files, True), tools]
         else:
             menu = [("SET UP ORBITALS", "From your own copy: about 20 to 60 minutes, once", files, True), settings, tools]
@@ -893,12 +897,38 @@ class Launcher:
                 self.view.progress()
         self.root.after(90, self.poll_job)
 
-    def play(self):
+    def choose_lan(self):
+        choice = dialogs.choose(self.root, "LAN co-op",
+                                "Wait for both title screens, then select Play Local on each PC.",
+                                ("Host", "Join", "Cancel"))
+        if choice not in (0, 1):
+            return None
+        peer = dialogs.ask_text(self.root, "Other PC",
+                                "Enter the other PC's private IPv4 address.",
+                                check=lan.validate_peer)
+        if peer is None:
+            return None
+        host = choice == 0
+        key = dialogs.ask_text(self.root, "LAN session key",
+                               "Share this key privately with the other player." if host else "Enter the key shared by the host.",
+                               value=secrets.token_hex(16) if host else "",
+                               check=lan.validate_key, masked=not host)
+        if key is not None:
+            try:
+                return lan.Session.create("host" if host else "join", peer, key)
+            except ValueError as error:
+                raise LauncherError(str(error)) from error
+        return None
+
+    def play(self, *, lan_mode=False):
         self.guard()
         if not self.game:
             raise LauncherError("Locate an installation.")
+        if lan_mode and not game_supported(self.game.ids):
+            raise LauncherError("LAN co-op uses the full Orbitals 1.0.5 build.")
+        resume = (lambda: self.play(lan_mode=True)) if lan_mode else self.play
         if self.old_game():
-            self.recompile_game(then=self.play)
+            self.recompile_game(then=resume)
             return
         if not game_supported(self.game.ids):
             answer = dialogs.choose(self.root, "Game 1.0.0 is no longer supported", UNSUPPORTED_GAME_TEXT +
@@ -910,10 +940,15 @@ class Launcher:
             if answer in (None, 2):
                 return
             if answer == 0:
-                self.prepare_shaders(confirm=False, then=self.play)
+                self.prepare_shaders(confirm=False, then=resume)
                 return
             self.profiles.update(shader_prep_declined=True)
         options = {"runtime_override": self.runtime_override} if self.runtime_override else {}
+        if lan_mode:
+            session = self.choose_lan()
+            if session is None:
+                return
+            options["lan_session"] = session
         self.background("Starting Orbitals…", lambda: launch(self.game, self.profiles, **options), self.started)
 
     def started(self, result):

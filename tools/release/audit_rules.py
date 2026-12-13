@@ -43,7 +43,17 @@ TEXT_ALLOW = ['runtime/edenvk/*', 'tool/audio_decode/*', 'runtime/oh264/*', 'run
 MAX_FILE = 16 << 20   # bigger files are listed for a human decision
 
 
-def name_reason(path):
+def is_kit_hints(path):
+    return re.fullmatch(r'data/hints/main-[0-9a-f]{32}\.hints', path) is not None
+
+
+def name_reason(path, data=None):
+    # Kit-maintained AOT addresses can ship in their build-specific location.
+    # Keep refusing session hint files and anything beyond the numeric list here.
+    if is_kit_hints(path) and data and re.fullmatch(
+            rb'(?:# guest code addresses reached by the interpreter, main build above \(numbers only\)\r?\n)?'
+            rb'(?:[0-9a-f]{1,16}\r?\n)+', data):
+        return None
     base = path.rsplit('/', 1)[-1]
     if re.fullmatch(r'[0-9a-f]{16}\.(?:ctl|code)', base, re.IGNORECASE):
         return 'NVN2 shader capture'

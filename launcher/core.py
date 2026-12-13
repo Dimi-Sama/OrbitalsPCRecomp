@@ -27,7 +27,7 @@ from uuid import uuid4
 
 from module_build import staging_directory
 
-from . import VERSION, graphics, nup, nup_codec
+from . import VERSION, graphics, lan, nup, nup_codec
 from .tasks import Stopped, Task
 
 REPO = Path(__file__).resolve().parent.parent
@@ -516,7 +516,8 @@ def gamepad_inventory(game):
 # ---- Adaptive AOT: the functions the game ran in the interpreter, recorded on this PC for this exact game build ----
 # The runtime appends every guest entry it had to interpret to Orbitals.hints next to its executable (the session folder). The launcher
 # hands the installation's list to each session and merges the session's back after it, deduplicated and checked, tagged with the main
-# build id; a recompilation (Tools > Optimize compiled game, or any setup) compiles them ahead of time. Game-derived: never distributed.
+# build id; any compilation (setup, update, or the title screen's offer to optimize) compiles them ahead of time, together with the list the kit
+# ships for that build (data/hints: addresses only). The installation's own list stays on this PC.
 HINTS = "Orbitals.hints"
 HINTS_BUILD = "Orbitals.hints.build"     # the main build id the recorded list belongs to
 DISCOVERED = "Orbitals.discovered"       # switchrecomp's cache of the functions found in the executable itself
@@ -586,11 +587,20 @@ def optimization_status(game):
     """What Tools > Optimize compiled game says: the entries the installed module compiled, the recorded ones it lacks, the discovered
     ones, and the module's processor level (None without a module). Cached while its files are unchanged (the Tools page asks often)."""
     from module_build import manifest_path
-    files = (manifest_path(game.root / MODULE), game.root / HINTS, game.root / HINTS_BUILD, game.root / DISCOVERED)
+    import switchrecomp
+    files = (manifest_path(game.root / MODULE), game.root / HINTS, game.root / HINTS_BUILD, game.root / DISCOVERED,
+             Path(switchrecomp.bundled_hints_path((game.ids.get("main") or "")[:32])))
     key = (str(game.root), game.ids.get("main"), *(f.stat().st_mtime_ns if f.exists() else None for f in files))
     if _STATUS.get("key") != key:
         _STATUS.update(key=key, value=_optimization_status(game))
     return _STATUS["value"]
+
+
+def kit_hints(game):
+    """The entries the kit ships for this game's main build (switchrecomp.bundled_hints_path); empty when it has none."""
+    import switchrecomp
+    main = game.ids.get("main") or ""
+    return read_hint_file(switchrecomp.bundled_hints_path(main[:32])) if main else set()
 
 
 def _optimization_status(game):
@@ -598,7 +608,7 @@ def _optimization_status(game):
     from . import cpu_level
     saved = read_manifest(game.root / MODULE) or {}
     compiled = set(saved.get("inputs", {}).get("hints") or ())
-    recorded = recorded_hints(game)
+    recorded = recorded_hints(game) | kit_hints(game)   # what this PC saw and what the kit knows: a recompilation takes both
     discovered = read_hint_file(game.root / DISCOVERED)
     new = recorded - compiled
     return {"compiled": len(compiled), "recorded": len(recorded), "new": len(new), "discovered": len(discovered),
@@ -1875,7 +1885,7 @@ def apply_graphics(run, text, settings):
     return text
 
 
-def launch(game, profiles, *, overrides=None, run=None, runtime_override=None):
+def launch(game, profiles, *, overrides=None, run=None, runtime_override=None, lan_session=None):
     from . import code_update
 
     settings = profiles.settings | (overrides or {})
@@ -1901,6 +1911,8 @@ def launch(game, profiles, *, overrides=None, run=None, runtime_override=None):
             code_update.assert_launchable(game, runtime=run / EXE)
             LOG.info("event=runtime_override")
         args, env = launch_options(game, run, cache, settings)
+        if lan_session is not None:
+            lan_session.configure(run / EXE, game.root / DATA, game.ids["main"], env)
         if not WINDOWS and (run / "nxshader").is_dir():
             env, _ = linux_shader_environment(profiles.root, env)
         seed_cache(game, cache)
@@ -1924,7 +1936,7 @@ def launch(game, profiles, *, overrides=None, run=None, runtime_override=None):
         with (run / "console.log").open("wb") as console:
             process = subprocess.Popen(args, cwd=run, env=env, stdout=console, stderr=subprocess.STDOUT,
                                        stdin=subprocess.DEVNULL)
-    except (LauncherError, OSError):
+    except (ValueError, OSError):
         prune_run_payload(run)
         raise
     if calibrate and profiles.settings["gyro_calibrate"]:   # consume the saved request after one successful start
@@ -1958,6 +1970,14 @@ def prune_run_payload(run):
                 path.unlink()
         except OSError:
             LOG.warning("event=session_cleanup_failed")
+    overlay = run / lan.OVERLAY
+    try:
+        if stat.S_ISDIR(safe_entry(overlay).st_mode) and overlay.resolve().parent == run.resolve():
+            shutil.rmtree(overlay)
+    except FileNotFoundError:
+        pass
+    except (OSError, LauncherError):
+        LOG.warning("event=lan_overlay_cleanup_failed")
 
 
 def import_pc_settings(run, profiles):

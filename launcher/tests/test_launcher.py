@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from launcher import core, reports
+from launcher import core, lan, reports
 
 
 def build_fixture(path, build_byte=b"n"):
@@ -548,6 +548,36 @@ class LocalStateTest(unittest.TestCase):
             self.assertEqual(json.loads((run / "exit.json").read_bytes())["exit_code"], expected)
             self.assertIn("fixture", (run / "console.log").read_text())
             self.assertFalse((run / core.EXE).exists())
+
+    def test_lan_uses_the_active_profile_and_cleans_up_its_overlay(self):
+        game = core.installation(self.native)
+        with (game.root / core.EXE).open("ab") as runtime:
+            runtime.write(b"--check-lan")
+        (game.romfs / "UECommandLine.txt").write_text("Orbitals.uproject", encoding="utf-8")
+        key = "a" * 32
+        session = lan.Session.create("join", "127.0.0.2", key)
+        self.assertNotIn(key, repr(session))
+        popen = subprocess.Popen
+
+        def stand_in(command, **kwargs):
+            if "cwd" not in kwargs:
+                return popen(command, **kwargs)
+            run, env = kwargs["cwd"], kwargs["env"]
+            overlay = run / lan.OVERLAY
+            self.assertEqual(env["SWR_LAN_ROLE"], "join")
+            self.assertEqual(env["SWR_LAN_PEER"], "127.0.0.2")
+            self.assertEqual(env["SWR_LAN_KEY"], key)
+            self.assertEqual(Path(env["SWR_ROMFS_EXTRA_OVERLAY"]), overlay)
+            self.assertEqual((run / core.DATA / "save").resolve(), self.profiles.saves.resolve())
+            self.assertIn("127.0.0.2:7777", (overlay / "UECommandLine.txt").read_text())
+            self.assertNotIn(key, " ".join(command))
+            return popen([sys.executable, "-c", "pass"], **kwargs)
+
+        with patch("launcher.core.subprocess.Popen", side_effect=stand_in):
+            process, run = core.launch(game, self.profiles, lan_session=session)
+        core.finish_session(run, process.wait(timeout=10))
+        self.assertFalse((run / lan.OVERLAY).exists())
+        self.assertEqual((game.romfs / "UECommandLine.txt").read_text(), "Orbitals.uproject")
 
     def launched_ini(self, **settings):
         """The session's Orbitals.ini of a launch with these profile settings (the game is a stand-in process)."""

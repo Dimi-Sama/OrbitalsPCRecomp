@@ -100,6 +100,11 @@ class NavigationTest(LauncherWindow):
         app = self.window()
         self.focused(app)
         self.navigate(app, "down")
+        self.assertEqual(self.title(app).selected.label, "LAN CO-OP")
+        with patch.object(app, "play") as play:
+            self.navigate(app, "south")
+        play.assert_called_once_with(lan_mode=True)
+        self.navigate(app, "down")
         self.assertEqual(self.title(app).selected.label, "SETTINGS")
         self.navigate(app, "south")
         self.assertEqual(app.active_page, "Graphics")

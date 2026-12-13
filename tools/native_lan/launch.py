@@ -25,7 +25,8 @@ RANGES = tuple(map(ipaddress.ip_network, (
 WINDOWS = sys.platform == "win32"
 EXE_SUFFIX = ".exe" if WINDOWS else ""
 CODE_SUFFIX = ".dll" if WINDOWS else ".so"
-GAME = Path(__file__).resolve().parents[2] / "games" / "Orbitals" / ("Orbitals" + EXE_SUFFIX)
+REPO = Path(__file__).resolve().parents[2]
+GAME = REPO / "games" / "Orbitals" / ("Orbitals" + EXE_SUFFIX)
 FULL_BUILD = "d6efcc0a51c1c792e1a83d986077ce97"
 PASS_BUILD = "84dc546cd0896d09582f02293c4edbce"
 ENGINE = Path("Orbitals/Saved/Config/Switch2/Engine.ini")
@@ -75,6 +76,13 @@ def check_build(identity, role, check):
         if role == "host":
             raise ValueError("This is the Friend's Pass executable. Hosting requires the full game.")
         print("Friend's Pass client is unverified and unsupported by upstream Liftoff.")
+
+
+def validate_key(key):
+    key = key.strip()
+    if not re.fullmatch(r"[0-9a-fA-F]{32}", key) or not int(key, 16):
+        raise ValueError("Use the same nonzero 32-hex-digit session key on both PCs.")
+    return key
 
 
 def engine_config(host, peer):
@@ -188,6 +196,29 @@ def configure_prewarm(game, tools, env):
         print("Using the regular shader cache. Choose P before playing to prepare shaders once.")
 
 
+def configure_linux_shader_tools(env):
+    components = tuple(name for name, var in (("dotnet", "DOTNET_ROOT"), ("spirv", "NXSHADER_TOOLS"))
+                       if not env.get(var))
+    if components:
+        sys.path.insert(0, str(REPO))
+        from launcher import core
+
+        kit = core.portable_kit()
+        local = kit / "portable-data" if kit else core.data_home()
+
+        def progress(event):
+            if event.get("phase") == "deps" and event.get("status") == "downloading":
+                print(f"Installing {event['component']} for shader translation...", flush=True)
+
+        ready = core.linux_dependencies(local, components, env, progress)
+        if "dotnet" in ready:
+            env["DOTNET_ROOT"] = str(Path(ready["dotnet"]).parent)
+        if "spirv_tools" in ready:
+            env["NXSHADER_TOOLS"] = ready["spirv_tools"]
+    env["PATH"] = os.pathsep.join((env["DOTNET_ROOT"], env["NXSHADER_TOOLS"], env.get("PATH", "")))
+    env.setdefault("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "1")
+
+
 def configure_graphics(game, env):
     translator = check_shader_layout(game, env)
     configure_prewarm(game, translator, env)
@@ -204,13 +235,15 @@ def configure_graphics(game, env):
             python = game.parent / "python" / "python.exe"
         if python.is_file():
             env["SWR_PYTHON"] = str(python)
+        for var, component in (("NXSHADER_TOOLS", "vulkan-bin"), ("DOTNET_ROOT", "dotnet10")):
+            folder = tools / component
+            if folder.is_dir():
+                env[var] = str(folder)
+                env["PATH"] = str(folder) + os.pathsep + env.get("PATH", "")
     else:
         env.setdefault("SWR_PYTHON", sys.executable)
-    for var, component in (("NXSHADER_TOOLS", "vulkan-bin"), ("DOTNET_ROOT", "dotnet10")):
-        folder = tools / component
-        if folder.is_dir() and (WINDOWS or var not in env):
-            env[var] = str(folder)
-            env["PATH"] = str(folder) + os.pathsep + env.get("PATH", "")
+        if translator:
+            configure_linux_shader_tools(env)
     return translator
 
 
@@ -543,9 +576,7 @@ def launch(args):
         raise ValueError("Recompile your copy of the game first. The native code module is missing.")
     if os.environ.get("SWR_ROMFS_EXTRA_OVERLAY"):
         raise ValueError("This session already has an extra overlay. Run from a clean terminal.")
-    key = os.environ.get("SWR_LAN_KEY") or getpass.getpass("Shared 32-hex-digit key (hidden): ").strip()
-    if len(key) != 32 or len(bytes.fromhex(key)) != 16 or not any(bytes.fromhex(key)):
-        raise ValueError("Use the same nonzero 32-hex-digit session key on both PCs.")
+    key = validate_key(os.environ.get("SWR_LAN_KEY") or getpass.getpass("Shared 32-hex-digit key (hidden): "))
     env.update(SWR_LAN_ROLE=args.role, SWR_LAN_BIND=local, SWR_LAN_PEER=peer,
                SWR_LAN_PORT=str(args.port), SWR_LAN_KEY=key)
     env.setdefault("SWR_HOST_THREAD_STACK_MB", "256")

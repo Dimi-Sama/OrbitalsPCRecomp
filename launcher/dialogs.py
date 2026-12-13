@@ -64,7 +64,7 @@ def toward(widget, x, y, inside):
 class Dialog:
     """A card in the middle of the window, over everything else. `labels`: its buttons, the first the usual answer."""
 
-    def __init__(self, parent, title, text, labels, alarm=False, value=None, check=None):
+    def __init__(self, parent, title, text, labels, alarm=False, value=None, check=None, masked=False):
         window = parent.winfo_toplevel()
         self.answer, self.check, self.entry = None, check, None
         self.cover = tk.Frame(window, bg=BLUE_D, takefocus=0)
@@ -81,7 +81,8 @@ class Dialog:
         label(body, text, color=INK if value is None else MUTED, wraplength=px(520)).pack(anchor="w")
         if value is not None:
             self.entry = tk.Entry(body, bg=ENTRY, fg=INK, insertbackground=INK, relief="flat", highlightthickness=px(2),
-                                  highlightbackground=LINE, highlightcolor=CYAN, font="TkTextFont")
+                                  highlightbackground=LINE, highlightcolor=CYAN, font="TkTextFont",
+                                  show="*" if masked else "")
             self.entry.insert(0, value)
             self.entry.select_range(0, "end")
             self.entry.pack(fill="x", pady=(px(8), 0), ipady=px(5))
@@ -172,7 +173,7 @@ def choose(parent, title, text, labels):
     return Dialog(parent, title, text, labels).answer
 
 
-def ask_text(parent, title, text, value="", check=None):
+def ask_text(parent, title, text, value="", check=None, *, masked=False):
     """What was typed, or None. check(value) raises ValueError for what cannot be taken: said in the dialog."""
-    answer = Dialog(parent, title, text, ("OK", "Cancel"), value=value, check=check).answer
+    answer = Dialog(parent, title, text, ("OK", "Cancel"), value=value, check=check, masked=masked).answer
     return answer if isinstance(answer, str) else None

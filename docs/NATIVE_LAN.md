@@ -17,6 +17,16 @@ Liftoff uses **SwitchRecomp by MZ Labs**. Each PC runs its own game and exchange
 - No ROM, extracted files, keys, shader captures or game DLLs belong in this repository. Each PC builds locally.
 - The portable shader translator needs `runtime/nvn/gfx/dmsh_abi.h` beside the installed tool tree. The launcher checks for it before starting the game. A missing header caused an all-black screen during an early test.
 
+## Start LAN co-op in Liftoff
+
+Set up the full Orbitals 1.0.5 build in Liftoff on both PCs. If you have time, prepare shaders on each PC before starting the session.
+
+1. Select **LAN CO-OP** on both PCs. Choose **Host** on one and **Join** on the other.
+2. Enter the other PC's private IPv4 address on each PC. The host can copy the generated session key and share it privately with the joining player.
+3. Wait for both title screens, then choose **Play Local** in each game. The lobby shows **Play Online** once it has connected. The host can start the game when both players are ready.
+
+Liftoff uses the selected save profile, graphics settings and shader cache. The key is passed to the game for this session, and the launcher removes the LAN overlay once the game closes.
+
 ## Build on Windows
 
 Use a checkout containing this change on a writable NTFS drive. From its root, run the commands below in PowerShell. Provide the path to your own extracted folder containing `exefs\main`, `exefs\main.npdm` and `romfs`. The optional temporary paths keep compiler output on the same drive as the repository.
@@ -50,13 +60,13 @@ try {
 Build the Linux x64 runtime and game module using the [build guide](../BUILDING.md). Use the same game build as your peer and keep the `Orbitals` executable, `Orbitals_code.so` and `Orbitals_data` together. The terminal launcher accepts an explicit install path.
 
 ```bash
-python3 -B tools/native_lan/launch.py join 192.168.1.10 --exe /path/to/Orbitals --check
-python3 -B tools/native_lan/launch.py join 192.168.1.10 --exe /path/to/Orbitals
+python3 -B tools/native_lan/launch.py join 10.0.0.10 --exe /path/to/Orbitals --check
+python3 -B tools/native_lan/launch.py join 10.0.0.10 --exe /path/to/Orbitals
 ```
 
 Replace the example IP with your peer's private IPv4 address. Use `host` on the other system and give it your address. Run the first command on both systems to verify the SDK link. Use the second command for gameplay. The launcher prompts for the shared key in both modes. Use `python3 -B tools/native_lan/launch.py menu` for the default checkout installation.
 
-For live shader translation, make .NET 10 and the SPIR-V tools available on `PATH` or set `DOTNET_ROOT` and `NXSHADER_TOOLS` to their directories. You can also prepare shaders in the main launcher and point `NXRT_SHADER_CACHE` at that cache.
+The LAN launcher uses the same verified .NET 10 and SPIR-V tools as the main launcher. It installs missing tools on first use. To supply your own tools, set `DOTNET_ROOT` and `NXSHADER_TOOLS` to their directories.
 
 ## Native frame rate options
 

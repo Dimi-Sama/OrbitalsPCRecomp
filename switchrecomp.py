@@ -288,6 +288,24 @@ DISCOVER_MARKS = (0xd503233f, 0xd503237f, 0xd503245f, 0xd50324df)
 DISCOVER_PADDING = (0x00000000, 0xd503201f)   # zero words, NOP
 
 
+# ---- Functions shipped with the kit: the entries the interpreter reached while the game was played, for one exact main build ----
+# data/hints/main-<build id>.hints holds guest code addresses only (numbers; no instruction, name or other content of the game), so
+# that a first compilation already has what an installation would otherwise learn by playing and recompiling.
+BUNDLED_HINTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'hints')
+
+
+def bundled_hints_path(main_build_id_hex):
+    return os.path.join(BUNDLED_HINTS, 'main-%s.hints' % main_build_id_hex)
+
+
+def bundled_hints(mods):
+    """The kit's list for the executable in mods (nothing when the kit has none for that build)."""
+    for m in mods:
+        if m.name == 'main':
+            return read_hints(bundled_hints_path(bytes(m.build_id).hex()))
+    return []
+
+
 def discovery_key(mods):
     return ' '.join('%s:%s' % (m.name, bytes(m.build_id).hex()) for m in mods)
 
@@ -320,6 +338,7 @@ def discover_entries(prog, mods):
 def build_hints(recorded, mods, cache_path, say=lambda s: None):
     """The hints a build uses: the ones this installation recorded while playing and the functions discovered in its executable
     (cached in cache_path for this exact executable; the first time costs one more analysis)."""
+    recorded = sorted(set(recorded) | set(bundled_hints(mods)))
     key = discovery_key(mods)
     found = read_discovered(cache_path, key)
     if found is None:
