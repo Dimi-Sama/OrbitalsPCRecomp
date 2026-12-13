@@ -224,11 +224,28 @@ int swr_movie_playing(void){
      plat_ns()-__atomic_load_n(&g_bink_ns,__ATOMIC_RELAXED)>400000000ull) return 0;
   return 1; }
 
+extern volatile int g_swr_trace_on;
+unsigned long long swr_trace_ts(void);
+void swr_trace_span(const char*, unsigned long long);
+
+static void romfs_lock(void){
+  u64 start=g_swr_trace_on? swr_trace_ts() : 0;
+  pm_lock(&g_romlock);
+  if(start) swr_trace_span("RomFS lock wait",start);
+}
+
+static int romfs_host_read(FILE* file, void* dst, u64 size, u64 off){
+  u64 start=g_swr_trace_on? swr_trace_ts() : 0;
+  int result=plat_pread(file,dst,size,off);
+  if(start) swr_trace_span("RomFS host read",start);
+  return result;
+}
+
 int romfs_read(u64 off, void* dst, u64 size){
   u8* d=dst;
-  if(rraw){ pm_lock(&g_romlock); int r=plat_pread(rraw,d,size,off); pm_unlock(&g_romlock); return r<0? -1 : 0; }
+  if(rraw){ romfs_lock(); int r=romfs_host_read(rraw,d,size,off); pm_unlock(&g_romlock); return r<0? -1 : 0; }
   if(off<rmeta_size){ u64 n=rmeta_size-off; if(n>size) n=size; memcpy(d,rmeta+off,n); d+=n; off+=n; size-=n; }
-  pm_lock(&g_romlock);
+  romfs_lock();
   while(size){
     int lo=0, hi=nrfiles-1, k=-1;
     while(lo<=hi){ int m=(lo+hi)/2; if(rfiles[m].off<=off){ k=m; lo=m+1; } else hi=m-1; }
@@ -247,7 +264,7 @@ int romfs_read(u64 off, void* dst, u64 size){
        one summary a second, to see what a movie start waits for */
     static int tr_bk2=-1; if(tr_bk2<0){ const char* e=getenv("SWR_TRACE_BK2"); tr_bk2= e && *e>='1' && *e<='2' ? *e-'0' : 0; }
     u64 t_rd= tr_bk2? plat_ns() : 0;
-    if(!fp || plat_pread(fp,d,n,off-f->off)<(int)n){ memset(d,0,n); }
+    if(!fp || romfs_host_read(fp,d,n,off-f->off)<(int)n){ memset(d,0,n); }
     /* SWR_TRACE_UCAS=s0-s1: every read of an IoStore container (.ucas) between s0 and s1 seconds (offset in the container, size),
        to find which package the game asks for at a given moment (tools/claude_laptop/ucas_map.py maps offsets to chunks) */
     { static int on=-1; static double w0, w1; static u64 t0;
