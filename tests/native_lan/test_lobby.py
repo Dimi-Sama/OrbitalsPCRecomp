@@ -125,10 +125,16 @@ class LobbyTests(unittest.TestCase):
     def test_leaving_during_countdown_stops_launch(self):
         with sessions() as (host, join):
             other = self.pool.submit(join.barrier, b"udp-passed")
-            with mock.patch.object(lobby.time, "sleep", side_effect=lambda _: join.sock.close()):
+            def leave_during_countdown(_):
+                # Both peers must finish the UDP check before we simulate
+                # a departure. Closing during the joiner's read races select().
+                other.result(timeout=3)
+                join.sock.close()
+
+            with mock.patch.object(lobby.time, "sleep", side_effect=leave_during_countdown):
                 with self.assertRaises(ConnectionError):
                     host.countdown()
-            other.result(timeout=3)
+        self.assertIn("Starting in 3...", self.output.getvalue())
         self.assertNotIn("Starting Orbitals!", self.output.getvalue())
 
     def test_wrong_stage_cannot_approve(self):

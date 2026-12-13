@@ -36,4 +36,6 @@ Run the automated checks from the repository root with the project compiler on P
 python -B -m unittest discover -v -s tests/native_lan -p "test*.py"
 ```
 
-The Windows run passed 50 checks including the optional installed SDK test. In a separate test, two launcher processes used loopback broadcast, matched pairing numbers and game keys, ran the actual UDP check, then completed the countdown. At the gameplay boundary each invoked a second installed SDK check to verify the new session. No second full game ran during this test. Two physical PCs, VPN discovery, Linux and full gameplay through this new launcher still need testing.
+The Windows suite passed 55 checks including the optional installed SDK test. In a separate test, two launcher processes used loopback broadcast, matched pairing numbers and game keys, ran the actual UDP check, then completed the countdown. At the gameplay boundary each invoked a second installed SDK check to verify the new session.
+
+The [two-PC Windows test](LAN_WORLD_WAIT.md#two-pc-test-on-windows) used the lobby with a laptop host and a desktop client. Both reports ended in the same eight-character ID. The opening cutscene started together and the desktop returned to the launcher after the host left the game. VPN discovery, Windows–Linux pairing and later levels remain unverified in this build.

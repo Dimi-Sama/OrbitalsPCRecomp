@@ -62,7 +62,22 @@ A Windows diagnostic run used one game, a separate local save copy, muted audio 
 
 On the final build the network fixture delayed the peer by 13 seconds after receiving local readiness. The laptop submitted the first draw at 103.94 s, detected visible pixels at 106.96 s and held that image for 13,049 ms. All 53 samples during this hold showed frame 5,548 and an unchanged guest clock. Release and visible-image submission both logged at 120.01 s. S01 was visible after release and the diagnostic game exited normally. The distribution build excludes the diagnostic peer and clock logging.
 
-The Windows suite passed 55 checks, including a synthetic two-second black interval, a brief flash, cancellation on stale peer status and the installed SDK check. Paired launchers on loopback agreed on the report ID and passed the SDK connection checks. Two real displays, dialogue timing, level changes, host menu exit, VPN and cross-platform play still require a test on this revision.
+The Windows suite passed 55 checks, including a synthetic two-second black interval, a brief flash, cancellation on stale peer status and the installed SDK check. Paired launchers on loopback agreed on the report ID and passed the SDK connection checks.
+
+### Two-PC test on Windows
+
+The [follow-up test on two physical PCs](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/67#issuecomment-7681752416) used Full 1.0.5 and the Story Sync build at `21aa30a`. The player reported that the opening cutscene started together on both screens. The paired reports show one loading transition, with no timeout, fallback or receive queue overflow.
+
+| Local measurement | Laptop host (NVMe) | Desktop client (HDD) |
+| --- | ---: | ---: |
+| Loading detection to release | 35.638 s | 37.227 s |
+| First movie submission to visible scene detection | 3.03 s | 3.03 s |
+| Presenter wait before showing the scene | 1 ms | 24 ms |
+| Peak queued datagrams | 44 of 64 | 7 of 64 |
+
+The laptop had already waited 1,053 ms for the movie request and 145 ms for the first draw. Each machine measures its own waits. The reports cannot establish the exact difference between the two displays.
+
+When the host returned to the menu, the desktop logged the session end and returned to the launcher 1.52 seconds later. Both games exited with code 0. Dialogue timing, later levels, checkpoint restarts, VPN and Windows–Linux play still need separate tests with these changes.
 
 ## Playback update evidence
 
@@ -78,4 +93,4 @@ Windows x64, Full 1.0.5, build ID `d6efcc0a51c1c792e1a83d986077ce97`. All 39 aut
 
 One instrumented game ran a scripted local split-screen start with a delayed test peer. The diagnostic runtime established its test session with the SDK probe and recorded the game clock and frame number during waits. With long waits enabled, the S01 read paused for 20,028 ms at frame 5389. The game paused again for 24,047 ms at frame 5413. The combined loading time was 52,432 ms. Both counters stayed fixed at every sample within each hold. The opening movie was visible after release. Audio was muted for this run. The shipped runtime excludes that diagnostic setup.
 
-Two full games on separate machines still need to verify these waits, dialogue, subsequent checkpoints and any networking timeouts. There is no Windows–Linux or VPN gameplay result for this mode yet.
+The [later two-PC run](#two-pc-test-on-windows) covers the opening and host menu exit. The long waits above used a simulated peer.
