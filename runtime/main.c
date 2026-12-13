@@ -14,6 +14,7 @@
 #endif
 const char* g_runtime_version=SWR_RUNTIME_VERSION;
 #include "rt.h"
+#include "native_lan.h"
 #include "audio.h"
 #include "orbitals_buttons.h"
 #include <stdatomic.h>
@@ -248,6 +249,9 @@ static void ini_apply(const char* k, const char* v){
       long height=strtol(v,&end,10);
       g_opt_display_h= !*end && (height==1440 || height==1620 || height==1800 || height==2160)? (int)height : 0;
       g_opt_display_w=g_opt_display_h*16/9;
+      if(!strcmp(v,"1280x800")){ g_opt_display_w=1280; g_opt_display_h=800; }
+      if(!strcmp(v,"1920x1200")){ g_opt_display_w=1920; g_opt_display_h=1200; }
+      if(!strcmp(v,"2560x1600")){ g_opt_display_w=2560; g_opt_display_h=1600; }
       if(!strcmp(v,"2560x1080")){ g_opt_display_w=2560; g_opt_display_h=1080; }
       if(!strcmp(v,"3440x1440")){ g_opt_display_w=3440; g_opt_display_h=1440; }
       if(!strcmp(v,"3840x1080")){ g_opt_display_w=3840; g_opt_display_h=1080; }
@@ -343,7 +347,7 @@ typedef struct { const char* title; const IniOpt* o; } IniSec;
 
 static const IniOpt INI_DISPLAY[]={
   {"docked","0","1 = TV mode (1920x1080 / 1600x900 games), 0 = handheld mode (1280x720)"},
-  {"display_resolution","0","TV resolution: 0 = default, 1440 / 1620 / 1800 / 2160 = 16:9, 2560x1080 / 3440x1440 / 3840x1080 / 5120x1440 = experimental ultrawide"},
+  {"display_resolution","0","TV resolution: 0 = default, 1440 / 1620 / 1800 / 2160 = 16:9, 1280x800 / 1920x1200 / 2560x1600 = 16:10, 2560x1080 / 3440x1440 / 3840x1080 / 5120x1440 = experimental ultrawide"},
   {"fov","100","Gameplay field of view in percent of the game's own: 70 to 150 (also in the F10 menu)"},
   {"ultrawide_fov","1","Wider than 16:9 (display_resolution): 1 = keep the vertical view and show more at the sides, 0 = the game's own (crops top and bottom)"},
   {"fullscreen","1","1 = start in fullscreen (F11 or Alt+Enter toggles it in game)"},
@@ -624,6 +628,7 @@ int swr_main(int argc, char** argv){
     const char* value=separator+1;
     backend_ini(key,value);
     if(!strcmp(key,"docked")) g_opt_docked=atoi(value);
+    if(!strcmp(key,"display_resolution")) ini_apply(key,value);
     if(!strcmp(key,"fps_limit")){
       g_opt_fps=atoi(value);
       if(g_opt_fps!=30 && g_opt_fps<60 && g_opt_fps!=0) g_opt_fps=60;
@@ -651,6 +656,9 @@ int swr_main(int argc, char** argv){
   if(g_mod->init) g_mod->init(&g_rtapi);
   load_hints();
   if(loader_load()) fatal("Could not load the game executables from %sexefs/",g_datadir);
+#ifdef _WIN32
+  if (argc==2 && !strcmp(argv[1],"--check-lan")) return native_lan_check();
+#endif
   orbitals_scene_init();
   { /* npdm SystemResourceSize; newer SDKs only init their VM allocator when > 0 */
     extern u64 g_sysres_size; char q[1200]; snprintf(q,sizeof q,"%sexefs/main.npdm",g_datadir); FILE* f=fopen(q,"rb");
@@ -660,6 +668,9 @@ int swr_main(int argc, char** argv){
   for(u32 i=0;i<g_mod->nmods;i++) orbitals_buttons_install(&g_mod->mods[i]);
   gpu_init();
   { extern void hle_install(void); hle_install(); }
+#ifdef _WIN32
+  if (!native_lan_install()) fatal("Native LAN initialization failed. See the runtime log for details.");
+#endif
   { extern void orbitals_camera_install(void); orbitals_camera_install(); }
   video_init(g_mod->title? g_mod->title : g_exename);
   { extern void plat_prof_start(int); if(g_opt_prof){ plat_prof_start(0); LOG("profile: active (profile.txt every 10 s)\n"); } }
@@ -669,6 +680,9 @@ int swr_main(int argc, char** argv){
   u64 next=plat_ns(); int tick=0;
   while(!g_quit){
     video_poll(); hid_update(); vsync_tick_vt(); orbitals_scene_poll();
+#ifdef _WIN32
+    native_lan_tick();
+#endif
 #if defined(SWR_RECORD_AUDIO)
     {extern void rec_watchdog(void); rec_watchdog(); }
 #endif
@@ -696,6 +710,9 @@ int swr_main(int argc, char** argv){
     next+=16666667ull; u64 now=plat_ns(); if(next>now) plat_sleep_ns((i64)(next-now)); else if(now-next>100000000ull) next=now;
   }
   hid_rumble_stop();
+#ifdef _WIN32
+  native_lan_stop();
+#endif
   save_hints(); { extern void gpu_gl_rec_finish(void); gpu_gl_rec_finish(); } LOG("Exit.\n"); fflush(NULL);
 #if defined(_WIN32)
   TerminateProcess(GetCurrentProcess(),0);   /* don't join the guest threads */
