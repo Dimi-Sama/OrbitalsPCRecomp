@@ -5,4 +5,5 @@ int native_lan_install(void);
 int native_lan_check(void);
 void native_lan_tick(void);
 void native_lan_stop(void);
+void native_lan_story_read(unsigned movie);
 #endif

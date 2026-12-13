@@ -302,7 +302,7 @@ static void test_card(LoadWatch *watch, int loading, u64 now) {
 
 /* Use the real detector, UDP and SDK send/receive callbacks. Exchange
    game bytes even while gated. Only the display samples and timings are fixtures. */
-static int test_travel_pair(int mixed) {
+static int test_travel_pair(int mixed, int world) {
     assert(native_lan_install() && active);
     int host=link_state.role==1;
     LoadWatch watch={0};
@@ -314,9 +314,20 @@ static int test_travel_pair(int mixed) {
     write_address(a,16,peer_ip,7777);
     u64 start=plat_ns()/1000000, base=0, released=0, next=0;
     int round=0, state=0, held=0, waited=0, read_held=0;
+    u64 frozen=0;
+    int movie_sent=0, movie_seen=0, game_seen=0;
     while (plat_ns()/1000000-start<9000) {
         u64 now=plat_ns()/1000000;
         native_lan_tick();
+        if (world && lan_guest_held()) {
+            if (!frozen) frozen=lan_play_clock();
+            assert(frozen==lan_play_clock());
+            if (link_state.held==WAIT_MOVIE) movie_seen=1;
+            if (link_state.held==WAIT_WORLD) game_seen=1;
+            plat_sleep_ns(5000000);
+            continue; /* no guest read/write progress while parked */
+        }
+        frozen=0;
         if (now>=next) {
             gw32(a+32,123456);
             check_call(SEND_TO,fd,a+32,4,0,a,16);
@@ -332,15 +343,21 @@ static int test_travel_pair(int mixed) {
         if (lan_load_gate()==1) held=1;
         if (lan_load_gate()==2) waited=1;
         int fast=host==!round;
+        if (world && state==1 && !movie_sent && now-base>=(fast ? 450 : 780)) {
+            movie_sent=1;
+            lan_begin_movie(1+round);
+            continue;
+        }
         if (!state && now-base>=200) {
             test_card(&watch,1,now);
             state=1;
-        } else if (state==1 && now-base>=(fast?700:1200)) {
+        } else if (state==1 && now-base>=(world ? (fast?1000:1400) : (fast?700:1200))) {
             test_card(&watch,0,now);
             state=2;
-        } else if (state==2 && now-base>=1500) {
+        } else if (state==2 && now-base>=(world?1900:1500)) {
             if (!mixed) {
-                assert(held && waited && read_held && !lan_load_gate());
+                if (world && fast) assert(movie_seen && game_seen);
+                assert(held && (world || waited) && read_held && !lan_load_gate());
                 assert(released);
                 if (fast) assert(released && released-base>=1050);
             }
@@ -350,20 +367,84 @@ static int test_travel_pair(int mixed) {
             }
             round=1; base=now; released=0;
             held=waited=read_held=state=0;
+            movie_sent=movie_seen=game_seen=0;
         }
-        if (waited && link_state.transition.local.phase==TR_RELEASE && !released) released=now;
+        if (state==2 && (world || waited) && link_state.transition.local.phase==TR_RELEASE && !released) released=now;
         plat_sleep_ns(5000000);
     }
     native_lan_stop();
     return 4;
 }
 
+static void test_world(void) {
+    const char *name="/Orbitals/Content/Movies/Cutscenes/bk2/BK2_Orbitals_S01_Animatics.bk2";
+    assert(lan_story_id(name)==1);
+    assert(!lan_story_id("/Orbitals/Content/Movies/UI/Star_Entrance_NoVig.bk2"));
+    assert(!lan_story_id("/Orbitals/Content/Movies/Movie_Startup_Logos.bk2"));
+    assert(!lan_story_id("/Orbitals/Content/Movies/Cutscenes/bk2/BK2_Orbitals_S99_Animatics.bk2.tmp"));
+    LanClock c={0};
+    lan_clock_set(&c,1,100);
+    assert(lan_clock_adjust(&c,800)==100);
+    lan_clock_set(&c,0,900);
+    assert(lan_clock_adjust(&c,1000)==200);
+    lan_clock_set(&c,1,1200);
+    assert(lan_clock_adjust(&c,1300+LAN_PARK_NS)==500);
+    lan_clock_set(&c,0,1400+LAN_PARK_NS);
+    assert(lan_clock_adjust(&c,1450+LAN_PARK_NS)==650);
+    assert(native_lan_install() && active && lan_world_enabled());
+    int fd=check_call(OPEN_SOCKET,2,2,17,0,0,0);
+    write_address(256,16,local_ip,7777);
+    assert(!check_call(BIND_SOCKET,fd,256,16,0,0,0));
+    LanLink *l=&link_state;
+    l->remote=l->local^1;
+    l->ready=l->game_tx=l->game_rx=1;
+    u64 now=plat_ns()/1000000;
+    lan_load_card(1);
+    transition_tick(l,now);
+    lan_begin_movie(1);
+    assert(!lan_guest_held()); /* no remote match */
+    tr_observe(&l->transition,(LanStatus){7,1,TR_LOADING},1,now);
+    transition_tick(l,now);
+    lan_begin_movie(1);
+    assert(lan_guest_held() && l->held==WAIT_MOVIE);
+    u64 frozen=lan_play_clock();
+    plat_sleep_ns(25000000);
+    assert(lan_play_clock()==frozen);
+    /* Grow a wrapped socket FIFO while no game thread can dequeue. */
+    Endpoint *s=sockets+fd;
+    s->head=47;
+    for (unsigned i=0;i<140;i++) {
+        u8 value=(u8)i;
+        enqueue(7777,7777,&value,1);
+    }
+    assert(s->capacity==256 && s->count==140 && !queue_full);
+    for (int i=0;i<140;i++) assert(s->queue[(s->head+i)%s->capacity].bytes[0]==i);
+    l->peer_movie=2;
+    l->peer_movie_load=7;
+    transition_tick(l,plat_ns()/1000000);
+    assert(l->transition.local.phase==TR_CANCEL && !lan_guest_held());
+    plat_sleep_ns(25000000);
+    assert(lan_play_clock()>frozen);
+    now=plat_ns()/1000000;
+    tr_observe(&l->transition,(LanStatus){8,2,TR_LOADING},2,now);
+    lan_load_card(1);
+    transition_tick(l,now);
+    lan_load_card(-1);
+    transition_tick(l,now);
+    assert(lan_guest_held() && l->held==WAIT_WORLD);
+    disconnect_peer(l);
+    assert(!lan_guest_held() && !lan_load_gate());
+    native_lan_stop();
+}
+
 int main(int argc,char **argv) {
     assert(argc==2);
     if (!strcmp(argv[1],"transition")) { test_transition(); return 0; }
     if (!strcmp(argv[1],"status")) { test_transition_wire(); return 0; }
-    if (!strcmp(argv[1],"travel")) return test_travel_pair(0);
-    if (!strcmp(argv[1],"mixed")) return test_travel_pair(1);
+    if (!strcmp(argv[1],"travel")) return test_travel_pair(0,0);
+    if (!strcmp(argv[1],"mixed")) return test_travel_pair(1,0);
+    if (!strcmp(argv[1],"world")) return test_travel_pair(0,1);
+    if (!strcmp(argv[1],"clock")) { test_world(); return 0; }
     if (!strcmp(argv[1],"pair")) return native_lan_check();
     if (!strcmp(argv[1],"sdk")) { test_sdk(); return 0; }
     if (!strcmp(argv[1],"wrong")) {

@@ -213,6 +213,10 @@ class LaunchTests(unittest.TestCase):
             event = "[  12.34] LAN: load 3 peer 4 release elapsed 2420 ms wait 570 ms"
             log.write_text(event + "\n" + event + " private\n[ 12.35] LAN: key private\n"
                            "[ 13.42] [vk] loading card start present 771 at 10100 ms\n"
+                           "[ 13.43] LAN: world 3 holding movie story 1\n"
+                           "[ 13.44] LAN: world 3 resume movie after 10 ms\n"
+                           "[ 13.45] LAN: world 3 holding game story 1 private\n"
+                           "[ 13.46] LAN: load 3 peer 4 cancel elapsed 5301 ms wait 4000 ms - peer status expired\n"
                            "[ 15.00] LAN: queue peak 7/64, full 0, no endpoint 2, wrong source 0, "
                            "discarded on disconnect 0\n")
             launch.save_transition_report(log, "host", 0)
@@ -222,7 +226,10 @@ class LaunchTests(unittest.TestCase):
             self.assertIn("loading card start", text)
             self.assertIn("queue peak", text)
             self.assertNotIn("private", text)
-            self.assertEqual(len(text.splitlines()), 4)
+            self.assertIn("holding movie story 1", text)
+            self.assertIn("resume movie after 10 ms", text)
+            self.assertIn("peer status expired", text)
+            self.assertEqual(len(text.splitlines()), 7)
 
     def test_loading_menu_opt_in(self):
         with mock.patch.object(launch, "build_id", return_value=launch.FULL_BUILD), \
@@ -230,6 +237,15 @@ class LaunchTests(unittest.TestCase):
                 mock.patch("builtins.input", side_effect=["5", "127.0.0.2"]), redirect_stdout(io.StringIO()):
             launch.menu(sync_loads=True)
             self.assertTrue(run.call_args.args[0].sync_loads)
+            self.assertFalse(run.call_args.args[0].wait_world)
+
+    def test_world_wait_menu_opt_in(self):
+        with mock.patch.object(launch, "build_id", return_value=launch.FULL_BUILD), \
+                mock.patch.object(launch, "launch", return_value=0) as run, \
+                mock.patch("builtins.input", side_effect=["4", "127.0.0.1"]), redirect_stdout(io.StringIO()):
+            launch.menu(wait_world=True)
+            self.assertTrue(run.call_args.args[0].wait_world)
+            self.assertEqual(run.call_args.args[0].role, "join")
 
     def test_slow_client_and_one_way_traffic(self):
         progress = launch.JoinProgress(False)
@@ -401,6 +417,7 @@ class LinkTests(unittest.TestCase):
                         SWR_LAN_KEY=secrets.token_hex(16), SWR_LAN_BIND="127.0.0.1",
                         SWR_LAN_PEER="127.0.0.2")
         self.env.pop("SWR_NO_HLE", None)
+        self.env.pop("SWR_LAN_WAIT_WORLD", None)
 
     def run_case(self, case, **kwargs):
         result = subprocess.run([self.exe, case], env=dict(self.env, **kwargs), capture_output=True,
@@ -468,7 +485,7 @@ class LinkTests(unittest.TestCase):
             self.assertEqual(p.returncode, 0, stderr)
             self.assertEqual(result.returncode, 0, result.stderr)
             for text in (stderr, result.stderr):
-                self.assertEqual("peer authenticated" in text, case in ("pair", "travel", "mixed"))
+                self.assertEqual("peer authenticated" in text, case in ("pair", "travel", "mixed", "world"))
                 self.assertNotIn(self.env["SWR_LAN_KEY"], text)
 
     def test_two_processes(self):
@@ -487,6 +504,17 @@ class LinkTests(unittest.TestCase):
     def test_sync_disabled_on_one_peer(self):
         self.env["SWR_LAN_SYNC"] = "1"
         self.run_pair("mixed", SWR_LAN_SYNC="0")
+
+    def test_world_time_movie_queue_and_disconnect(self):
+        self.run_case("clock", SWR_LAN_SYNC="1", SWR_LAN_WAIT_WORLD="1")
+
+    def test_park_and_resume_movie_and_game_in_both_orders(self):
+        self.env.update(SWR_LAN_SYNC="1", SWR_LAN_WAIT_WORLD="1")
+        self.run_pair("world")
+
+    def test_control_only_peer_cannot_trigger_world_hold(self):
+        self.env.update(SWR_LAN_SYNC="1", SWR_LAN_WAIT_WORLD="1")
+        self.run_pair("mixed", SWR_LAN_WAIT_WORLD="0")
 
     def test_wrong_secret(self):
         self.run_pair("wrong", SWR_LAN_KEY=secrets.token_hex(16))

@@ -1,5 +1,7 @@
 # Experimental native LAN on Windows and Linux
 
+**Experimental game and cutscene wait** · [Pause the game clock during paired loads](LAN_WORLD_WAIT.md) with `--wait-world` on both PCs. Use this separately from the controls-only test below.
+
 **Optional loading test** · [Coordinate controls while both games load, collect reports and test another transition](LAN_TRANSITIONS.md). Start both launchers with `--sync-loads`. Ordinary LAN and offline launches keep their existing behavior.
 
 **For maintainers** · [How Play Local enters a network session, what the two PCs recorded, and why loading can finish at different times](NATIVE_LAN_INTEGRATION.md).

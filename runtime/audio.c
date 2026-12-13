@@ -6,6 +6,7 @@
 #include "audio.h"
 #include "audio_limit.h"
 #include "audio_queue.h"
+#include "lan_link.h"
 #include <math.h>
 #include <limits.h>
 #if defined(_WIN32)
@@ -184,7 +185,9 @@ static void audio_output_worker(void* unused){
     u64 now=plat_ns();
     if(now<next){ u64 left=next-now; plat_sleep_ns((i64)(left>1000000?1000000:left)); continue; }
     float pcm[SWR_AUDIO_FRAMES*2];
-    pm_lock(&queue_lock); swr_aq_render(&output_queue,pcm,SWR_AUDIO_FRAMES,g_opt_audio_slowdown);
+    pm_lock(&queue_lock);
+    if(lan_guest_held()) memset(pcm,0,sizeof pcm);
+    else swr_aq_render(&output_queue,pcm,SWR_AUDIO_FRAMES,g_opt_audio_slowdown);
     unsigned queued=output_queue.count; double rate=output_queue.rate;
     u64 skipped=output_queue.skipped, underruns=output_queue.underrun_frames, waits=output_queue.producer_waits;
     pm_unlock(&queue_lock);

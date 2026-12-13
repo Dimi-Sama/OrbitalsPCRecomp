@@ -17,6 +17,7 @@
 #include "lan_link.h"
 
 #include "lan_transition.h"
+#include "lan_world.h"
 enum { HELLO=1, CONFIRM, DATA, BYE, TRANSITION, HEADER=36, MAC=32, STATUS_SIZE=12 };
 #ifdef _WIN32
 typedef SOCKET LanSocket;
@@ -42,9 +43,51 @@ typedef struct {
     u64 local, remote, sent, high, window, last_rx, next_ping;
     int ready, sync_enabled, game_tx, game_rx, rx_pending;
     LanTransition transition;
+    int world, held;
+    u8 movie, peer_movie;
+    u32 peer_movie_load;
 } LanLink;
 static LanLink link_state = {.sock=INVALID_SOCKET};
 static int card_edge, input_gate;
+static LanClock play_clock;
+static int world_enabled;
+
+int lan_world_enabled(void) {
+    return __atomic_load_n(&world_enabled,__ATOMIC_ACQUIRE);
+}
+
+uint64_t lan_play_clock(void) {
+    return lan_clock_adjust(&play_clock,plat_ns());
+}
+
+int lan_guest_held(void) {
+    uint64_t began=__atomic_load_n(&play_clock.began,__ATOMIC_ACQUIRE);
+    return began && lan_elapsed(began,plat_ns())<LAN_PARK_NS;
+}
+
+void lan_guest_checkpoint(void) {
+    while (lan_guest_held()) plat_sleep_ns(2000000);
+}
+
+enum { RUN_GAME, WAIT_MOVIE, WAIT_WORLD };
+
+static void set_world_hold(LanLink *l, int reason) {
+    if (l->held==reason) return;
+    u64 now=plat_ns();
+    if (l->held) {
+        u64 start=__atomic_load_n(&play_clock.began,__ATOMIC_RELAXED);
+        lan_clock_set(&play_clock,0,now);
+        LOG("LAN: world %u resume %s after %llu ms\n",l->transition.local.id,
+            l->held==WAIT_MOVIE ? "movie" : "game",
+            (unsigned long long)(lan_elapsed(start,now)/1000000));
+    }
+    l->held=reason;
+    if (reason) {
+        lan_clock_set(&play_clock,1,now);
+        LOG("LAN: world %u holding %s story %u\n",l->transition.local.id,
+            reason==WAIT_MOVIE ? "movie" : "game",l->movie);
+    }
+}
 
 uint32_t lan_rx_stamp(void) {
     LanStatus a=link_state.transition.local;
@@ -65,6 +108,9 @@ int lan_load_gate(void) {
 }
 
 static void reset_transition(LanLink *l) {
+    set_world_hold(l,RUN_GAME);
+    l->movie=l->peer_movie=0;
+    l->peer_movie_load=0;
     l->transition=(LanTransition){0};
     l->game_tx=l->game_rx=l->rx_pending=0;
     lan_load_card(0);
@@ -179,6 +225,8 @@ int lan_open(int host, u32 *local, u32 *remote) {
     l->role=host?1:2;
     const char *sync=getenv("SWR_LAN_SYNC");
     l->sync_enabled=sync && !strcmp(sync,"1");
+    const char *world=getenv("SWR_LAN_WAIT_WORLD");
+    l->world=l->sync_enabled && world && !strcmp(world,"1");
     reset_transition(l);
     from.sin_port=to.sin_port=htons((u16)port);
     int error=open_socket(l,&from,&to);
@@ -196,6 +244,8 @@ int lan_open(int host, u32 *local, u32 *remote) {
         lan_close();
         return 0;
     }
+    __atomic_store_n(&world_enabled,l->world,__ATOMIC_RELEASE);
+    if (l->world) LOG("LAN: cooperative world wait enabled\n");
     *local=from.sin_addr.s_addr;
     *remote=to.sin_addr.s_addr;
     LOG("LAN: v2 %s on UDP %lu, waiting for authenticated peer\n",host?"host":"join",port);
@@ -247,19 +297,41 @@ static void transition_tick(LanLink *l, u64 now) {
     int edge=__atomic_exchange_n(&card_edge,0,__ATOMIC_ACQ_REL);
     if (!l->game_tx || !l->game_rx) return;
     LanStatus old=t->local;
+    if (edge==1) {
+        set_world_hold(l,RUN_GAME);
+        l->movie=0;
+    }
     const char *reason=tr_step(t,l->role==1,now,edge,l->rx_pending);
+    if (l->world) {
+        /* In this mode readiness is the local card exit. Requiring another
+           game read here would deadlock two parked guest threads. */
+        if (t->local.phase==TR_CLEAR)
+            reason=tr_step(t,l->role==1,now,0,1);
+        int paired=tr_gate(t)!=0;
+        int same=t->peer.id==t->local.match && t->peer.match==t->local.id;
+        unsigned other=same && l->peer_movie_load==t->peer.id ? l->peer_movie : 0;
+        if (paired && l->held && !lan_guest_held()) reason="world timeout";
+        if (paired && l->movie && other && other!=l->movie) reason="story mismatch";
+        if (reason) t->local.phase=TR_CANCEL;
+        int hold=RUN_GAME;
+        if (tr_gate(t)==2) hold=WAIT_WORLD;
+        else if (tr_gate(t)==1 && l->movie && !other &&
+                 !(same && t->peer.phase>=TR_CLEAR)) hold=WAIT_MOVIE;
+        set_world_hold(l,hold);
+    }
     l->rx_pending=0;
     LanStatus a=t->local;
     if (old.id!=a.id || old.match!=a.match || old.phase!=a.phase) {
         static const char *names[]={"idle","loading","cleared","traffic","release","cancel"};
-        LOG("LAN: load %u peer %u %s elapsed %llu ms wait %llu ms%s%s\n",a.id,a.match,names[a.phase],
+        const char *phase=l->world && a.phase==TR_READY ? "ready" : names[a.phase];
+        LOG("LAN: load %u peer %u %s elapsed %llu ms wait %llu ms%s%s\n",a.id,a.match,phase,
             (unsigned long long)(now-t->started),(unsigned long long)(t->cleared ? now-t->cleared : 0),
             reason ? " - " : "",reason ? reason : "");
         __atomic_store_n(&input_gate,tr_gate(t),__ATOMIC_RELEASE);
         t->next_send=0;
     }
     if (now>=t->next_send) {
-        u8 body[STATUS_SIZE]={1,a.phase,0,0};
+        u8 body[STATUS_SIZE]={l->world ? 2 : 1,a.phase,l->movie,0};
         memcpy(body+4,&a.id,4);
         memcpy(body+8,&a.match,4);
         transmit(TRANSITION,0,0,body,sizeof body);
@@ -267,6 +339,17 @@ static void transition_tick(LanLink *l, u64 now) {
            imposing delivery or ordering rules on the game's UDP stream. */
         t->next_send=now+((tr_active(a.phase) || tr_active(t->peer.phase)) ? 150 : 1000);
     }
+}
+
+/* Called under the LAN lock, outside the RomFS lock. The reader waits
+   only after returning to the caller and releasing the LAN lock. */
+void lan_begin_movie(unsigned movie) {
+    LanLink *l=&link_state;
+    if (!l->world || !l->ready || !movie || movie>99 || l->movie ||
+        tr_gate(&l->transition)!=1) return;
+    l->movie=(u8)movie;
+    l->transition.next_send=0;
+    transition_tick(l,plat_ns()/1000000);
 }
 
 static void disconnect_peer(LanLink *l) {
@@ -321,11 +404,16 @@ static void accept_packet(LanLink *l, u8 *b, int len, u64 now, LanReceive receiv
     }
     if (b[4]==TRANSITION) {
         const u8 *body=b+HEADER;
-        if (!l->ready || echo!=l->local || src || dst || body[0]!=1 || body[2] || body[3]) return;
+        if (!l->ready || echo!=l->local || src || dst || body[3]) return;
+        /* Never park against a controls-only peer or a different extension. */
+        if (body[0]!=(l->world ? 2 : 1) || body[2]>(l->world ? 99 : 0)) return;
         LanStatus p={.phase=body[1]};
         memcpy(&p.id,body+4,4);
         memcpy(&p.match,body+8,4);
-        if (!tr_valid(p) || !new_sequence(l,seq)) return;
+        if (!tr_valid(p) || (body[2] && !p.match) || !new_sequence(l,seq)) return;
+        if (seq<=l->transition.last_seq) return;
+        l->peer_movie=body[2];
+        l->peer_movie_load=p.id;
         if (!l->transition.last_seq) LOG("LAN: peer supports loading coordination\n");
         tr_observe(&l->transition,p,seq,now);
         return; /* Loading status alone cannot keep an expired connection alive. */
@@ -372,6 +460,7 @@ int lan_poll(LanReceive receive) {
 
 void lan_close(void) {
     LanLink *l=&link_state;
+    __atomic_store_n(&world_enabled,0,__ATOMIC_RELEASE);
     if (l->ready) transmit(BYE,0,0,NULL,0);
     reset_transition(l);
 #ifdef _WIN32

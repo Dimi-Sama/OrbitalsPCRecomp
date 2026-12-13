@@ -513,8 +513,11 @@ SYNC_EVENT = re.compile(
     r"unavailable, allocation failed|(?:start|end|gap) present \d+ at \d+ ms)"
     r"|LAN: (?:peer supports loading coordination|peer disconnected, resetting session|"
     r"peer authenticated \(gameplay connection pending\)|"
-    r"load \d+ peer \d+ (?:loading|cleared|traffic|release|cancel) elapsed \d+ ms wait \d+ ms"
-    r"(?: - (?:lost observation|load timeout|wait timeout|peer status expired|peer moved on|unpaired card))?|"
+    r"cooperative world wait enabled|world \d+ holding (?:game|movie) story \d+|"
+    r"world \d+ resume (?:game|movie) after \d+ ms|"
+    r"load \d+ peer \d+ (?:loading|cleared|traffic|ready|release|cancel) elapsed \d+ ms wait \d+ ms"
+    r"(?: - (?:lost observation|load timeout|wait timeout|peer status expired|peer moved on|"
+    r"unpaired card|world timeout|story mismatch|id exhausted))?|"
     r"queue peak \d+/\d+, full \d+, no endpoint \d+, wrong source \d+, discarded on disconnect \d+|"
     r"stopped, guest datagrams sent \d+ received \d+))")
 
@@ -538,7 +541,7 @@ def save_transition_report(log, role, code):
 
 
 def run_game(command, exe, env, host, frames="game"):
-    log = exe.with_name("Orbitals.log") if exe.stem == "Orbitals_Sync" else exe.with_suffix(".log")
+    log = exe.with_name("Orbitals.log") if exe.stem in ("Orbitals_Sync", "Orbitals_Wait") else exe.with_suffix(".log")
     # The runtime truncates this file on startup. Keep one log for troubleshooting
     # and prevent a previous session from triggering the current status messages.
     if log.is_file():
@@ -568,7 +571,7 @@ def run_game(command, exe, env, host, frames="game"):
             *lines, partial = (partial + data).split(b"\n")
             now = time.monotonic()
             for line in lines:
-                if b"LAN: load " in line or b"LAN: peer supports loading" in line:
+                if b"LAN: load " in line or b"LAN: world " in line or b"LAN: peer supports loading" in line:
                     event = line.decode(errors="replace").strip()
                     if SYNC_EVENT.fullmatch(event):
                         print(event, flush=True)
@@ -605,11 +608,15 @@ def launch(args):
         with start_game([str(exe), "--renderer=vulkan"], exe, env, args.frames) as proc:
             return proc.wait()
     local, peer = addresses(args.peer, args.bind, args.port)
-    if getattr(args, "sync_loads", False):
+    world = getattr(args, "wait_world", False) or env.get("SWR_LAN_WAIT_WORLD") == "1"
+    if world:
+        env["SWR_LAN_WAIT_WORLD"] = "1"
+    if world or getattr(args, "sync_loads", False):
         env["SWR_LAN_SYNC"] = "1"
     if env.get("SWR_LAN_TEST_SIDECAR") == "1":
-        exe = exe.with_name("Orbitals_Sync" + EXE_SUFFIX).resolve(strict=True)
-    stem = "Orbitals" if exe.stem == "Orbitals_Sync" else exe.stem
+        sidecar = "Orbitals_Wait" if world else "Orbitals_Sync"
+        exe = exe.with_name(sidecar + EXE_SUFFIX).resolve(strict=True)
+    stem = "Orbitals" if exe.stem in ("Orbitals_Sync", "Orbitals_Wait") else exe.stem
     data = exe.with_name(stem + "_data")
     identity = build_id(data)
     check_build(identity, args.role, args.check)
@@ -617,7 +624,13 @@ def launch(args):
     if env.get("SWR_LAN_SYNC") == "1" and not args.check:
         if b"SWR_LAN_SYNC" not in markers:
             raise ValueError("Rebuild the runtime with LAN loading support first.")
-        print("Automatic LAN loading test enabled. LAN WAIT means controls are held.", flush=True)
+        if world:
+            if b"SWR_LAN_WAIT_WORLD" not in markers:
+                raise ValueError("This version lacks the experimental game and movie wait.")
+            print("World wait enabled. Use the same mode on both PCs. A still picture during a wait is expected.",
+                  flush=True)
+        else:
+            print("Automatic LAN loading test enabled. LAN WAIT means controls are held.", flush=True)
     if b"--check-lan" not in markers:
         raise ValueError("This runtime lacks the LAN extension. Rebuild it from the fork first.")
     if not exe.with_name(stem + "_code" + CODE_SUFFIX).is_file():
@@ -646,7 +659,7 @@ def launch(args):
         return code
 
 
-def menu(frames="game", display="game", sync_loads=False):
+def menu(frames="game", display="game", sync_loads=False, wait_world=False):
     identity = build_id(GAME.with_name("Orbitals_data"))
     edition = "Friend's Pass" if identity == PASS_BUILD else "Full" if identity == FULL_BUILD else "Unknown"
     print(f"\nOrbitals 1.0.5  |  {edition}  |  Experimental LAN\nSwitchRecomp by MZ Labs\n")
@@ -691,7 +704,7 @@ def menu(frames="game", display="game", sync_loads=False):
             peer = input("Other PC's LAN, Radmin or Tailscale IPv4 address: ").strip()
             return launch(argparse.Namespace(role=role, peer=peer, exe=GAME, bind=None,
                                              check=choice in ("2", "3"), port=47015, frames=frames, display=display,
-                                             sync_loads=sync_loads))
+                                             sync_loads=sync_loads, wait_world=wait_world))
 
 
 def main():
@@ -705,6 +718,8 @@ def main():
     sync_args = argparse.ArgumentParser(add_help=False)
     sync_args.add_argument("--sync-loads", action="store_true",
                            help="coordinate controls during paired Vulkan loading screens")
+    sync_args.add_argument("--wait-world", action="store_true",
+                           help="experimental cooperative game and movie waits during paired loads")
     sub.add_parser("menu", help="interactive LAN launcher", parents=[frame_args, sync_args])
     offline = sub.add_parser("offline", help="start without LAN", parents=[frame_args])
     offline.add_argument("--exe", type=Path, default=GAME)
@@ -723,7 +738,7 @@ def main():
         return 0
     try:
         if args.role == "menu":
-            return menu(args.frames, args.display, args.sync_loads)
+            return menu(args.frames, args.display, args.sync_loads, args.wait_world)
         return launch(args)
     except (OSError, ValueError, EOFError) as error:
         print(error, file=sys.stderr)

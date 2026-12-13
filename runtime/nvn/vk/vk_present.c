@@ -525,7 +525,9 @@ static int load_prepare(frame_t *f, VkRect2D rect) {
     if (!g_p.load_enabled) return 0;
     uint64_t now = now_ns();
     if (now < g_p.load_next) return 0;
-    g_p.load_next = now + 125000000ull;
+    // Once a pair is loading, narrow the exit detection delay. Other scenes
+    // keep the cheap 8 Hz scan. The frame fence still determines readback time.
+    g_p.load_next = now + (lan_world_enabled() && g_p.load_state.active ? 32000000ull : 125000000ull);
     unsigned w = rect.extent.width * 2 / 5;
     if (!g_p.cap_ok || w < 80 || w > LOAD_WIDTH || rect.extent.height < 180 ||
         rect.offset.x < 0 || rect.offset.y < 0 ||

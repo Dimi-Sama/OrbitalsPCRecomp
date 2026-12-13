@@ -4,6 +4,7 @@
 /* HLE kernel: handles, objects, guest threads (1:1 with host threads), sync (events, mutex/condvar, address
    arbiter) and the SVCs games really call */
 #include "rt.h"
+#include "lan_link.h"
 
 PMutex g_klock;
 static PMutex g_arb_lk;
@@ -901,6 +902,8 @@ extern KShmem* kshmem_new(u64 size, const char* name);
 static void swr_svc_(CPU* c, u32 imm);
 
 void swr_svc(CPU* c, u32 imm){
+  /* Cooperate before entering the kernel, never under a service lock. */
+  lan_guest_checkpoint();
   u64 a0=c->x[0],a1=c->x[1],a2=c->x[2];
   u64 a3=c->x[3];
   /* SWR_TRACE_WAITS=<s0>-<s1>: every wait of the game (SleepThread, WaitSynchronization, WaitProcessWideKeyAtomic,

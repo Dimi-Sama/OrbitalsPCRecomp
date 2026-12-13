@@ -15,6 +15,7 @@
 const char* g_runtime_version=SWR_RUNTIME_VERSION;
 #include "rt.h"
 #include "native_lan.h"
+#include "lan_link.h"
 #include "audio.h"
 #include "orbitals_buttons.h"
 #include <stdatomic.h>
@@ -119,10 +120,10 @@ static PMutex g_vt_m; static int g_vt_mi;
 static u64 g_vt_ar, g_vt_av, g_vt_lastfr; static double g_vt_s=1.0, g_vt_fr=0;   /* anchor + rate */
 static volatile u64 g_vt_max;
 
-static u64 guest_ns_raw(u64 r){ return g_vt_av+(u64)((double)(r-g_vt_ar)*g_vt_s); }
+static u64 guest_ns_raw(u64 r){ return g_vt_av+(u64)((double)(r>g_vt_ar ? r-g_vt_ar : 0)*g_vt_s); }
 
 u64 guest_ns(void){
-  u64 r=plat_ns()-g_t0, v;
+  u64 r=lan_play_clock()-g_t0, v;
   if(!g_vt_mi){ v=r; } else { pm_lock(&g_vt_m); v=guest_ns_raw(r); pm_unlock(&g_vt_m); }
   u64 m=__atomic_load_n(&g_vt_max,__ATOMIC_RELAXED);
   while(v>m){ if(__atomic_compare_exchange_n(&g_vt_max,&m,v,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED)) return v; }
@@ -134,7 +135,7 @@ static void vt_frame(void);
 void swr_vt_frame(void){ vt_frame(); }
 static void vt_frame(void){
   if(!g_vt_mi) return;
-  u64 r=plat_ns()-g_t0; pm_lock(&g_vt_m);
+  pm_lock(&g_vt_m); u64 r=lan_play_clock()-g_t0;
   /* count CPU work too: a CPU bound game can take 50ms per frame while the GPU thread only needs 8ms. wall clock
      frame times include the game's own waits (30fps games mostly), so those don't go in */
   { extern u64 gpu_busy_ns(void); u64 b=gpu_busy_ns(),cpu=plat_thread_cpu_ns(); static u64 lb; static __thread u64 last_cpu;
@@ -147,8 +148,8 @@ static void vt_frame(void){
   vt_rebase(r,s); pm_unlock(&g_vt_m); }
 
 void vt_set(int on){
-  if(!g_vt_mi){ pm_init(&g_vt_m); u64 r=plat_ns()-g_t0; g_vt_ar=r; g_vt_av=r; g_vt_s=1.0; g_vt_mi=1; }
-  pm_lock(&g_vt_m); vt_rebase(plat_ns()-g_t0,1.0); g_vt_fr=0; g_vt_lastfr=0; pm_unlock(&g_vt_m);
+  if(!g_vt_mi){ pm_init(&g_vt_m); u64 r=lan_play_clock()-g_t0; g_vt_ar=r; g_vt_av=r; g_vt_s=1.0; g_vt_mi=1; }
+  pm_lock(&g_vt_m); vt_rebase(lan_play_clock()-g_t0,1.0); g_vt_fr=0; g_vt_lastfr=0; pm_unlock(&g_vt_m);
   g_vt_on= on && g_opt_rec_smooth; }
 
 /* vsync ticks on guest time */
@@ -170,7 +171,9 @@ static void vsync_tick_vt(void){
 u64 g_tick_hz=19200000;
 u64 swr_ns_to_ticks(u64 ns){ return ns/1000000000ull*g_tick_hz+(ns%1000000000ull)*g_tick_hz/1000000000ull; }
 u64 swr_guest_ticks(void){ return swr_ns_to_ticks(guest_ns()); }
-static u64 rt_ticks(void){ return swr_guest_ticks(); }
+/* Guest counter reads can wait. The Vulkan worker also samples this clock
+   through swr_guest_ticks(), and must remain free to drain submitted work. */
+static u64 rt_ticks(void){ lan_guest_checkpoint(); return swr_guest_ticks(); }
 
 void swr_fpcr_apply(CPU* c){
   /* SWR_TRACE_FPCR=1: the first 16 distinct FPCR values the game writes (FZ bit 24, DN 25, AHP 26, RMode 22-23) */
@@ -605,7 +608,7 @@ int swr_main(int argc, char** argv){
   split_path(argv[0]);
 #ifdef SWR_LAN_TEST_SIDECAR
   /* The optional test executable shares the installed game module and data. */
-  if(!strcmp(g_exename,"Orbitals_Sync")) strcpy(g_exename,"Orbitals");
+  if(!strcmp(g_exename,"Orbitals_Sync") || !strcmp(g_exename,"Orbitals_Wait")) strcpy(g_exename,"Orbitals");
 #endif
   if(argc==2 && !strcmp(argv[1],"--check-code")){
     if(load_code() || g_mod->abi!=SWR_MODULE_ABI){
@@ -698,9 +701,9 @@ int swr_main(int argc, char** argv){
     { extern int g_opt_diag; if(g_opt_diag && (tick==60*20 || tick==60*40)){ extern void gpu_gl_dump_rts(void); gpu_gl_dump_rts(); } }
     /* after jumping out of a driver crash the driver can keep a lock it never lets go of, and the game just stops
        with no image. the shader is on the skip list already, so close with a message instead of hanging forever */
-    { extern volatile int g_driver_recovered; static int lf=-1, still; if(!g_driver_recovered || g_frames!=lf){ lf=g_frames; still=0; }
+    { extern volatile int g_driver_recovered; static int lf=-1, still; if(!g_driver_recovered || g_frames!=lf || lan_guest_held()){ lf=g_frames; still=0; }
       else if(++still==60*8) fatal("The video driver crashed while compiling a shader and stopped responding.\nThat shader is on the skip list now, open the game again: from now on this game compiles\nits shaders in a separate process, so a driver crash can't stop it.\n(if it keeps happening, update the video driver)"); }
-    { static int last_frames=-1, still=0, dumps=0; if(g_frames!=last_frames){ last_frames=g_frames; still=0; }
+    { static int last_frames=-1, still=0, dumps=0; if(g_frames!=last_frames || lan_guest_held()){ last_frames=g_frames; still=0; }
       /* the first dump after 6 s: people close a frozen game before 15 */
       else if(++still==60*(dumps? 15 : 6) && dumps<4){ int sec= dumps? 15 : 6; dumps++; still=0; extern void kernel_dump_threads_stall(void);
         extern void gpu_report_no_image(int);

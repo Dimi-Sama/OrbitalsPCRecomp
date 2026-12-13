@@ -17,4 +17,10 @@ void lan_consumed(uint32_t stamp);
    overlay read 0 (pass), 1 (paired load), or 2 (waiting after card exit). */
 void lan_load_card(int change);
 int lan_load_gate(void);
+/* Real time drives UDP and the escape timer. Guest clocks omit held time. */
+uint64_t lan_play_clock(void);
+int lan_guest_held(void);
+void lan_guest_checkpoint(void);
+void lan_begin_movie(unsigned movie);
+int lan_world_enabled(void);
 #endif
