@@ -14,6 +14,27 @@ static inline unsigned load_row(unsigned h, unsigned i) {
     return h * (695 + 6 * (i - 2)) / 1000;
 }
 
+// Only the two rows well above the loading animation can certify a scene.
+// Require a band of lit pixels in both rows. Black fades, mascot flicker,
+// text and a small overlay must never count as a visible movie.
+static inline int load_scene_visible(const uint8_t *pixels, unsigned width, int format) {
+    if (!pixels || width < 80 || width > LOAD_WIDTH) return 0;
+    for (unsigned y = 0; y < 2; ++y) {
+        unsigned lit = 0;
+        for (unsigned x = 0; x < width; ++x) {
+            const uint8_t *p = pixels + (y * width + x) * 4;
+            unsigned peak = p[0] | p[1] | p[2];
+            if (format == LOAD_RGB10)
+                peak = ((p[1] & 3u) << 6) | (p[0] >> 2) |
+                       ((p[2] & 15u) << 4) | (p[1] >> 4) |
+                       ((p[3] & 63u) << 2) | (p[2] >> 6);
+            if (peak > 15) ++lit;
+        }
+        if (lit < width / 10) return 0;
+    }
+    return 1;
+}
+
 static inline int load_visible(const uint8_t *pixels, unsigned width, int format) {
     unsigned outside = 0, left = 0, right = 0, text_rows = 0;
     if (!pixels || width < 80 || width > LOAD_WIDTH) return 0;
@@ -67,12 +88,29 @@ static inline int load_update(LoadWatch *s, uint64_t ns, uint64_t present, int v
     }
     s->last_ns = ns;
     if (visible == s->active) s->changes = 0;
-    else if (!s->changes++) { s->first_ns = ns; s->first_present = present; }
-    else {
+    else if (!s->changes) {
+        s->changes = 1;
+        s->first_ns = ns;
+        s->first_present = present;
+    } else {
+        // The mascot animation can disappear for 4-7 frames during the
+        // same load. A slow disk can also stretch one frame for seconds.
+        if (world && !visible && (ns - s->first_ns < 250000000ull ||
+                                 present - s->first_present < 9)) return 0;
         s->active = visible;
         s->changes = 0;
         return visible ? 1 : -1;
     }
     return lost ? -2 : 0;
+}
+
+// Black is ambiguous even when the disk pauses for several seconds. Once
+// a card was confirmed, keep it active through black frames until there is
+// positive scene evidence. The transition deadline still runs on real time.
+static inline int load_sample(LoadWatch *s, uint64_t ns, uint64_t present,
+                              const uint8_t *pixels, unsigned width, int format, int world) {
+    int card = load_visible(pixels, width, format);
+    if (world && s->active && !card && !load_scene_visible(pixels, width, format)) card = 1;
+    return load_update(s, ns, present, card, world);
 }
 #endif

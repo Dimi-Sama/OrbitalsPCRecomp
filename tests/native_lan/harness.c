@@ -228,6 +228,17 @@ static void test_transition(void) {
     for (int y=5;y<10;y++)
         for (int x=90;x<220;x++) rgb[y][x]=0xc0000000u|(160u<<22)|(160u<<12)|(160u<<2);
     assert(load_visible((u8 *)rgb,320,LOAD_RGB10));
+    assert(!load_scene_visible((u8 *)rgb,320,LOAD_RGB10)); /* animation only */
+    for (int x=0;x<320;x++) rgb[0][x]=0xc0000000u|(32u<<22);
+    assert(!load_scene_visible((u8 *)rgb,320,LOAD_RGB10)); /* one row */
+    for (int x=0;x<320;x++) rgb[1][x]=0xc0000000u|(32u<<12);
+    assert(load_scene_visible((u8 *)rgb,320,LOAD_RGB10));
+    memset(rgb,0,sizeof rgb);
+    assert(!load_scene_visible((u8 *)rgb,320,LOAD_BGRA8));
+    for (int y=0;y<2;y++) for (int x=0;x<320;x++) rgb[y][x]=0xff121212;
+    assert(load_scene_visible((u8 *)rgb,320,LOAD_BGRA8));
+    assert(load_scene_visible((u8 *)rgb,320,LOAD_RGBA8));
+    assert(!load_scene_visible((u8 *)rgb,LOAD_WIDTH+1,LOAD_RGBA8));
     u64 held=0;
     PadState raw={.buttons=1027,.touch=1,.lx=31000,.ry=-20000};
     PadState copy=lan_filter_pad(raw,1,&held);
@@ -235,6 +246,30 @@ static void test_transition(void) {
     assert(lan_filter_pad(raw,0,&held).buttons==1024);
     assert(!lan_filter_pad((PadState){0},0,&held).buttons);
     assert(lan_filter_pad(raw,0,&held).buttons==1027);
+}
+
+static void test_scene_samples(void) {
+    u32 pixels[LOAD_ROWS][320]={0};
+    LoadWatch s={0};
+    const u64 ms=1000000;
+    for (int y=5;y<10;y++)
+        for (int x=90;x<220;x++) pixels[y][x]=0xffa0a0a0;
+    assert(!load_sample(&s,100*ms,1,(u8 *)pixels,320,LOAD_RGBA8,1));
+    assert(load_sample(&s,230*ms,9,(u8 *)pixels,320,LOAD_RGBA8,1)==1);
+    /* A two-second blank gap, then a brief flash, then the mascot again. */
+    memset(pixels,0,sizeof pixels);
+    for (int i=0;i<=107;i++)
+        assert(!load_sample(&s,(250+i*20)*ms,10+i,(u8 *)pixels,320,LOAD_RGBA8,1) && s.active);
+    for (int y=0;y<2;y++) for (int x=0;x<320;x++) pixels[y][x]=0xff403020;
+    assert(!load_sample(&s,2410*ms,118,(u8 *)pixels,320,LOAD_RGBA8,1));
+    assert(!load_sample(&s,2480*ms,122,(u8 *)pixels,320,LOAD_RGBA8,1));
+    memset(pixels,0,sizeof pixels);
+    for (int y=5;y<10;y++)
+        for (int x=90;x<220;x++) pixels[y][x]=0xffa0a0a0;
+    assert(!load_sample(&s,2510*ms,124,(u8 *)pixels,320,LOAD_RGBA8,1) && s.active);
+    for (int y=0;y<2;y++) for (int x=0;x<320;x++) pixels[y][x]=0xff403020;
+    assert(!load_sample(&s,2540*ms,126,(u8 *)pixels,320,LOAD_RGBA8,1));
+    assert(load_sample(&s,2810*ms,142,(u8 *)pixels,320,LOAD_RGBA8,1)==-1);
 }
 
 static void test_transition_wire(void) {
@@ -294,7 +329,8 @@ static void test_card(LoadWatch *watch, int loading, u64 now) {
     }
     int visible=load_visible((u8 *)pixels,SAMPLE_WIDTH,LOAD_RGBA8);
     assert(visible==loading);
-    assert(!load_update(watch,(now-125)*1000000,now-125,visible,lan_world_enabled()));
+    u64 span=!loading && lan_world_enabled() ? 270 : 125;
+    assert(!load_update(watch,(now-span)*1000000,now-span,visible,lan_world_enabled()));
     int edge=load_update(watch,now*1000000,now,visible,lan_world_enabled());
     assert(edge==(loading ? 1 : -1));
     lan_load_card(edge);
@@ -361,12 +397,14 @@ static int test_travel_pair(int mixed, int world) {
             lan_story_drawn();
             u64 seen=((u64)link_state.transition.local.id<<2)|DRAW_SEEN;
             assert(__atomic_compare_exchange_n(&story_frame,&seen,seen+1,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED));
-        } else if (state==2 && now-base>=(world?1990:1500)) {
+        } else if (state==2 && world && lan_scene_probe() && now-base>=(fast?1560:1690)) {
+            assert(queue_scene(link_state.transition.local.id));
+        } else if (state==2 && now-base>=(world?2120:1500)) {
             if (!mixed) {
                 if (world && fast) assert(movie_seen && game_seen);
                 assert(held && (world || waited) && read_held && !lan_load_gate());
                 assert(released);
-                if (fast) assert(released && released-base>=1050);
+                if (fast) assert(released && released-base>=(world ? 1650 : 1050));
             }
             if (mixed || round) {
                 native_lan_stop();
@@ -434,7 +472,12 @@ static void test_long_load(void) {
     assert(!load_update(&watch,100*ms,1,1,1));
     assert(load_update(&watch,250*ms,2,1,1)==1);
     assert(!load_update(&watch,120250*ms,3,0,1) && watch.active);
-    assert(load_update(&watch,120300*ms,4,0,1)==-1);
+    assert(!load_update(&watch,120300*ms,4,0,1));
+    assert(!load_update(&watch,120620*ms,10,0,1)); /* seven frames, slow disk */
+    assert(!load_update(&watch,120650*ms,11,1,1) && watch.active);
+    assert(!load_update(&watch,120700*ms,14,0,1));
+    assert(!load_update(&watch,120880*ms,25,0,1)); /* short fade at 60 Hz */
+    assert(load_update(&watch,120950*ms,29,0,1)==-1);
 }
 
 static void test_return_menu(void) {
@@ -497,16 +540,45 @@ static void test_movie_before_fade(void) {
     assert(l->held==WAIT_FRAME && lan_guest_held() && l->transition.local.phase==TR_LOADING);
     /* The host waits for a frame, even though both file reads have occurred. */
     transition_tick(l,now+1100);
-    assert(l->held==WAIT_FRAME && story_frame);
+    assert(l->held==WAIT_FRAME && story_frame && !lan_scene_probe());
     l->peer_drawn=1;
     transition_tick(l,now+1400);
     assert(!lan_guest_held() && !story_frame && l->transition.local.phase==TR_LOADING);
-    lan_load_card(-1);
+    assert(lan_scene_probe()==1 && !queue_scene(2));
+    /* The presenter has the first visible frame. It cannot present more
+       images for the normal delayed card readback until the peer releases. */
+    assert(queue_scene(1) && !queue_scene(1));
     transition_tick(l,now+1800);
     assert(l->held==WAIT_WORLD && lan_guest_held());
     tr_observe(&l->transition,(LanStatus){8,1,TR_READY},2,now+2700);
     transition_tick(l,now+2700);
     assert(!lan_guest_held() && l->transition.local.phase==TR_RELEASE);
+    assert(!scene_state && !queue_scene(1));
+    native_lan_stop();
+}
+
+static void test_scene_cancel(void) {
+    assert(native_lan_install() && active && lan_world_enabled());
+    LanLink *l=&link_state;
+    l->remote=l->local^1;
+    l->ready=l->game_tx=l->game_rx=1;
+    u64 now=plat_ns()/1000000;
+    tr_observe(&l->transition,(LanStatus){7,1,TR_LOADING},1,now);
+    l->peer_movie_load=7; l->peer_movie=1; l->peer_drawn=1;
+    lan_load_card(1);
+    transition_tick(l,now);
+    lan_begin_movie(1);
+    assert(!lan_scene_probe());
+    lan_story_drawn();
+    u64 seen=((u64)1<<2)|DRAW_SEEN;
+    assert(__atomic_compare_exchange_n(&story_frame,&seen,seen+1,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED));
+    transition_tick(l,now+10);
+    assert(lan_scene_probe()==1 && queue_scene(1));
+    transition_tick(l,now+20);
+    assert(l->held==WAIT_WORLD && lan_guest_held() && scene_state);
+    transition_tick(l,now+TR_STALE_MS);
+    assert(l->transition.local.phase==TR_CANCEL);
+    assert(!lan_guest_held() && !scene_state && !lan_wait_scene(1));
     native_lan_stop();
 }
 
@@ -530,6 +602,7 @@ static void test_render_wait(void) {
     assert(lan_guest_held() && !story_frame && l->transition.local.phase==TR_READY);
     lan_story_drawn();
     assert(!lan_before_present()); /* a late draw cannot rearm an expired wait */
+    assert(!lan_scene_probe() && !queue_scene(1));
     disconnect_peer(l);
     assert(!lan_guest_held());
     native_lan_stop();
@@ -607,6 +680,8 @@ int main(int argc,char **argv) {
     if (!strcmp(argv[1],"return_menu")) { test_return_menu(); return 0; }
     if (!strcmp(argv[1],"render_wait")) { test_render_wait(); return 0; }
     if (!strcmp(argv[1],"before_fade")) { test_movie_before_fade(); return 0; }
+    if (!strcmp(argv[1],"scene_samples")) { test_scene_samples(); return 0; }
+    if (!strcmp(argv[1],"scene_cancel")) { test_scene_cancel(); return 0; }
     if (!strcmp(argv[1],"long_load")) { test_long_load(); return 0; }
     if (!strcmp(argv[1],"pair")) return native_lan_check();
     if (!strcmp(argv[1],"sdk")) { test_sdk(); return 0; }

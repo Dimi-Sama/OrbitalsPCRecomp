@@ -27,5 +27,9 @@ int lan_world_enabled(void);
 void lan_story_drawn(void);
 uint32_t lan_before_present(void);
 void lan_after_present(uint32_t load);
+/* Only the matched movie's first visible image may hold the presenter. */
+uint32_t lan_scene_probe(void);
+int lan_wait_scene(uint32_t load);
+void lan_scene_submitted(uint32_t load);
 int lan_session_update(int menu, int playing);
 #endif

@@ -58,6 +58,47 @@ static int world_enabled;
    callback cannot advance a newer load with a stale compare/exchange. */
 enum { DRAW_ARMED=1, DRAW_SEEN=2, DRAW_QUEUED=3 };
 static u64 story_frame;
+/* The low bit is set by the presenter when a *visible* image is ready.
+   The link pump owns the lifetime. A delayed GPU completion must not
+   satisfy a later load. No network lock on the presentation thread. */
+static u64 scene_state;
+
+static void clear_scene(void) {
+    __atomic_store_n(&scene_state,0,__ATOMIC_RELEASE);
+}
+
+u32 lan_scene_probe(void) {
+    u64 state=__atomic_load_n(&scene_state,__ATOMIC_ACQUIRE);
+    if ((state&1) || __atomic_load_n(&story_frame,__ATOMIC_ACQUIRE)) return 0;
+    return (u32)(state>>1);
+}
+
+static int queue_scene(u32 load) {
+    u64 armed=(u64)load<<1;
+    return load && lan_scene_probe()==load &&
+        __atomic_compare_exchange_n(&scene_state,&armed,armed+1,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED);
+}
+
+int lan_wait_scene(u32 load) {
+    if (!queue_scene(load)) return 0;
+    u64 queued=((u64)load<<1)|1, start=plat_ns();
+    LOG("LAN: scene %u visible before present\n",load);
+    while (__atomic_load_n(&scene_state,__ATOMIC_ACQUIRE)==queued) {
+        u64 elapsed=plat_ns()-start;
+        if (elapsed>=LAN_PARK_NS || (elapsed>=2000000000ull && !lan_guest_held())) {
+            if (__atomic_compare_exchange_n(&scene_state,&queued,0,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))
+                LOG("LAN: scene %u presentation timeout\n",load);
+            break;
+        }
+        plat_sleep_ns(1000000);
+    }
+    LOG("LAN: scene %u presenter waited %llu ms\n",load,(unsigned long long)((plat_ns()-start)/1000000));
+    return 1;
+}
+
+void lan_scene_submitted(u32 load) {
+    LOG("LAN: scene %u visible present submitted\n",load);
+}
 
 static void clear_frame(void) {
     __atomic_store_n(&story_frame,0,__ATOMIC_RELEASE);
@@ -150,6 +191,7 @@ int lan_load_gate(void) {
 static void reset_transition(LanLink *l) {
     set_world_hold(l,RUN_GAME);
     clear_frame();
+    clear_scene();
     l->drawn=l->peer_drawn=l->played=0;
     l->drawn_at=l->menu_since=l->last_game_send=0;
     l->movie=l->peer_movie=0;
@@ -346,6 +388,7 @@ static void transition_tick(LanLink *l, u64 now) {
         l->movie=l->drawn=0;
         l->drawn_at=0;
         clear_frame();
+        clear_scene();
     }
     if (l->world && l->movie && !l->drawn && tr_gate(t) &&
         __atomic_load_n(&story_frame,__ATOMIC_ACQUIRE)==(((u64)old.id<<2)|DRAW_QUEUED)) {
@@ -355,14 +398,21 @@ static void transition_tick(LanLink *l, u64 now) {
            independently, then let the renderer reach the real card exit. */
         t->next_send=0;
     }
+    // A pre-present wait cannot rely on a future card readback to
+    // advance the transition. Consume the matching visible signal here.
+    int visible=l->world && l->movie && l->drawn &&
+        __atomic_load_n(&scene_state,__ATOMIC_ACQUIRE)==(((u64)old.id<<1)|1);
+    if (visible && !edge && old.phase==TR_LOADING) edge=-1;
     const char *reason=tr_step(t,l->role==1,now,edge,l->world ? 0 : l->rx_pending,l->world);
     if (l->world) {
-        /* If loading clears before decoding, let the decoder run. A missing
-           shader signal must not strand an in-engine or skipped cutscene. */
-        int decoding=l->movie && !l->drawn && now-t->cleared<DRAW_GRACE_MS;
-        if (t->local.phase==TR_CLEAR && !decoding) {
-            if (l->movie && !l->drawn) {
-                LOG("LAN: playback %u draw unavailable\n",t->local.id);
+        /* A black fade can outlast the card. Keep decoding until there is
+           a scene, with a bounded fallback for skipped or unsupported video. */
+        int pending=l->movie && !visible;
+        if (t->local.phase==TR_CLEAR && (!pending || now-t->cleared>=DRAW_GRACE_MS)) {
+            if (pending) {
+                if (!l->drawn) LOG("LAN: playback %u draw unavailable\n",t->local.id);
+                LOG("LAN: scene %u using card fallback\n",t->local.id);
+                clear_scene();
                 clear_frame();
             }
             reason=tr_step(t,l->role==1,now,0,1,l->world);
@@ -386,7 +436,10 @@ static void transition_tick(LanLink *l, u64 now) {
         else if (tr_gate(t)==1 && l->movie && !other &&
                  !(same && t->peer.phase>=TR_CLEAR)) hold=WAIT_MOVIE;
         set_world_hold(l,hold);
-        if (old.phase!=t->local.phase && !tr_active(t->local.phase)) clear_frame();
+        if (old.phase!=t->local.phase && !tr_active(t->local.phase)) {
+            clear_frame();
+            clear_scene();
+        }
     }
     l->rx_pending=0;
     LanStatus a=t->local;
@@ -400,7 +453,7 @@ static void transition_tick(LanLink *l, u64 now) {
         t->next_send=0;
     }
     if (now>=t->next_send) {
-        u8 body[STATUS_SIZE]={l->world ? 3 : 1,a.phase,l->movie,(u8)l->drawn};
+        u8 body[STATUS_SIZE]={l->world ? 4 : 1,a.phase,l->movie,(u8)l->drawn};
         memcpy(body+4,&a.id,4);
         memcpy(body+8,&a.match,4);
         transmit(TRANSITION,0,0,body,sizeof body);
@@ -418,6 +471,7 @@ void lan_begin_movie(unsigned movie) {
         tr_gate(&l->transition)!=1) return;
     l->movie=(u8)movie;
     __atomic_store_n(&story_frame,((u64)l->transition.local.id<<2)|DRAW_ARMED,__ATOMIC_RELEASE);
+    __atomic_store_n(&scene_state,(u64)l->transition.local.id<<1,__ATOMIC_RELEASE);
     LOG("LAN: playback %u story %u requested\n",l->transition.local.id,movie);
     l->transition.next_send=0;
     transition_tick(l,plat_ns()/1000000);
@@ -478,7 +532,7 @@ static void accept_packet(LanLink *l, u8 *b, int len, u64 now, LanReceive receiv
         if (!l->ready || echo!=l->local || src || dst || body[3]>1 ||
             (body[3] && (!l->world || !body[2]))) return;
         /* Never park against a controls-only peer or a different extension. */
-        if (body[0]!=(l->world ? 3 : 1) || body[2]>(l->world ? 99 : 0)) return;
+        if (body[0]!=(l->world ? 4 : 1) || body[2]>(l->world ? 99 : 0)) return;
         LanStatus p={.phase=body[1]};
         memcpy(&p.id,body+4,4);
         memcpy(&p.match,body+8,4);

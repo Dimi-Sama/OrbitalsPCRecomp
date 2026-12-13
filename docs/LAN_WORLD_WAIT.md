@@ -1,6 +1,6 @@
 # Experimental game and story movie wait
 
-This mode extends [native LAN](NATIVE_LAN.md) with automatic story and loading waits in the Vulkan runtime. Use the same **Playback update** on both PCs. The [controls-only test](LAN_TRANSITIONS.md) remains available separately. Normal starts and offline split-screen have no coordinated waits.
+This mode extends [native LAN](NATIVE_LAN.md) with automatic story and loading waits in the Vulkan runtime. Use the same **Story Sync update** on both PCs. The [controls-only test](LAN_TRANSITIONS.md) remains available separately. Normal starts and offline split-screen have no coordinated waits.
 
 ## Try it on two PCs
 
@@ -9,7 +9,7 @@ This mode extends [native LAN](NATIVE_LAN.md) with automatic story and loading w
 1. Use matching Orbitals 1.0.5 Full builds and the same updated runtime and launcher on both PCs. Back up saves before testing a progression change. For the Windows update, extract it beside `Start Orbitals Dev.cmd` and open `Test World Wait.cmd`. In a source checkout with a built game, run the command below on both PCs.
 2. Choose **5** on the host and **4** on the other PC. Enter the other machine's IPv4 address and the same private key as usual. Wait for both title screens, then choose **Play Local** in each game. The connected lobby should show **Play Online**. Start from the host.
 3. Leave the first movie unskipped for 15 seconds. Compare its opening shots and dialogue. Check whether either character can move before both screens finish loading, then try a checkpoint restart and a level change. Repeat with the other PC hosting. Record any difference in the first visible action and listen for skipped dialogue.
-4. Exit normally, leaving the launchers open until they write both reports in `games/Orbitals/LAN Reports`. No F9 or F12 is needed. Keep both files. Local timestamps start independently, so compare paired IDs and elapsed durations. Check for a queue overflow, a cancellation or a missed movie. A release message alone cannot establish that the same game frame was displayed.
+4. Exit normally, leaving the launchers open until they write both reports in `games/Orbitals/LAN Reports`. No F9 or F12 is needed. Keep both files. The H/J lobby prints a report ID. Both filenames end with this same eight-character value. Local timestamps start independently, so compare paired IDs and elapsed durations. Check for a queue overflow, a cancellation or a missed movie. A release message alone cannot establish that the same game frame was displayed.
 
 ```sh
 python -B tools/native_lan/launch.py menu --frames smooth --wait-world
@@ -19,17 +19,18 @@ Return to ordinary LAN by using the original launcher or omitting the flag. The 
 
 ## What waits
 
-Both peers must exchange game traffic and observe overlapping loading cards. Only authenticated type 5 status messages with matching mode versions are eligible. Status version 3 carries a story number in byte 2, a first-draw flag in byte 3, a local card ID and the associated remote ID. Status version 1 is reserved for controls only. The lobby version was also advanced to keep older launchers out of this pairing mode. A peer cannot initiate a local pause on its own.
+Both peers must exchange game traffic and observe overlapping loading cards. Only authenticated type 5 status messages with matching mode versions are eligible. Status version 4 carries a story number in byte 2, a first-draw flag in byte 3, a local card ID and the associated remote ID. Status version 1 is reserved for controls only. The lobby version was also advanced to keep older launchers out of this pairing mode. A peer cannot initiate a local pause on its own.
 
 * During a paired card, the first read of a recognized `BK2_Orbitals_Snn_Animatics.bk2` story file can stop before returning the movie data. It resumes when the peer requests the same movie or has already cleared the paired card. The game may need to read that file to finish loading. Waiting for both cards to disappear before allowing those reads could block both games.
 * The Vulkan replay code already recognizes the Bink output shader. Once armed by a paired story read, the next such draw marks the following presentation for a wait. The present worker waits outside the GPU and present queue locks. The game clock and guest audio queue pause while the peer catches up. This hold ends when the peer signals the matching draw or has already become ready. An eight-second limit protects the present worker if either side misses the signal.
-* A movie can start drawing while the loading overlay is still visible. The two events stay independent. When the card disappears, the faster game waits again. If the card clears before the expected draw, allow up to six seconds for the decoder before falling back to the card signal. The host releases after both report ready and acknowledge the pairing. The joining game waits for that release. Active peers repeat snapshots every 150 ms. None of these waits needs a guest socket read to unblock.
+* The output shader can draw behind the loading screen. During a paired story, after the draw wait, the presenter checks the current image before calling `vkQueuePresentKHR`. It releases the Vulkan queue lock and allows up to 200 ms for the copy fence. If the fence times out the check skips that image. Sparse readback covers the central 40% of the viewport. At least 10% of the pixels on **each** of the rows at 36% and 55% of the viewport height must reach 16 in a color channel on an eight-bit scale. Those rows sit above the animated loading text. No pixels are sent over the network.
+* When the first qualifying image is ready, the presenter signals the local load ID and waits. The network pump can advance directly to ready without requiring another presentation. The host releases when both sides report ready and acknowledge the pairing. The joining game waits for that release. Active peers repeat snapshots every 150 ms. Neither queue lock is held while waiting for the peer. A missed draw or image signal falls back to the confirmed card exit after six seconds. The report marks that fallback.
 * Guest threads stop cooperatively at timer reads and system calls. The game clock and movie end timers exclude the wait. The audio worker sends silence while preserving its software queue. The front end pumps networking on wall time, and already submitted GPU work can drain. A busy socket can grow from 64 to 1,024 datagrams during a hold. Check the reports for drops.
-* The faster PC waits up to **120 seconds per pause**. There is also a **180-second total limit** from detection of the local loading card. This includes loading time and both pauses. For example, if the card clears after 100 seconds, the game can wait another 80 seconds. The earlier deadline applies even if the network pump stalls. A successful match releases the game immediately.
-* A long pause can stop the renderer from presenting new frames. This mode keeps the confirmed card across that gap and still requires two fresh observations before declaring that the card cleared. The controls-only mode retains its shorter limits.
+* The faster PC waits up to **120 seconds per pause**. There is also a **180-second total limit** from detection of the local loading card. This includes loading time and all pauses. For example, if the card clears after 100 seconds, the game can wait another 80 seconds. The earlier deadline applies even if the network pump stalls. A successful match releases the game immediately.
+* The loading icon can disappear for part of its animation. When a card has been confirmed, black frames keep it active. An ordinary exit needs positive scene samples spanning at least 250 ms and nine presentation intervals. A sample gap over 1.5 seconds discards partial evidence. The first visible story image has its own immediate check so the two games can meet before showing it. Controls-only mode retains the previous behavior.
 * Both endpoints must continue to send status while loading. Four seconds without fresh peer status, a mismatched story, disconnect, lost observation or a changed pairing cancels the wait. The game can continue separately after cancellation. If the session diverges, return to the lobby and retry.
 
-A still picture during a hold is expected. A paired card exit is a visible marker, not an Unreal map-ready callback. Prefetching, a delayed GPU readback, queued audio or video and packet latency can shift the start. There is no rollback or continuous clock correction. Unmatched loads, startup movies, UI and unrelated movie paths do not trigger the movie wait. In-engine scenes can benefit from the card exit wait only.
+A still picture or black screen during a hold is expected. The image test estimates scene visibility. A dark opening can delay it and a bright overlay can trigger it early. It cannot inspect Unreal's map-ready state or the Bink timecode. Prefetching, queued audio or video and packet latency can shift the start. There is no rollback or continuous clock correction. Unmatched loads, startup movies, UI and unrelated movie paths do not trigger the movie wait. In-engine scenes can benefit from the card exit wait only.
 
 ## Leaving the game
 
@@ -37,7 +38,7 @@ A return to the main menu can leave the host process and LAN transport alive. Af
 
 This menu check is a heuristic. A host that keeps sending gameplay traffic in the menu may need to close its window. A cable or Wi-Fi drop alone cannot request application exit. For another session, close the host game and open a fresh lobby.
 
-The reports include movie request, first draw queued, first present submitted, fallback, timeout and session-end events. Presentation means the swapchain submission succeeded. The movie may still be behind an overlay, and the report does not measure display latency or sound. Compare events relative to the paired release on each machine.
+Look for `scene N visible before present`, `presenter waited ... ms` and `visible present submitted` on **both** sides. Compare the last event with the paired release in each report. The earlier `playback ... first present submitted` marker can refer to a movie still behind the loading screen. A successful submission indicates that Vulkan accepted the image. Reports do not measure panel latency, sound or identical frames. Check for fallback, timeout, cancellation and session-end events.
 
 ## Reproduce the build and checks
 
@@ -52,6 +53,16 @@ python -B tests/native_lan/test_native_lan.py -v
 ```
 
 For the Windows side-by-side build, place the executable in `games/Orbitals` alongside the installed game. Run the command under **Try it on two PCs** after setting `$env:SWR_LAN_TEST_SIDECAR = '1'` in that PowerShell session. The Windows update includes a separate launcher with this setting. A standard runtime build uses the normal game name and needs no sidecar variable. Set `ORBITALS_LAN_TEST_EXE` to the path to an installed updated runtime with its matching module and data to include the optional SDK test. See [the test guide](LAN_TRANSITIONS.md#reproduce-the-checks) for Linux prerequisites.
+
+## Story Sync evidence
+
+The previous two-PC test on 1.0.5 Full showed the laptop ahead from the start of S01. Each side submitted its first video draw while the loading card was still visible. The laptop recorded a card exit about 0.63 seconds after that submission, the desktop about 2.74 seconds after its own. The desktop saw the indicator again four frames later. Several apparent exits in this run lasted only four to seven presentations before the indicator returned. The logs contain relative times for each process and cannot establish the exact on-screen skew.
+
+A Windows diagnostic run used one game, a separate local save copy, muted audio and a simulated peer. In the first trial the visible-image check fired 2.38 seconds after a debounced card exit was confirmed. The presenter then waited 2,644 ms. The final build also requires scene evidence for ordinary card exits.
+
+On the final build the network fixture delayed the peer by 13 seconds after receiving local readiness. The laptop submitted the first draw at 103.94 s, detected visible pixels at 106.96 s and held that image for 13,049 ms. All 53 samples during this hold showed frame 5,548 and an unchanged guest clock. Release and visible-image submission both logged at 120.01 s. S01 was visible after release and the diagnostic game exited normally. The distribution build excludes the diagnostic peer and clock logging.
+
+The Windows suite passed 55 checks, including a synthetic two-second black interval, a brief flash, cancellation on stale peer status and the installed SDK check. Paired launchers on loopback agreed on the report ID and passed the SDK connection checks. Two real displays, dialogue timing, level changes, host menu exit, VPN and cross-platform play still require a test on this revision.
 
 ## Playback update evidence
 

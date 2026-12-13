@@ -518,6 +518,8 @@ SYNC_EVENT = re.compile(
     r"world \d+ resume (?:game|movie|frame) after \d+ ms|"
     r"playback \d+ (?:story \d+ requested|first draw queued|first present submitted|"
     r"draw unavailable|presentation timeout)|"
+    r"scene \d+ (?:visible before present|visible present submitted|presenter waited \d+ ms|"
+    r"using card fallback|presentation timeout)|"
     r"host returned to menu|session ended by host (?:menu|exit)|returning joiner to launcher|"
     r"load \d+ peer \d+ (?:loading|cleared|traffic|ready|release|cancel) elapsed \d+ ms wait \d+ ms"
     r"(?: - (?:lost observation|load timeout|wait timeout|peer status expired|peer moved on|"
@@ -526,13 +528,14 @@ SYNC_EVENT = re.compile(
     r"stopped, guest datagrams sent \d+ received \d+))")
 
 
-def save_transition_report(log, role, code):
+def save_transition_report(log, role, code, report_id=""):
     if not log.is_file():
         return
     try:
         folder = log.parent / "LAN Reports"
         folder.mkdir(exist_ok=True)
-        out = folder / f"{role}-{time.time_ns()}.txt"
+        tag = f"-{report_id}" if re.fullmatch("[0-9a-f]{8}", report_id) else ""
+        out = folder / f"{role}-{time.time_ns()}{tag}.txt"
         with log.open(encoding="utf-8", errors="replace") as src, out.open("x", encoding="utf-8") as dst:
             dst.write(f"Orbitals LAN loading test | {role} | exit {code}\n")
             for line in src:
@@ -592,7 +595,8 @@ def run_game(command, exe, env, host, frames="game"):
                 continue
             if code is not None:
                 if env.get("SWR_LAN_SYNC") == "1":
-                    save_transition_report(log, "host" if host else "join", code)
+                    save_transition_report(log, "host" if host else "join", code,
+                                           env.get("SWR_LAN_REPORT_ID", ""))
                 return code
             time.sleep(0.5)
 
@@ -626,8 +630,12 @@ def launch_lobby(args, exe, data, cache, env):
                 result = subprocess.run([str(exe), "--check-lan"], cwd=exe.parent, env=env, timeout=40)
                 if result.returncode:
                     raise ValueError("Game connection failed. Check UDP 47015 on both PCs.")
+                # Separate derivation so the two reports are easy to pair
+                # without including either game or connection-check keys.
+                report_id = session.value(b"report")[:4].hex()
+                print(f"Report ID {report_id}", flush=True)
                 env.update(SWR_LAN_KEY=session.value(b"game")[:16].hex(),
-                           SWR_ROMFS_EXTRA_OVERLAY=folder)
+                           SWR_LAN_REPORT_ID=report_id, SWR_ROMFS_EXTRA_OVERLAY=folder)
                 session.countdown()
         except (KeyboardInterrupt, lobby.Cancelled):
             print("\nLobby closed. No game started.")
@@ -688,8 +696,8 @@ def launch(args):
     if os.environ.get("SWR_ROMFS_EXTRA_OVERLAY"):
         raise ValueError("This session already has an extra overlay. Run from a clean terminal.")
     if auto:
-        if b"LAN: playback " not in markers:
-            raise ValueError("Install the playback update on both PCs, including Orbitals_Wait.exe.")
+        if b"LAN: scene " not in markers:
+            raise ValueError("Install the Story Sync update on both PCs, including Orbitals_Wait.exe.")
         if identity != FULL_BUILD or not world or args.check:
             raise ValueError("Lobbies require Orbitals 1.0.5 Full and World Wait on both PCs.")
         return launch_lobby(args, exe, data, cache, env)

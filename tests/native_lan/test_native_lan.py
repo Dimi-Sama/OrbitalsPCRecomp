@@ -217,14 +217,18 @@ class LaunchTests(unittest.TestCase):
                            "[ 13.44] LAN: world 3 resume movie after 10 ms\n"
                            "[ 13.50] LAN: playback 3 first draw queued\n"
                            "[ 14.80] LAN: playback 3 first present submitted\n"
+                           "[ 14.81] LAN: scene 3 visible before present\n"
+                           "[ 14.82] LAN: scene 3 presenter waited 10 ms\n"
+                           "[ 14.83] LAN: scene 3 visible present submitted\n"
+                           "[ 14.84] LAN: scene 3 visible present submitted private\n"
                            "[ 14.90] LAN: session ended by host menu\n"
                            "[ 14.95] LAN: playback 3 first draw queued private\n"
                            "[ 13.45] LAN: world 3 holding game story 1 private\n"
                            "[ 13.46] LAN: load 3 peer 4 cancel elapsed 5301 ms wait 4000 ms - peer status expired\n"
                            "[ 15.00] LAN: queue peak 7/64, full 0, no endpoint 2, wrong source 0, "
                            "discarded on disconnect 0\n")
-            launch.save_transition_report(log, "host", 0)
-            report, = (Path(tmp) / "LAN Reports").glob("host-*.txt")
+            launch.save_transition_report(log, "host", 0, "0123abcd")
+            report, = (Path(tmp) / "LAN Reports").glob("host-*-0123abcd.txt")
             text = report.read_text()
             self.assertIn(event, text)
             self.assertIn("loading card start", text)
@@ -235,7 +239,10 @@ class LaunchTests(unittest.TestCase):
             self.assertIn("peer status expired", text)
             self.assertIn("first present submitted", text)
             self.assertIn("session ended by host menu", text)
-            self.assertEqual(len(text.splitlines()), 10)
+            self.assertIn("scene 3 visible before present", text)
+            self.assertIn("scene 3 presenter waited 10 ms", text)
+            self.assertIn("scene 3 visible present submitted", text)
+            self.assertEqual(len(text.splitlines()), 13)
 
     def test_loading_menu_opt_in(self):
         with mock.patch.object(launch, "build_id", return_value=launch.FULL_BUILD), \
@@ -513,6 +520,12 @@ class LinkTests(unittest.TestCase):
 
     def test_world_wait_slow_disk_deadlines_and_frame_gap(self):
         self.run_case("long_load", SWR_LAN_SYNC="1", SWR_LAN_WAIT_WORLD="1")
+
+    def test_long_black_gap_and_animation_flash_do_not_end_loading(self):
+        self.run_case("scene_samples")
+
+    def test_stale_peer_releases_pending_visible_frame(self):
+        self.run_case("scene_cancel", SWR_LAN_SYNC="1", SWR_LAN_WAIT_WORLD="1")
 
     def test_first_movie_frame_before_loading_fade(self):
         self.run_case("before_fade", SWR_LAN_SYNC="1", SWR_LAN_WAIT_WORLD="1")

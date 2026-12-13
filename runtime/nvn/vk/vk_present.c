@@ -508,10 +508,10 @@ static int splash_make(void) {
 // recording another frame into this slot. No full capture or extra GPU wait.
 static void load_consume(frame_t *f) {
     if (!f->load_width) return;
-    int visible = load_visible(f->load_mem.map, f->load_width, f->load_format);
-    f->load_width = 0;
     LoadWatch *s = &g_p.load_state;
-    int change = load_update(s, f->load_ns, f->load_present, visible, lan_world_enabled());
+    int change = load_sample(s, f->load_ns, f->load_present, f->load_mem.map,
+                             f->load_width, f->load_format, lan_world_enabled());
+    f->load_width = 0;
     if (change) {
         lan_load_card(change);
         uint64_t stamp = change == -2 ? f->load_ns : s->first_ns;
@@ -521,10 +521,10 @@ static void load_consume(frame_t *f) {
     }
 }
 
-static int load_prepare(frame_t *f, VkRect2D rect) {
+static int load_prepare(frame_t *f, VkRect2D rect, uint32_t scene) {
     if (!g_p.load_enabled) return 0;
     uint64_t now = now_ns();
-    if (now < g_p.load_next) return 0;
+    if (!scene && now < g_p.load_next) return 0;
     // Once a pair is loading, narrow the exit detection delay. Other scenes
     // keep the cheap 8 Hz scan. The frame fence still determines readback time.
     g_p.load_next = now + (lan_world_enabled() && g_p.load_state.active ? 32000000ull : 125000000ull);
@@ -725,7 +725,8 @@ static int present_one(const pq_item *it) {
     int sync_capture = atomic_load(&g_p.cap_want);
     int cap = (it->capture_path || sync_capture) && g_p.cap_ok && capture_buffer((size_t)g_p.ext.width * g_p.ext.height * 4);
     int fl = have && g_p.cap_ok && vkf_wants();
-    int watch = have && it->serial && load_prepare(f, sc);
+    uint32_t scene = g_p.load_enabled && have && it->serial ? lan_scene_probe() : 0;
+    int watch = have && it->serial && load_prepare(f, sc, scene);
     if (cap || fl || watch) {
         vk_image_barrier(f->cb, img->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                          VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
@@ -751,8 +752,20 @@ static int present_one(const pq_item *it) {
     while (it->wait_value && atomic_load(&g_vk.tl_submitted) < it->wait_value && !atomic_load(&g_vk.lost)) { vks_flush(); if (atomic_load(&g_vk.tl_submitted) < it->wait_value) Sleep(1); }
     AcquireSRWLockExclusive(&g_vk.qlock);
     r = vkQueueSubmit2(g_vk.q, 1, &si, f->fence);
+    int gated = 0;
+    if (r == VK_SUCCESS && scene && watch) {
+        // Normal readback is several frames late. For a paired story only,
+        // inspect this very image before handing it to the compositor.
+        // Never hold the queue lock across a GPU or network wait.
+        ReleaseSRWLockExclusive(&g_vk.qlock);
+        if (vkWaitForFences(g_vk.dev, 1, &f->fence, VK_TRUE, 200000000ull) == VK_SUCCESS &&
+            load_scene_visible(f->load_mem.map, sc.extent.width * 2 / 5, f->load_format))
+            gated = lan_wait_scene(scene);
+        AcquireSRWLockExclusive(&g_vk.qlock);
+    }
     VkResult pr = r == VK_SUCCESS ? vkQueuePresentKHR(g_vk.q, &pi) : r;
     ReleaseSRWLockExclusive(&g_vk.qlock);
+    if (gated && (pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR)) lan_scene_submitted(scene);
     f->used = r == VK_SUCCESS;
     if (r != VK_SUCCESS) { VKRED("present submit failed (%d)", r); vk_lost("a present", r); return -1; }
     if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR) g_p.stale = 1;
