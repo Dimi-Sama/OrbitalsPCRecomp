@@ -52,6 +52,10 @@ class ResolutionTest(unittest.TestCase):
           parse("3440x1440");assert(g_opt_display_w==3440 && g_opt_display_h==1440);
           parse("3840x1080");assert(g_opt_display_w==3840 && g_opt_display_h==1080);
           parse("5120x1440");assert(g_opt_display_w==5120 && g_opt_display_h==1440);
+          parse("1920x1200");assert(g_opt_display_w==1920 && g_opt_display_h==1200);
+          parse("1280x800");assert(g_opt_display_w==1280 && g_opt_display_h==800);
+          parse("2560x1600");assert(g_opt_display_w==2560 && g_opt_display_h==1600);
+          parse("1920x1200x");assert(!g_opt_display_w && !g_opt_display_h);
         }'''
         with tempfile.TemporaryDirectory() as d:
             path = Path(d)
@@ -79,6 +83,7 @@ int guest_span_readable(u64 a,u64 n,u64 align){ return a%align==0 && a+n<=g_code
 int guest_span_writable(u64 a,u64 n,u64 align){ return guest_span_readable(a,n,align); }
 void logf_(int level,const char* fmt,...){}
 /* MinGW retains references from other entry points in orbitals_settings.c. */
+int swr_movie_playing(void){ return 0; }
 void svc_display_changed(void){}
 uint64_t nxrt_nvn_presents(void){ return 0; }
 u64 hle_symbol(const char* name){ (void)name; return 0; }
