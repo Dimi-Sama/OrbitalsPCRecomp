@@ -505,8 +505,40 @@ def start_game(command, exe, env, frames):
         yield proc
 
 
+# Allow-list complete events. Reports must contain no raw log lines with
+# arbitrary paths, addresses, user names, or session keys.
+SYNC_EVENT = re.compile(
+    r"\[\s*\d+\.\d+\] (?:"
+    r"\[vk\] loading card (?:detector enabled|unsupported viewport or transfer format|"
+    r"unavailable, allocation failed|(?:start|end|gap) present \d+ at \d+ ms)"
+    r"|LAN: (?:peer supports loading coordination|peer disconnected, resetting session|"
+    r"peer authenticated \(gameplay connection pending\)|"
+    r"load \d+ peer \d+ (?:loading|cleared|traffic|release|cancel) elapsed \d+ ms wait \d+ ms"
+    r"(?: - (?:lost observation|load timeout|wait timeout|peer status expired|peer moved on|unpaired card))?|"
+    r"queue peak \d+/\d+, full \d+, no endpoint \d+, wrong source \d+, discarded on disconnect \d+|"
+    r"stopped, guest datagrams sent \d+ received \d+))")
+
+
+def save_transition_report(log, role, code):
+    if not log.is_file():
+        return
+    try:
+        folder = log.parent / "LAN Reports"
+        folder.mkdir(exist_ok=True)
+        out = folder / f"{role}-{time.time_ns()}.txt"
+        with log.open(encoding="utf-8", errors="replace") as src, out.open("x", encoding="utf-8") as dst:
+            dst.write(f"Orbitals LAN loading test | {role} | exit {code}\n")
+            for line in src:
+                line = line.strip()
+                if SYNC_EVENT.fullmatch(line):
+                    dst.write(line + "\n")
+        print(f"Loading report saved to {out}", flush=True)
+    except OSError as error:
+        print(f"Could not write the loading report. {error}", file=sys.stderr)
+
+
 def run_game(command, exe, env, host, frames="game"):
-    log = exe.with_suffix(".log")
+    log = exe.with_name("Orbitals.log") if exe.stem == "Orbitals_Sync" else exe.with_suffix(".log")
     # The runtime truncates this file on startup. Keep one log for troubleshooting
     # and prevent a previous session from triggering the current status messages.
     if log.is_file():
@@ -536,6 +568,10 @@ def run_game(command, exe, env, host, frames="game"):
             *lines, partial = (partial + data).split(b"\n")
             now = time.monotonic()
             for line in lines:
+                if b"LAN: load " in line or b"LAN: peer supports loading" in line:
+                    event = line.decode(errors="replace").strip()
+                    if SYNC_EVENT.fullmatch(event):
+                        print(event, flush=True)
                 if b"LAN:" in line or b"[vk] pipeline prewarm done:" in line:
                     message = progress.update(line.decode(errors="replace"), now)
                     if message:
@@ -546,6 +582,8 @@ def run_game(command, exe, env, host, frames="game"):
             if len(data) == 1024 * 1024:
                 continue
             if code is not None:
+                if env.get("SWR_LAN_SYNC") == "1":
+                    save_transition_report(log, "host" if host else "join", code)
                 return code
             time.sleep(0.5)
 
@@ -567,12 +605,22 @@ def launch(args):
         with start_game([str(exe), "--renderer=vulkan"], exe, env, args.frames) as proc:
             return proc.wait()
     local, peer = addresses(args.peer, args.bind, args.port)
-    data = exe.with_name(exe.stem + "_data")
+    if getattr(args, "sync_loads", False):
+        env["SWR_LAN_SYNC"] = "1"
+    if env.get("SWR_LAN_TEST_SIDECAR") == "1":
+        exe = exe.with_name("Orbitals_Sync" + EXE_SUFFIX).resolve(strict=True)
+    stem = "Orbitals" if exe.stem == "Orbitals_Sync" else exe.stem
+    data = exe.with_name(stem + "_data")
     identity = build_id(data)
     check_build(identity, args.role, args.check)
-    if b"--check-lan" not in exe.read_bytes():
+    markers = exe.read_bytes()
+    if env.get("SWR_LAN_SYNC") == "1" and not args.check:
+        if b"SWR_LAN_SYNC" not in markers:
+            raise ValueError("Rebuild the runtime with LAN loading support first.")
+        print("Automatic LAN loading test enabled. LAN WAIT means controls are held.", flush=True)
+    if b"--check-lan" not in markers:
         raise ValueError("This runtime lacks the LAN extension. Rebuild it from the fork first.")
-    if not exe.with_name(exe.stem + "_code" + CODE_SUFFIX).is_file():
+    if not exe.with_name(stem + "_code" + CODE_SUFFIX).is_file():
         raise ValueError("Recompile your copy of the game first. The native code module is missing.")
     if os.environ.get("SWR_ROMFS_EXTRA_OVERLAY"):
         raise ValueError("This session already has an extra overlay. Run from a clean terminal.")
@@ -598,7 +646,7 @@ def launch(args):
         return code
 
 
-def menu(frames="game", display="game"):
+def menu(frames="game", display="game", sync_loads=False):
     identity = build_id(GAME.with_name("Orbitals_data"))
     edition = "Friend's Pass" if identity == PASS_BUILD else "Full" if identity == FULL_BUILD else "Unknown"
     print(f"\nOrbitals 1.0.5  |  {edition}  |  Experimental LAN\nSwitchRecomp by MZ Labs\n")
@@ -642,7 +690,8 @@ def menu(frames="game", display="game"):
             role = "host" if choice in ("2", "5") else "join"
             peer = input("Other PC's LAN, Radmin or Tailscale IPv4 address: ").strip()
             return launch(argparse.Namespace(role=role, peer=peer, exe=GAME, bind=None,
-                                             check=choice in ("2", "3"), port=47015, frames=frames, display=display))
+                                             check=choice in ("2", "3"), port=47015, frames=frames, display=display,
+                                             sync_loads=sync_loads))
 
 
 def main():
@@ -653,13 +702,16 @@ def main():
                             help="optional per-process frame profile for gameplay only")
     frame_args.add_argument("--display", choices=tuple(DISPLAY_MODES), default="game",
                             help="16:10 TV resolution override for the Smooth runtime")
-    sub.add_parser("menu", help="interactive LAN launcher", parents=[frame_args])
+    sync_args = argparse.ArgumentParser(add_help=False)
+    sync_args.add_argument("--sync-loads", action="store_true",
+                           help="coordinate controls during paired Vulkan loading screens")
+    sub.add_parser("menu", help="interactive LAN launcher", parents=[frame_args, sync_args])
     offline = sub.add_parser("offline", help="start without LAN", parents=[frame_args])
     offline.add_argument("--exe", type=Path, default=GAME)
     sub.add_parser("prepare", help="prepare shaders before launch").add_argument("--exe", type=Path, default=GAME)
     sub.add_parser("key", help="generate a fresh shared key locally")
     for role in ("host", "join"):
-        p = sub.add_parser(role, parents=[frame_args])
+        p = sub.add_parser(role, parents=[frame_args, sync_args])
         p.add_argument("peer", help="the other computer's LAN or VPN IPv4 address")
         p.add_argument("--bind", help="local IPv4 address (default uses the route to peer)")
         p.add_argument("--port", type=int, default=47015)
@@ -671,7 +723,7 @@ def main():
         return 0
     try:
         if args.role == "menu":
-            return menu(args.frames, args.display)
+            return menu(args.frames, args.display, args.sync_loads)
         return launch(args)
     except (OSError, ValueError, EOFError) as error:
         print(error, file=sys.stderr)

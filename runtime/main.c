@@ -603,6 +603,10 @@ int swr_main(int argc, char** argv){
     return 0;
   }
   split_path(argv[0]);
+#ifdef SWR_LAN_TEST_SIDECAR
+  /* The optional test executable shares the installed game module and data. */
+  if(!strcmp(g_exename,"Orbitals_Sync")) strcpy(g_exename,"Orbitals");
+#endif
   if(argc==2 && !strcmp(argv[1],"--check-code")){
     if(load_code() || g_mod->abi!=SWR_MODULE_ABI){
       fprintf(stderr,"Incompatible or missing recompiled code. Update or recompile the game.\n");

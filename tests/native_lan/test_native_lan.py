@@ -207,6 +207,30 @@ class LaunchTests(unittest.TestCase):
             self.assertIn("1,437 pipelines built ahead, 5 already available, 1 skipped", output.getvalue())
             self.assertNotIn("switched ports", output.getvalue())
 
+    def test_loading_report_only_copies_known_events(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+            log = Path(tmp) / "Orbitals.log"
+            event = "[  12.34] LAN: load 3 peer 4 release elapsed 2420 ms wait 570 ms"
+            log.write_text(event + "\n" + event + " private\n[ 12.35] LAN: key private\n"
+                           "[ 13.42] [vk] loading card start present 771 at 10100 ms\n"
+                           "[ 15.00] LAN: queue peak 7/64, full 0, no endpoint 2, wrong source 0, "
+                           "discarded on disconnect 0\n")
+            launch.save_transition_report(log, "host", 0)
+            report, = (Path(tmp) / "LAN Reports").glob("host-*.txt")
+            text = report.read_text()
+            self.assertIn(event, text)
+            self.assertIn("loading card start", text)
+            self.assertIn("queue peak", text)
+            self.assertNotIn("private", text)
+            self.assertEqual(len(text.splitlines()), 4)
+
+    def test_loading_menu_opt_in(self):
+        with mock.patch.object(launch, "build_id", return_value=launch.FULL_BUILD), \
+                mock.patch.object(launch, "launch", return_value=0) as run, \
+                mock.patch("builtins.input", side_effect=["5", "127.0.0.2"]), redirect_stdout(io.StringIO()):
+            launch.menu(sync_loads=True)
+            self.assertTrue(run.call_args.args[0].sync_loads)
+
     def test_slow_client_and_one_way_traffic(self):
         progress = launch.JoinProgress(False)
         self.assertIn("Waiting", progress.update("LAN: peer authenticated", 2))
@@ -444,11 +468,25 @@ class LinkTests(unittest.TestCase):
             self.assertEqual(p.returncode, 0, stderr)
             self.assertEqual(result.returncode, 0, result.stderr)
             for text in (stderr, result.stderr):
-                self.assertEqual("peer authenticated" in text, case == "pair")
+                self.assertEqual("peer authenticated" in text, case in ("pair", "travel", "mixed"))
                 self.assertNotIn(self.env["SWR_LAN_KEY"], text)
 
     def test_two_processes(self):
         self.run_pair("pair")
+
+    def test_transition_order_loss_timeouts_controls_and_stalls(self):
+        self.run_case("transition")
+
+    def test_transition_authentication_and_disconnect(self):
+        self.run_case("status", SWR_LAN_SYNC="1")
+
+    def test_two_transitions_swap_the_faster_peer(self):
+        self.env["SWR_LAN_SYNC"] = "1"
+        self.run_pair("travel")
+
+    def test_sync_disabled_on_one_peer(self):
+        self.env["SWR_LAN_SYNC"] = "1"
+        self.run_pair("mixed", SWR_LAN_SYNC="0")
 
     def test_wrong_secret(self):
         self.run_pair("wrong", SWR_LAN_KEY=secrets.token_hex(16))

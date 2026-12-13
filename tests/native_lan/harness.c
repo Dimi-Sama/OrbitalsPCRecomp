@@ -2,6 +2,8 @@
    Compiles the actual link and SDK callbacks with a bounded guest memory fixture. */
 #include "lan_link.c"
 #include "native_lan.c"
+#include "lan_controls.h"
+#include "nvn/vk/vk_load_watch.h"
 #include <assert.h>
 #include <time.h>
 
@@ -150,16 +152,218 @@ static void test_sdk(void) {
     assert(check_call(RECEIVE_FROM,fd,768,32,2,800,832)==3 && !memcmp(GP(768),"abc",3));
     assert(gr32(804)==peer_ip && gr32(832)==16 && sockets[fd].count==2);
     assert(check_call(RECEIVE,fd,768,2,0,0,0)==2 && sockets[fd].count==1);
+    u8 msg=1;
+    enqueue(1,9012,&msg,1);
+    sockets[fd].destination=7777;
+    enqueue(7776,7777,&msg,1);
+    for (int i=0;i<QUEUE;i++) enqueue(7777,7777,&msg,1);
+    assert(no_endpoint==1 && wrong_port==1 && queue_full==1 && queue_peak==QUEUE);
     link_state.last_rx=plat_ns()/1000000-11000;
     native_lan_tick();
-    assert(!sockets[fd].count && !connected);
+    assert(!sockets[fd].count && !connected && discarded==QUEUE);
     assert(!check_call(CLOSE_SOCKET,fd,0,0,0,0,0));
     assert(check_call(CLOSE_SOCKET,fd,0,0,0,0,0)==-1);
     native_lan_stop();
 }
 
+static void test_transition(void) {
+    LanTransition a={0}, b={0};
+    tr_step(&a,1,100,1,0);
+    assert(!tr_gate(&a));
+    assert(tr_step(&a,1,400,-1,0) && a.local.phase==TR_CANCEL);
+    assert(!tr_valid((LanStatus){1,0,TR_READY}));
+    assert(!tr_valid((LanStatus){0,1,TR_IDLE}));
+    assert(!tr_valid((LanStatus){2,1,99}));
+    /* Skipped card leaves different counters. Join clears first this time. */
+    tr_step(&a,1,500,1,0);
+    tr_step(&b,0,550,1,0);
+    tr_observe(&a,b.local,1,600);
+    tr_observe(&b,a.local,1,600);
+    tr_step(&a,1,600,0,0);
+    tr_step(&b,0,600,0,0);
+    assert(tr_gate(&a)==1 && tr_gate(&b)==1 && a.local.match==1 && b.local.match==2);
+    tr_step(&b,0,650,-1,1);
+    assert(tr_gate(&b)==2 && b.local.phase==TR_CLEAR);
+    tr_step(&b,0,660,0,1);
+    tr_observe(&a,b.local,3,670);
+    tr_observe(&a,(LanStatus){1,2,TR_LOADING},2,680);
+    tr_step(&a,1,700,-1,0);
+    assert(tr_gate(&a)==2 && a.peer.phase==TR_READY);
+    LanTransition saved=a;
+    tr_step(&a,1,710,0,1);
+    assert(a.local.phase==TR_RELEASE && !tr_gate(&a));
+    /* Drop the first release. Wait for the next complete snapshot. */
+    tr_step(&b,0,790,0,1);
+    assert(tr_gate(&b)==2);
+    tr_observe(&b,a.local,4,880);
+    tr_step(&b,0,880,0,0);
+    assert(b.local.phase==TR_RELEASE && !tr_gate(&b));
+    tr_step(&a,1,900,1,0);
+    assert(!tr_gate(&a)); /* stale ready from last load */
+    a=saved;
+    assert(tr_step(&a,1,5000,0,0) && !tr_gate(&a));
+    a=saved;
+    tr_observe(&a,(LanStatus){1,2,TR_LOADING},5,21000);
+    assert(tr_step(&a,1,21000,0,1) && !tr_gate(&a));
+    a=saved;
+    tr_observe(&a,(LanStatus){1,2,TR_CANCEL},5,750);
+    assert(tr_step(&a,1,750,0,0) && !tr_gate(&a));
+    a=saved;
+    assert(tr_step(&a,1,770,-2,0) && !tr_gate(&a));
+    a=saved;
+    tr_observe(&a,(LanStatus){2,0,TR_LOADING},5,820);
+    assert(tr_step(&a,1,820,0,1) && !tr_gate(&a));
+    /* Interruptions cannot generate a false end or strand a peer. */
+    LoadWatch w={0};
+    assert(!load_update(&w,100,1,1));
+    assert(load_update(&w,125000100,2,1)==1);
+    assert(!load_update(&w,9250000100ull,3,0) && w.active);
+    assert(load_update(&w,9400000100ull,4,0)==-1);
+    assert(!load_update(&w,9550000100ull,5,1));
+    assert(load_update(&w,9700000100ull,6,1)==1);
+    assert(load_update(&w,25700000100ull,7,0)==-2 && !w.active);
+    /* Equivalent packed 10-bit rows, with two alpha bits. */
+    u32 rgb[LOAD_ROWS][320]={0};
+    assert(!load_visible((u8 *)rgb,320,LOAD_RGB10));
+    for (int y=5;y<10;y++)
+        for (int x=90;x<220;x++) rgb[y][x]=0xc0000000u|(160u<<22)|(160u<<12)|(160u<<2);
+    assert(load_visible((u8 *)rgb,320,LOAD_RGB10));
+    u64 held=0;
+    PadState raw={.buttons=1027,.touch=1,.lx=31000,.ry=-20000};
+    PadState copy=lan_filter_pad(raw,1,&held);
+    assert(copy.buttons==1024 && !copy.touch && !copy.lx && !copy.ry);
+    assert(lan_filter_pad(raw,0,&held).buttons==1024);
+    assert(!lan_filter_pad((PadState){0},0,&held).buttons);
+    assert(lan_filter_pad(raw,0,&held).buttons==1027);
+}
+
+static void test_transition_wire(void) {
+    assert(native_lan_install() && active);
+    LanLink *l=&link_state;
+    l->remote=l->local^1;
+    l->ready=l->game_tx=l->game_rx=1;
+    u8 b[HEADER+STATUS_SIZE+MAC]={'O','R','B',2,TRANSITION,2,STATUS_SIZE};
+    memcpy(b+8,&l->remote,8);
+    memcpy(b+16,&l->local,8);
+    b[24]=1;
+    b[HEADER]=1;
+    b[HEADER+1]=TR_LOADING;
+    b[HEADER+4]=1;
+    assert(sign_message(l,b,HEADER+STATUS_SIZE,b+HEADER+STATUS_SIZE));
+    b[HEADER+4]=2;
+    accept_packet(l,b,sizeof b,250,enqueue);
+    assert(!l->transition.last_seq);
+    b[HEADER+4]=1;
+    accept_packet(l,b,sizeof b-1,300,enqueue);
+    assert(!l->transition.last_seq);
+    accept_packet(l,b,sizeof b,350,enqueue);
+    accept_packet(l,b,sizeof b,360,enqueue);
+    assert(l->transition.last_status==350 && !l->last_rx && !received_count && !no_endpoint);
+    lan_load_card(1);
+    transition_tick(l,400);
+    assert(lan_load_gate()==1);
+    u32 queued=lan_rx_stamp();
+    lan_load_card(-1);
+    transition_tick(l,500);
+    lan_consumed(queued);
+    transition_tick(l,600);
+    assert(lan_load_gate()==2 && l->transition.local.phase==TR_CLEAR);
+    lan_consumed(lan_rx_stamp());
+    transition_tick(l,700);
+    assert(l->transition.local.phase==TR_READY && lan_load_gate()==2);
+    disconnect_peer(l);
+    assert(!lan_load_gate() && !l->transition.last_seq && !l->game_tx && !l->game_rx);
+    native_lan_stop();
+}
+
+/* Use a sparse fixture by default. The optional replay file has two
+   320x26 RGBA samples per role, loading followed by post-load gameplay. */
+enum { SAMPLE_WIDTH=320 };
+static void test_card(LoadWatch *watch, int loading, u64 now) {
+    static u8 pixels[LOAD_ROWS][SAMPLE_WIDTH][4];
+    const char *path=getenv("ORBITALS_LAN_CARD_SAMPLES");
+    memset(pixels,0,sizeof pixels);
+    if (path) {
+        FILE *f=fopen(path,"rb");
+        assert(f && !fseek(f,loading ? 0 : (long)sizeof pixels,SEEK_SET));
+        assert(fread(pixels,1,sizeof pixels,f)==sizeof pixels);
+        fclose(f);
+    } else if (loading) {
+        for (int y=5;y<10;y++)
+            for (int x=90;x<220;x++) memset(pixels[y][x],160,3);
+    }
+    int visible=load_visible((u8 *)pixels,SAMPLE_WIDTH,LOAD_RGBA8);
+    assert(visible==loading);
+    assert(!load_update(watch,(now-125)*1000000,now-125,visible));
+    int edge=load_update(watch,now*1000000,now,visible);
+    assert(edge==(loading ? 1 : -1));
+    lan_load_card(edge);
+}
+
+/* Use the real detector, UDP and SDK send/receive callbacks. Exchange
+   game bytes even while gated. Only the display samples and timings are fixtures. */
+static int test_travel_pair(int mixed) {
+    assert(native_lan_install() && active);
+    int host=link_state.role==1;
+    LoadWatch watch={0};
+    int fd=check_call(OPEN_SOCKET,2,2,17,0,0,0);
+    u64 a=256;
+    assert(fd>=FIRST_FD);
+    write_address(a,16,local_ip,7777);
+    assert(!check_call(BIND_SOCKET,fd,a,16,0,0,0));
+    write_address(a,16,peer_ip,7777);
+    u64 start=plat_ns()/1000000, base=0, released=0, next=0;
+    int round=0, state=0, held=0, waited=0, read_held=0;
+    while (plat_ns()/1000000-start<9000) {
+        u64 now=plat_ns()/1000000;
+        native_lan_tick();
+        if (now>=next) {
+            gw32(a+32,123456);
+            check_call(SEND_TO,fd,a+32,4,0,a,16);
+            next=now+30;
+        }
+        if (check_call(RECEIVE,fd,a+64,16,0,0,0)>0) {
+            assert(gr32(a+64)==123456);
+            if (!base) base=now;
+            if (lan_load_gate()) read_held=1;
+        }
+        if (!base) { plat_sleep_ns(5000000); continue; }
+        if (mixed) assert(!lan_load_gate());
+        if (lan_load_gate()==1) held=1;
+        if (lan_load_gate()==2) waited=1;
+        int fast=host==!round;
+        if (!state && now-base>=200) {
+            test_card(&watch,1,now);
+            state=1;
+        } else if (state==1 && now-base>=(fast?700:1200)) {
+            test_card(&watch,0,now);
+            state=2;
+        } else if (state==2 && now-base>=1500) {
+            if (!mixed) {
+                assert(held && waited && read_held && !lan_load_gate());
+                assert(released);
+                if (fast) assert(released && released-base>=1050);
+            }
+            if (mixed || round) {
+                native_lan_stop();
+                return 0;
+            }
+            round=1; base=now; released=0;
+            held=waited=read_held=state=0;
+        }
+        if (waited && link_state.transition.local.phase==TR_RELEASE && !released) released=now;
+        plat_sleep_ns(5000000);
+    }
+    native_lan_stop();
+    return 4;
+}
+
 int main(int argc,char **argv) {
     assert(argc==2);
+    if (!strcmp(argv[1],"transition")) { test_transition(); return 0; }
+    if (!strcmp(argv[1],"status")) { test_transition_wire(); return 0; }
+    if (!strcmp(argv[1],"travel")) return test_travel_pair(0);
+    if (!strcmp(argv[1],"mixed")) return test_travel_pair(1);
     if (!strcmp(argv[1],"pair")) return native_lan_check();
     if (!strcmp(argv[1],"sdk")) { test_sdk(); return 0; }
     if (!strcmp(argv[1],"wrong")) {

@@ -4,6 +4,8 @@
 /* hid. games read the shared memory directly, so we fill it in the real layout (17 entry LIFOs) */
 #include "rt.h"
 #include "hid_layout.h"
+#include "lan_link.h"
+#include "lan_controls.h"
 #include <math.h>
 
 KShmem* kshmem_new(u64 size, const char* name);
@@ -88,20 +90,24 @@ void hid_update(void){
   u8* b=kshmem_ptr(g_hid_shm);
   g_samp++;
   int handheld=primary_is_handheld();
-  u8 st[0x28]; pad_state(st,&g_pad,!handheld);
+  static u64 held[2];
+  int waiting=lan_load_gate();
+  PadState first=lan_filter_pad(g_pad,waiting,&held[0]);
+  PadState other=lan_filter_pad(g_pad2,waiting,&held[1]);
+  u8 st[0x28]; pad_state(st,&first,!handheld);
   /* The host primary pad drives one guest device, either No1 or Handheld. */
   u8* e0=b+HO_HidSharedMemory_npad;
   lifo_push(e0+HO_HidNpadInternalState_full_key_lifo,HS_HidNpadCommonStateAtomicStorage,st,0x28,g_samp);
   lifo_push(e0+HO_HidNpadInternalState_joy_dual_lifo,HS_HidNpadCommonStateAtomicStorage,st,0x28,g_samp);
   lifo_push(e0+HO_HidNpadInternalState_handheld_lifo,HS_HidNpadCommonStateAtomicStorage,st,0x28,g_samp);
   u8* eh=b+HO_HidSharedMemory_npad+8*HS_HidNpadSharedMemoryEntry;
-  pad_state(st,&g_pad,handheld);
+  pad_state(st,&first,handheld);
   lifo_push(eh+HO_HidNpadInternalState_handheld_lifo,HS_HidNpadCommonStateAtomicStorage,st,0x28,g_samp);
   lifo_push(eh+HO_HidNpadInternalState_full_key_lifo,HS_HidNpadCommonStateAtomicStorage,st,0x28,g_samp);
   static u32 second_style;
   u32 style=__atomic_load_n(&g_pad2_connected,__ATOMIC_ACQUIRE) ? player_style() : 0;
   u8* e1=b+HO_HidSharedMemory_npad+HS_HidNpadSharedMemoryEntry;
-  u8 second[0x28]; pad_state(second,&g_pad2,style!=0);
+  u8 second[0x28]; pad_state(second,&other,style!=0);
   lifo_push(e1+HO_HidNpadInternalState_full_key_lifo,HS_HidNpadCommonStateAtomicStorage,second,sizeof second,g_samp);
   lifo_push(e1+HO_HidNpadInternalState_joy_dual_lifo,HS_HidNpadCommonStateAtomicStorage,second,sizeof second,g_samp);
   if(style!=second_style){ player_setup(b,1,style); second_style=style; }
@@ -122,9 +128,9 @@ void hid_update(void){
   lifo_push(eh+HO_HidNpadInternalState_handheld_six_axis_sensor_lifo,HS_HidSixAxisSensorStateAtomicStorage,six,sizeof six,g_samp);
   /* touch */
   u8 ts[HS_HidTouchScreenState]; memset(ts,0,sizeof ts); memcpy(ts,&g_samp,8);
-  if(g_pad.touch){ u32 cnt=1; memcpy(ts+HO_HidTouchScreenState_count,&cnt,4);
+  if(first.touch){ u32 cnt=1; memcpy(ts+HO_HidTouchScreenState_count,&cnt,4);
     u8* t=ts+HO_HidTouchScreenState_touches; u64 dt=0; memcpy(t,&dt,8); u32 attr2=0, fid=0; memcpy(t+8,&attr2,4); memcpy(t+12,&fid,4);
-    u32 xy[4]={(u32)g_pad.tx,(u32)g_pad.ty,20,20}; memcpy(t+16,xy,16); }
+    u32 xy[4]={(u32)first.tx,(u32)first.ty,20,20}; memcpy(t+16,xy,16); }
   lifo_push(b+HO_HidSharedMemory_touchscreen+HO_HidTouchScreenSharedMemoryFormat_lifo,HS_HidTouchScreenStateAtomicStorage,ts,sizeof ts,g_samp);
   /* keyboard/mouse/debug pad: only bump the counters */
   u8 kb[HS_HidKeyboardState]; memset(kb,0,sizeof kb); memcpy(kb,&g_samp,8);

@@ -16,7 +16,8 @@
 #include "rt.h"
 #include "lan_link.h"
 
-enum { HELLO=1, CONFIRM, DATA, BYE, HEADER=36, MAC=32 };
+#include "lan_transition.h"
+enum { HELLO=1, CONFIRM, DATA, BYE, TRANSITION, HEADER=36, MAC=32, STATUS_SIZE=12 };
 #ifdef _WIN32
 typedef SOCKET LanSocket;
 #else
@@ -39,9 +40,36 @@ typedef struct {
 #endif
     u8 key[16], role;
     u64 local, remote, sent, high, window, last_rx, next_ping;
-    int ready;
+    int ready, sync_enabled, game_tx, game_rx, rx_pending;
+    LanTransition transition;
 } LanLink;
 static LanLink link_state = {.sock=INVALID_SOCKET};
+static int card_edge, input_gate;
+
+uint32_t lan_rx_stamp(void) {
+    LanStatus a=link_state.transition.local;
+    return a.phase==TR_CLEAR ? a.id : 0;
+}
+
+void lan_consumed(uint32_t stamp) {
+    link_state.game_rx=1;
+    if (stamp && stamp==lan_rx_stamp()) link_state.rx_pending=1;
+}
+
+void lan_load_card(int change) {
+    __atomic_store_n(&card_edge,change,__ATOMIC_RELEASE);
+}
+
+int lan_load_gate(void) {
+    return __atomic_load_n(&input_gate,__ATOMIC_ACQUIRE);
+}
+
+static void reset_transition(LanLink *l) {
+    l->transition=(LanTransition){0};
+    l->game_tx=l->game_rx=l->rx_pending=0;
+    lan_load_card(0);
+    __atomic_store_n(&input_gate,0,__ATOMIC_RELEASE);
+}
 
 static void wipe(void *data, size_t size) {
 #ifdef _WIN32
@@ -149,6 +177,9 @@ int lan_open(int host, u32 *local, u32 *remote) {
         return 0;
     }
     l->role=host?1:2;
+    const char *sync=getenv("SWR_LAN_SYNC");
+    l->sync_enabled=sync && !strcmp(sync,"1");
+    reset_transition(l);
     from.sin_port=to.sin_port=htons((u16)port);
     int error=open_socket(l,&from,&to);
     if (error) {
@@ -204,10 +235,42 @@ static int transmit(int type, u16 src, u16 dst, const u8 *data, int n) {
 }
 
 int lan_send(u16 src, u16 dst, const u8 *data, int n) {
-    return link_state.ready && src && dst && transmit(DATA,src,dst,data,n);
+    if (!link_state.ready || !src || !dst || !transmit(DATA,src,dst,data,n)) return 0;
+    link_state.game_tx=1;
+    return 1;
+}
+
+/* Optional v2 extension. Old builds ignore type 5. Keep sending CONFIRM
+   unchanged, and never inject control messages into a guest socket. */
+static void transition_tick(LanLink *l, u64 now) {
+    LanTransition *t=&l->transition;
+    int edge=__atomic_exchange_n(&card_edge,0,__ATOMIC_ACQ_REL);
+    if (!l->game_tx || !l->game_rx) return;
+    LanStatus old=t->local;
+    const char *reason=tr_step(t,l->role==1,now,edge,l->rx_pending);
+    l->rx_pending=0;
+    LanStatus a=t->local;
+    if (old.id!=a.id || old.match!=a.match || old.phase!=a.phase) {
+        static const char *names[]={"idle","loading","cleared","traffic","release","cancel"};
+        LOG("LAN: load %u peer %u %s elapsed %llu ms wait %llu ms%s%s\n",a.id,a.match,names[a.phase],
+            (unsigned long long)(now-t->started),(unsigned long long)(t->cleared ? now-t->cleared : 0),
+            reason ? " - " : "",reason ? reason : "");
+        __atomic_store_n(&input_gate,tr_gate(t),__ATOMIC_RELEASE);
+        t->next_send=0;
+    }
+    if (now>=t->next_send) {
+        u8 body[STATUS_SIZE]={1,a.phase,0,0};
+        memcpy(body+4,&a.id,4);
+        memcpy(body+8,&a.match,4);
+        transmit(TRANSITION,0,0,body,sizeof body);
+        /* Repeat complete snapshots, including a lost release, without
+           imposing delivery or ordering rules on the game's UDP stream. */
+        t->next_send=now+((tr_active(a.phase) || tr_active(t->peer.phase)) ? 150 : 1000);
+    }
 }
 
 static void disconnect_peer(LanLink *l) {
+    reset_transition(l);
     LOG("LAN: peer disconnected, resetting session\n");
     l->ready=0;
     l->remote=l->sent=l->high=l->window=l->last_rx=l->next_ping=0;
@@ -236,9 +299,9 @@ static void accept_packet(LanLink *l, u8 *b, int len, u64 now, LanReceive receiv
     u16 n,src,dst;
     u64 sender,echo,seq;
     if (len<HEADER+MAC || len>HEADER+MAC+LAN_MAX_DATA || memcmp(b,"ORB\2",4) ||
-        b[5]!=3-l->role || b[4]<HELLO || b[4]>BYE) return;
+        b[5]!=3-l->role || b[4]<HELLO || b[4]>TRANSITION) return;
     memcpy(&n,b+6,2);
-    if (len!=HEADER+n+MAC || (b[4]!=DATA && n) ||
+    if (len!=HEADER+n+MAC || (b[4]==TRANSITION ? (!l->sync_enabled || n!=STATUS_SIZE) : (b[4]!=DATA && n)) ||
         !sign_message(l,b,HEADER+n,tag)) return;
     volatile unsigned diff=0;
     for (int i=0;i<MAC;i++) diff|=tag[i]^b[HEADER+n+i];
@@ -256,6 +319,17 @@ static void accept_packet(LanLink *l, u8 *b, int len, u64 now, LanReceive receiv
         }
         return; /* A replayed hello cannot prolong a connection. */
     }
+    if (b[4]==TRANSITION) {
+        const u8 *body=b+HEADER;
+        if (!l->ready || echo!=l->local || src || dst || body[0]!=1 || body[2] || body[3]) return;
+        LanStatus p={.phase=body[1]};
+        memcpy(&p.id,body+4,4);
+        memcpy(&p.match,body+8,4);
+        if (!tr_valid(p) || !new_sequence(l,seq)) return;
+        if (!l->transition.last_seq) LOG("LAN: peer supports loading coordination\n");
+        tr_observe(&l->transition,p,seq,now);
+        return; /* Loading status alone cannot keep an expired connection alive. */
+    }
     if (echo!=l->local || (!l->ready && b[4]!=CONFIRM) || !new_sequence(l,seq)) return;
     if (!l->ready) {
         l->remote=sender;
@@ -272,8 +346,10 @@ int lan_poll(LanReceive receive) {
     LanLink *l=&link_state;
     if (l->sock==INVALID_SOCKET) return 0;
     u64 now=plat_ns()/1000000;
-    if (l->ready && now-l->last_rx>10000) disconnect_peer(l);
-    if (l->sock==INVALID_SOCKET) return 0;
+    if (l->ready && now-l->last_rx>10000) {
+        disconnect_peer(l);
+        return 0; /* Flush the SDK queues before accepting a new session. */
+    }
     if (now>=l->next_ping) {
         transmit(l->ready?CONFIRM:HELLO,0,0,NULL,0);
         l->next_ping=now+(l->ready?1000:300);
@@ -286,14 +362,18 @@ int lan_poll(LanReceive receive) {
         int n=recv(l->sock,b,sizeof b,MSG_TRUNC);
 #endif
         if (n<0) break;
+        int was_ready=l->ready;
         accept_packet(l,b,n,now,receive);
+        if (was_ready && !l->ready) break;
     }
+    if (l->ready && l->sync_enabled) transition_tick(l,now);
     return l->ready;
 }
 
 void lan_close(void) {
     LanLink *l=&link_state;
     if (l->ready) transmit(BYE,0,0,NULL,0);
+    reset_transition(l);
 #ifdef _WIN32
     if (l->alg) BCryptCloseAlgorithmProvider(l->alg,0);
     if (l->sock!=INVALID_SOCKET) closesocket(l->sock);

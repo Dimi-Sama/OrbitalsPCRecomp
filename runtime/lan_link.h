@@ -10,4 +10,11 @@ int lan_open(int host, uint32_t *local, uint32_t *remote);
 void lan_close(void);
 int lan_poll(LanReceive receive);
 int lan_send(uint16_t source, uint16_t destination, const uint8_t *data, int size);
+/* Stamp enqueued packets so pre-exit backlog cannot signal fresh traffic. */
+uint32_t lan_rx_stamp(void);
+void lan_consumed(uint32_t stamp);
+/* Vulkan publishes observations without taking the network lock. HID and the
+   overlay read 0 (pass), 1 (paired load), or 2 (waiting after card exit). */
+void lan_load_card(int change);
+int lan_load_gate(void);
 #endif
