@@ -233,7 +233,7 @@ def main():
     os.makedirs(a.dump, exist_ok=True); os.makedirs(os.path.join(a.cache, 'vk'), exist_ok=True)
     log = open(os.path.join(a.cache, 'nxs_live.log'), 'a', buffering=1)
     say = lambda s: log.write(time.strftime('%H:%M:%S ') + s + '\n')
-    try: xl = F.Translator(a.xlate, a.dotnet)
+    try: xl = F.Translator(a.xlate, a.dotnet, persistent=True, log=say)
     except Exception as e: say('no translator: %s (.NET 10 runtime installed?)' % e); return 1
     cache = C.Cache(a.cache)
     w = tempfile.mkdtemp(prefix='nxs_live_')
@@ -314,7 +314,9 @@ def main():
     except OSError as e:
         say('live translator stopped: %s' % e)
         return 1
-    finally: shutil.rmtree(w, ignore_errors=True)
+    finally:
+        xl.close()
+        shutil.rmtree(w, ignore_errors=True)
     return 0
 
 
