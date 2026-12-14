@@ -549,6 +549,8 @@ static void accept_packet(LanLink *l, u8 *b, int len, u64 now, LanReceive receiv
     if (!l->ready) {
         l->remote=sender;
         l->ready=1;
+        l->ending=0; /* a stale end from a previous session must not end this one */
+        l->next_end=0;
         transmit(CONFIRM,0,0,NULL,0);
         LOG("LAN: peer authenticated (gameplay connection pending)\n");
     }
