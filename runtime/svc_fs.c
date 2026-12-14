@@ -5,6 +5,9 @@
    to normal folders */
 #include "rt.h"
 #include "orbitals_buttons.h"
+#include "native_lan.h"
+#include "lan_link.h"
+#include "lan_world.h"
 #include <ctype.h>
 
 #define FS_NOTFOUND RC(2,1)
@@ -208,20 +211,26 @@ static FILE* rf_open(const char* path){
    (#8). Once the game has drawn the movie's frames (vk_replay.c: its Bink output shader), the movie ends 0.4 s after the last one (NXRT_MOVIE_BINK_END=0: the read timer alone). */
 static u64 g_movie_ns, g_movie_bink0; static int g_movie_eof;
 static u64 g_bink_ns, g_bink_n;
-void swr_bink_drawn(void){ __atomic_store_n(&g_bink_ns, plat_ns(), __ATOMIC_RELAXED); __atomic_add_fetch(&g_bink_n, 1, __ATOMIC_RELAXED); }
+/* The movie stays active while the game waits for the other machine. */
+void swr_bink_drawn(void){
+  __atomic_store_n(&g_bink_ns, lan_play_clock(), __ATOMIC_RELAXED);
+  __atomic_add_fetch(&g_bink_n, 1, __ATOMIC_RELAXED);
+  lan_story_drawn();
+}
 static void movie_note(const RFile* f, u64 off, u64 n){
   size_t pl=strlen(f->path);
   if(pl<4 || strcmp(f->path+pl-4,".bk2") || strstr(f->path,"/Movies/UI/")) return;
-  u64 now=plat_ns(), last=__atomic_load_n(&g_movie_ns,__ATOMIC_RELAXED);
+  u64 last=__atomic_load_n(&g_movie_ns,__ATOMIC_RELAXED), now=lan_play_clock();
   if(!last || now-last>=3500000000ull) __atomic_store_n(&g_movie_bink0, __atomic_load_n(&g_bink_n,__ATOMIC_RELAXED), __ATOMIC_RELAXED);   /* a new movie */
   __atomic_store_n(&g_movie_eof, off+n>=f->off+f->size, __ATOMIC_RELAXED);
   __atomic_store_n(&g_movie_ns, now, __ATOMIC_RELEASE); }
 int swr_movie_playing(void){
   u64 t=__atomic_load_n(&g_movie_ns,__ATOMIC_ACQUIRE); if(!t) return 0;
-  if(plat_ns()-t >= (__atomic_load_n(&g_movie_eof,__ATOMIC_RELAXED)? 750000000ull : 3500000000ull)) return 0;
+  if(lan_play_clock()-t >= (__atomic_load_n(&g_movie_eof,__ATOMIC_RELAXED)? 750000000ull : 3500000000ull)) return 0;
   static int bink=-1; if(bink<0){ const char* e=getenv("NXRT_MOVIE_BINK_END"); bink=!(e && *e=='0'); }
-  if(bink && __atomic_load_n(&g_bink_n,__ATOMIC_RELAXED)>__atomic_load_n(&g_movie_bink0,__ATOMIC_RELAXED) &&
-     plat_ns()-__atomic_load_n(&g_bink_ns,__ATOMIC_RELAXED)>400000000ull) return 0;
+  if(bink && __atomic_load_n(&g_bink_n,__ATOMIC_RELAXED)>__atomic_load_n(&g_movie_bink0,__ATOMIC_RELAXED)) {
+    u64 drawn=__atomic_load_n(&g_bink_ns,__ATOMIC_RELAXED);
+    if(lan_play_clock()-drawn>400000000ull) return 0; }
   return 1; }
 
 extern volatile int g_swr_trace_on;
@@ -258,6 +267,16 @@ int romfs_read(u64 off, void* dst, u64 size){
     { extern void vp9_note_file(const char* path); vp9_note_file(f->path); }
 #endif
     if(!f->logged){ f->logged=1; LOG("romfs: %s (%.1f KB)\n",romfs_log_name(f->path),(double)f->size/1024.0); }
+    if(lan_world_enabled() && lan_load_gate()==1){
+      unsigned movie=lan_story_id(romfs_log_name(f->path));
+      if(movie){
+        /* rfiles is immutable after initialization apart from the logged
+           flag. Wait before opening the LRU file, outside the RomFS lock. */
+        pm_unlock(&g_romlock);
+        native_lan_story_read(movie);
+        romfs_lock();
+      }
+    }
     movie_note(f,off,n);
     FILE* fp=rf_open(f->path);
     /* SWR_TRACE_BK2=1: reads of Bink movies, the first 300 one by one (time, offset in the file, size, host time), then

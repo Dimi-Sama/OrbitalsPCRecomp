@@ -207,6 +207,59 @@ class LaunchTests(unittest.TestCase):
             self.assertIn("1,437 pipelines built ahead, 5 already available, 1 skipped", output.getvalue())
             self.assertNotIn("switched ports", output.getvalue())
 
+    def test_loading_report_only_copies_known_events(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+            log = Path(tmp) / "Orbitals.log"
+            event = "[  12.34] LAN: load 3 peer 4 release elapsed 2420 ms wait 570 ms"
+            log.write_text(event + "\n" + event + " private\n[ 12.35] LAN: key private\n"
+                           "[ 13.42] [vk] loading card start present 771 at 10100 ms\n"
+                           "[ 13.43] LAN: world 3 holding movie story 1\n"
+                           "[ 13.44] LAN: world 3 resume movie after 10 ms\n"
+                           "[ 13.50] LAN: playback 3 first draw queued\n"
+                           "[ 14.80] LAN: playback 3 first present submitted\n"
+                           "[ 14.81] LAN: scene 3 visible before present\n"
+                           "[ 14.82] LAN: scene 3 presenter waited 10 ms\n"
+                           "[ 14.83] LAN: scene 3 visible present submitted\n"
+                           "[ 14.84] LAN: scene 3 visible present submitted private\n"
+                           "[ 14.90] LAN: session ended by host menu\n"
+                           "[ 14.95] LAN: playback 3 first draw queued private\n"
+                           "[ 13.45] LAN: world 3 holding game story 1 private\n"
+                           "[ 13.46] LAN: load 3 peer 4 cancel elapsed 5301 ms wait 4000 ms - peer status expired\n"
+                           "[ 15.00] LAN: queue peak 7/64, full 0, no endpoint 2, wrong source 0, "
+                           "discarded on disconnect 0\n")
+            launch.save_transition_report(log, "host", 0, "0123abcd")
+            report, = (Path(tmp) / "LAN Reports").glob("host-*-0123abcd.txt")
+            text = report.read_text()
+            self.assertIn(event, text)
+            self.assertIn("loading card start", text)
+            self.assertIn("queue peak", text)
+            self.assertNotIn("private", text)
+            self.assertIn("holding movie story 1", text)
+            self.assertIn("resume movie after 10 ms", text)
+            self.assertIn("peer status expired", text)
+            self.assertIn("first present submitted", text)
+            self.assertIn("session ended by host menu", text)
+            self.assertIn("scene 3 visible before present", text)
+            self.assertIn("scene 3 presenter waited 10 ms", text)
+            self.assertIn("scene 3 visible present submitted", text)
+            self.assertEqual(len(text.splitlines()), 13)
+
+    def test_loading_menu_opt_in(self):
+        with mock.patch.object(launch, "build_id", return_value=launch.FULL_BUILD), \
+                mock.patch.object(launch, "launch", return_value=0) as run, \
+                mock.patch("builtins.input", side_effect=["5", "127.0.0.2"]), redirect_stdout(io.StringIO()):
+            launch.menu(sync_loads=True)
+            self.assertTrue(run.call_args.args[0].sync_loads)
+            self.assertFalse(run.call_args.args[0].wait_world)
+
+    def test_world_wait_menu_opt_in(self):
+        with mock.patch.object(launch, "build_id", return_value=launch.FULL_BUILD), \
+                mock.patch.object(launch, "launch", return_value=0) as run, \
+                mock.patch("builtins.input", side_effect=["4", "127.0.0.1"]), redirect_stdout(io.StringIO()):
+            launch.menu(wait_world=True)
+            self.assertTrue(run.call_args.args[0].wait_world)
+            self.assertEqual(run.call_args.args[0].role, "join")
+
     def test_slow_client_and_one_way_traffic(self):
         progress = launch.JoinProgress(False)
         self.assertIn("Waiting", progress.update("LAN: peer authenticated", 2))
@@ -377,6 +430,7 @@ class LinkTests(unittest.TestCase):
                         SWR_LAN_KEY=secrets.token_hex(16), SWR_LAN_BIND="127.0.0.1",
                         SWR_LAN_PEER="127.0.0.2")
         self.env.pop("SWR_NO_HLE", None)
+        self.env.pop("SWR_LAN_WAIT_WORLD", None)
 
     def run_case(self, case, **kwargs):
         result = subprocess.run([self.exe, case], env=dict(self.env, **kwargs), capture_output=True,
@@ -444,11 +498,54 @@ class LinkTests(unittest.TestCase):
             self.assertEqual(p.returncode, 0, stderr)
             self.assertEqual(result.returncode, 0, result.stderr)
             for text in (stderr, result.stderr):
-                self.assertEqual("peer authenticated" in text, case == "pair")
+                self.assertEqual("peer authenticated" in text, case in ("pair", "travel", "mixed", "world"))
                 self.assertNotIn(self.env["SWR_LAN_KEY"], text)
 
     def test_two_processes(self):
         self.run_pair("pair")
+
+    def test_transition_order_loss_timeouts_controls_and_stalls(self):
+        self.run_case("transition")
+
+    def test_transition_authentication_and_disconnect(self):
+        self.run_case("status", SWR_LAN_SYNC="1")
+
+    def test_two_transitions_swap_the_faster_peer(self):
+        self.env["SWR_LAN_SYNC"] = "1"
+        self.run_pair("travel")
+
+    def test_sync_disabled_on_one_peer(self):
+        self.env["SWR_LAN_SYNC"] = "1"
+        self.run_pair("mixed", SWR_LAN_SYNC="0")
+
+    def test_world_wait_slow_disk_deadlines_and_frame_gap(self):
+        self.run_case("long_load", SWR_LAN_SYNC="1", SWR_LAN_WAIT_WORLD="1")
+
+    def test_long_black_gap_and_animation_flash_do_not_end_loading(self):
+        self.run_case("scene_samples")
+
+    def test_stale_peer_releases_pending_visible_frame(self):
+        self.run_case("scene_cancel", SWR_LAN_SYNC="1", SWR_LAN_WAIT_WORLD="1")
+
+    def test_first_movie_frame_before_loading_fade(self):
+        self.run_case("before_fade", SWR_LAN_SYNC="1", SWR_LAN_WAIT_WORLD="1")
+
+    def test_paired_movie_without_draw_signal(self):
+        self.run_case("render_wait", SWR_LAN_SYNC="1", SWR_LAN_WAIT_WORLD="1")
+
+    def test_return_to_menu_and_authenticated_end(self):
+        self.run_case("return_menu", SWR_LAN_SYNC="1", SWR_LAN_WAIT_WORLD="1")
+
+    def test_world_time_movie_queue_and_disconnect(self):
+        self.run_case("clock", SWR_LAN_SYNC="1", SWR_LAN_WAIT_WORLD="1")
+
+    def test_park_and_resume_movie_and_game_in_both_orders(self):
+        self.env.update(SWR_LAN_SYNC="1", SWR_LAN_WAIT_WORLD="1")
+        self.run_pair("world")
+
+    def test_control_only_peer_cannot_trigger_world_hold(self):
+        self.env.update(SWR_LAN_SYNC="1", SWR_LAN_WAIT_WORLD="1")
+        self.run_pair("mixed", SWR_LAN_WAIT_WORLD="0")
 
     def test_wrong_secret(self):
         self.run_pair("wrong", SWR_LAN_KEY=secrets.token_hex(16))

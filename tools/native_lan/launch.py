@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 import getpass
 import hashlib
+import importlib.util
 import ipaddress
 import json
 import os
@@ -505,8 +506,49 @@ def start_game(command, exe, env, frames):
         yield proc
 
 
+# Allow-list complete events. Reports must contain no raw log lines with
+# arbitrary paths, addresses, user names, or session keys.
+SYNC_EVENT = re.compile(
+    r"\[\s*\d+\.\d+\] (?:"
+    r"\[vk\] loading card (?:detector enabled|unsupported viewport or transfer format|"
+    r"unavailable, allocation failed|(?:start|end|gap) present \d+ at \d+ ms)"
+    r"|LAN: (?:peer supports loading coordination|peer disconnected, resetting session|"
+    r"peer authenticated \(gameplay connection pending\)|"
+    r"cooperative world wait enabled|world \d+ holding (?:game|movie|frame) story \d+|"
+    r"world \d+ resume (?:game|movie|frame) after \d+ ms|"
+    r"playback \d+ (?:story \d+ requested|first draw queued|first present submitted|"
+    r"draw unavailable|presentation timeout)|"
+    r"scene \d+ (?:visible before present|visible present submitted|presenter waited \d+ ms|"
+    r"using card fallback|presentation timeout)|"
+    r"host returned to menu|session ended by host (?:menu|exit)|returning joiner to launcher|"
+    r"load \d+ peer \d+ (?:loading|cleared|traffic|ready|release|cancel) elapsed \d+ ms wait \d+ ms"
+    r"(?: - (?:lost observation|load timeout|wait timeout|peer status expired|peer moved on|"
+    r"unpaired card|world timeout|story mismatch|frame timeout|id exhausted))?|"
+    r"queue peak \d+/\d+, full \d+, no endpoint \d+, wrong source \d+, discarded on disconnect \d+|"
+    r"stopped, guest datagrams sent \d+ received \d+))")
+
+
+def save_transition_report(log, role, code, report_id=""):
+    if not log.is_file():
+        return
+    try:
+        folder = log.parent / "LAN Reports"
+        folder.mkdir(exist_ok=True)
+        tag = f"-{report_id}" if re.fullmatch("[0-9a-f]{8}", report_id) else ""
+        out = folder / f"{role}-{time.time_ns()}{tag}.txt"
+        with log.open(encoding="utf-8", errors="replace") as src, out.open("x", encoding="utf-8") as dst:
+            dst.write(f"Orbitals LAN loading test | {role} | exit {code}\n")
+            for line in src:
+                line = line.strip()
+                if SYNC_EVENT.fullmatch(line):
+                    dst.write(line + "\n")
+        print(f"Loading report saved to {out}", flush=True)
+    except OSError as error:
+        print(f"Could not write the loading report. {error}", file=sys.stderr)
+
+
 def run_game(command, exe, env, host, frames="game"):
-    log = exe.with_suffix(".log")
+    log = exe.with_name("Orbitals.log") if exe.stem in ("Orbitals_Sync", "Orbitals_Wait") else exe.with_suffix(".log")
     # The runtime truncates this file on startup. Keep one log for troubleshooting
     # and prevent a previous session from triggering the current status messages.
     if log.is_file():
@@ -536,6 +578,12 @@ def run_game(command, exe, env, host, frames="game"):
             *lines, partial = (partial + data).split(b"\n")
             now = time.monotonic()
             for line in lines:
+                if b"LAN: " in line:
+                    event = line.decode(errors="replace").strip()
+                    if SYNC_EVENT.fullmatch(event):
+                        print(event, flush=True)
+                        if "LAN: session ended by host " in event:
+                            print("The host ended this session. Closing the joining game.", flush=True)
                 if b"LAN:" in line or b"[vk] pipeline prewarm done:" in line:
                     message = progress.update(line.decode(errors="replace"), now)
                     if message:
@@ -546,8 +594,57 @@ def run_game(command, exe, env, host, frames="game"):
             if len(data) == 1024 * 1024:
                 continue
             if code is not None:
+                if env.get("SWR_LAN_SYNC") == "1":
+                    save_transition_report(log, "host" if host else "join", code,
+                                           env.get("SWR_LAN_REPORT_ID", ""))
                 return code
             time.sleep(0.5)
+
+
+def lobby_module():
+    # The Windows embeddable interpreter can exclude the script directory.
+    path = Path(__file__).resolve().with_name("orbitals_lobby.py")
+    spec = importlib.util.spec_from_file_location("orbitals_lobby", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def launch_lobby(args, exe, data, cache, env):
+    host = args.role == "host"
+    command = [str(exe), "--renderer=vulkan"]
+    select_runtime(command, exe, args.frames, env["SWR_ORBITALS_DISPLAY"])
+    configure_graphics(exe.parent, env)
+    env.setdefault("SWR_HOST_THREAD_STACK_MB", "256")
+    env.update(SWR_LAN_ROLE=args.role, SWR_LAN_PORT=str(args.port))
+    lobby = lobby_module()
+    with tempfile.TemporaryDirectory(prefix="session-", dir=cache) as folder:
+        try:
+            with lobby.connect(host, addresses, args.bind) as session:
+                make_overlay(Path(folder), data, host, session.local, session.peer)
+                env.update(SWR_LAN_BIND=session.local, SWR_LAN_PEER=session.peer,
+                           SWR_LAN_KEY=session.value(b"probe")[:16].hex())
+                print("Both players joined. Checking the game UDP connection...", flush=True)
+                # The probe uses the game executable, so it also tests game-specific
+                # firewall rules. The real game gets an independent session key.
+                result = subprocess.run([str(exe), "--check-lan"], cwd=exe.parent, env=env, timeout=40)
+                if result.returncode:
+                    raise ValueError("Game connection failed. Check UDP 47015 on both PCs.")
+                # Separate derivation so the two reports are easy to pair
+                # without including either game or connection-check keys.
+                report_id = session.value(b"report")[:4].hex()
+                print(f"Report ID {report_id}", flush=True)
+                env.update(SWR_LAN_KEY=session.value(b"game")[:16].hex(),
+                           SWR_LAN_REPORT_ID=report_id, SWR_ROMFS_EXTRA_OVERLAY=folder)
+                session.countdown()
+        except (KeyboardInterrupt, lobby.Cancelled):
+            print("\nLobby closed. No game started.")
+            return None
+        except lobby.PairingUnavailable as exc:
+            raise ValueError(str(exc)) from exc
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError("The game connection check timed out. Check UDP 47015.") from exc
+        return run_game(command, exe, env, host, args.frames)
 
 
 def launch(args):
@@ -566,16 +663,44 @@ def launch(args):
         configure_graphics(exe.parent, env)
         with start_game([str(exe), "--renderer=vulkan"], exe, env, args.frames) as proc:
             return proc.wait()
-    local, peer = addresses(args.peer, args.bind, args.port)
-    data = exe.with_name(exe.stem + "_data")
+    auto = getattr(args, "lobby", False)
+    if not auto:
+        local, peer = addresses(args.peer, args.bind, args.port)
+    world = getattr(args, "wait_world", False) or env.get("SWR_LAN_WAIT_WORLD") == "1"
+    if world:
+        env["SWR_LAN_WAIT_WORLD"] = "1"
+    if world or getattr(args, "sync_loads", False):
+        env["SWR_LAN_SYNC"] = "1"
+    if env.get("SWR_LAN_TEST_SIDECAR") == "1":
+        sidecar = "Orbitals_Wait" if world else "Orbitals_Sync"
+        exe = exe.with_name(sidecar + EXE_SUFFIX).resolve(strict=True)
+    stem = "Orbitals" if exe.stem in ("Orbitals_Sync", "Orbitals_Wait") else exe.stem
+    data = exe.with_name(stem + "_data")
     identity = build_id(data)
     check_build(identity, args.role, args.check)
-    if b"--check-lan" not in exe.read_bytes():
+    markers = exe.read_bytes()
+    if env.get("SWR_LAN_SYNC") == "1" and not args.check:
+        if b"SWR_LAN_SYNC" not in markers:
+            raise ValueError("Rebuild the runtime with LAN loading support first.")
+        if world:
+            if b"SWR_LAN_WAIT_WORLD" not in markers:
+                raise ValueError("This version lacks the experimental game and movie wait.")
+            print("World wait enabled. Use the same mode on both PCs. A still picture during a wait is expected.",
+                  flush=True)
+        else:
+            print("Automatic LAN loading test enabled. LAN WAIT means controls are held.", flush=True)
+    if b"--check-lan" not in markers:
         raise ValueError("This runtime lacks the LAN extension. Rebuild it from the fork first.")
-    if not exe.with_name(exe.stem + "_code" + CODE_SUFFIX).is_file():
+    if not exe.with_name(stem + "_code" + CODE_SUFFIX).is_file():
         raise ValueError("Recompile your copy of the game first. The native code module is missing.")
     if os.environ.get("SWR_ROMFS_EXTRA_OVERLAY"):
         raise ValueError("This session already has an extra overlay. Run from a clean terminal.")
+    if auto:
+        if b"LAN: scene " not in markers:
+            raise ValueError("Install the Story Sync update on both PCs, including Orbitals_Wait.exe.")
+        if identity != FULL_BUILD or not world or args.check:
+            raise ValueError("Lobbies require Orbitals 1.0.5 Full and World Wait on both PCs.")
+        return launch_lobby(args, exe, data, cache, env)
     key = validate_key(os.environ.get("SWR_LAN_KEY") or getpass.getpass("Shared 32-hex-digit key (hidden): "))
     env.update(SWR_LAN_ROLE=args.role, SWR_LAN_BIND=local, SWR_LAN_PEER=peer,
                SWR_LAN_PORT=str(args.port), SWR_LAN_KEY=key)
@@ -598,10 +723,13 @@ def launch(args):
         return code
 
 
-def menu(frames="game", display="game"):
+def menu(frames="game", display="game", sync_loads=False, wait_world=False):
     identity = build_id(GAME.with_name("Orbitals_data"))
     edition = "Friend's Pass" if identity == PASS_BUILD else "Full" if identity == FULL_BUILD else "Unknown"
     print(f"\nOrbitals 1.0.5  |  {edition}  |  Experimental LAN\nSwitchRecomp by MZ Labs\n")
+    lobbies = wait_world and identity == FULL_BUILD and Path(__file__).with_name("orbitals_lobby.py").is_file()
+    if lobbies:
+        print("H   Open a lobby and wait for player 2\nJ   Find a lobby and join\n")
     print("1   Play offline\n2   Test connection as host\n3   Test connection as client")
     print("4   Join a game (experimental)")
     if identity == FULL_BUILD:
@@ -638,11 +766,24 @@ def menu(frames="game", display="game"):
             if launch(argparse.Namespace(role="prepare", exe=GAME)):
                 return 1
             continue
+        if lobbies and choice in ("h", "j"):
+            try:
+                result = launch(argparse.Namespace(role="host" if choice == "h" else "join",
+                                    lobby=True, exe=GAME, bind=None, check=False, port=47015,
+                                    frames=frames, display=display, sync_loads=True, wait_world=True))
+            except (OSError, ValueError) as error:
+                print(f"Lobby error. {error}\nUse H or J to retry, or 5 and 4 for manual LAN.")
+                continue
+            if result is not None:
+                return result
+            print("H   Open lobby     J   Find lobby     Q   Quit")
+            continue
         if choice in ("2", "3", "4") or (choice == "5" and identity == FULL_BUILD):
             role = "host" if choice in ("2", "5") else "join"
             peer = input("Other PC's LAN, Radmin or Tailscale IPv4 address: ").strip()
             return launch(argparse.Namespace(role=role, peer=peer, exe=GAME, bind=None,
-                                             check=choice in ("2", "3"), port=47015, frames=frames, display=display))
+                                             check=choice in ("2", "3"), port=47015, frames=frames, display=display,
+                                             sync_loads=sync_loads, wait_world=wait_world))
 
 
 def main():
@@ -653,13 +794,18 @@ def main():
                             help="optional per-process frame profile for gameplay only")
     frame_args.add_argument("--display", choices=tuple(DISPLAY_MODES), default="game",
                             help="16:10 TV resolution override for the Smooth runtime")
-    sub.add_parser("menu", help="interactive LAN launcher", parents=[frame_args])
+    sync_args = argparse.ArgumentParser(add_help=False)
+    sync_args.add_argument("--sync-loads", action="store_true",
+                           help="coordinate controls during paired Vulkan loading screens")
+    sync_args.add_argument("--wait-world", action="store_true",
+                           help="experimental cooperative game and movie waits during paired loads")
+    sub.add_parser("menu", help="interactive LAN launcher", parents=[frame_args, sync_args])
     offline = sub.add_parser("offline", help="start without LAN", parents=[frame_args])
     offline.add_argument("--exe", type=Path, default=GAME)
     sub.add_parser("prepare", help="prepare shaders before launch").add_argument("--exe", type=Path, default=GAME)
     sub.add_parser("key", help="generate a fresh shared key locally")
     for role in ("host", "join"):
-        p = sub.add_parser(role, parents=[frame_args])
+        p = sub.add_parser(role, parents=[frame_args, sync_args])
         p.add_argument("peer", help="the other computer's LAN or VPN IPv4 address")
         p.add_argument("--bind", help="local IPv4 address (default uses the route to peer)")
         p.add_argument("--port", type=int, default=47015)
@@ -671,7 +817,7 @@ def main():
         return 0
     try:
         if args.role == "menu":
-            return menu(args.frames, args.display)
+            return menu(args.frames, args.display, args.sync_loads, args.wait_world)
         return launch(args)
     except (OSError, ValueError, EOFError) as error:
         print(error, file=sys.stderr)

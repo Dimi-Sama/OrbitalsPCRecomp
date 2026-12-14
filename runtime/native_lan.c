@@ -12,14 +12,15 @@
 #include "native_lan.h"
 #include "lan_link.h"
 
-enum { FIRST_FD=3, COUNT=64, QUEUE=64, RESOLVERS=32 };
-typedef struct { u16 source, size; u8 bytes[LAN_MAX_DATA]; } Packet;
+enum { FIRST_FD=3, COUNT=64, QUEUE=64, HOLD_QUEUE=1024, RESOLVERS=32 };
+typedef struct { u16 source, size; u32 stamp; u8 bytes[LAN_MAX_DATA]; } Packet;
 typedef struct {
     int used, flags, head, count, broadcast, bound, receive_size, send_size;
     u16 port, destination;
     int event, semaphore;
     u64 counter;
     Packet *queue;
+    unsigned capacity;
 } Endpoint;
 static Endpoint sockets[COUNT];
 static PMutex gate;
@@ -27,6 +28,7 @@ static u32 local_ip, peer_ip, resolver_slots;
 static u64 resolver_base;
 static int active, connected;
 static unsigned sent_count, received_count;
+static unsigned no_endpoint, wrong_port, queue_full, queue_peak, discarded, max_capacity;
 static int trace_calls;
 static __thread int last_error;
 
@@ -104,8 +106,24 @@ static Endpoint *by_port(u16 port) {
 
 static void enqueue(u16 src, u16 dst, const u8 *data, int n) {
     Endpoint *s=by_port(dst);
-    if (!s || (s->destination && s->destination!=src) || s->count==QUEUE) return;
-    Packet *p=&s->queue[(s->head+s->count++)%QUEUE];
+    if (!s) { ++no_endpoint; return; }
+    if (s->destination && s->destination!=src) { ++wrong_port; return; }
+    /* A paused guest cannot drain a socket. Grow only busy endpoints,
+       retaining order through ring wrap. Bound memory even during a stall. */
+    if ((unsigned)s->count==s->capacity && s->capacity<HOLD_QUEUE && lan_guest_held()) {
+        unsigned cap=s->capacity*2;
+        Packet *q=calloc(cap,sizeof *q);
+        if (q) {
+            for (unsigned i=0;i<s->capacity;i++) q[i]=s->queue[(s->head+i)%s->capacity];
+            free(s->queue);
+            s->queue=q; s->capacity=cap; s->head=0;
+            if (cap>max_capacity) max_capacity=cap;
+        }
+    }
+    if ((unsigned)s->count==s->capacity) { ++queue_full; return; }
+    Packet *p=&s->queue[(s->head+s->count++)%s->capacity];
+    if ((unsigned)s->count>queue_peak) queue_peak=(unsigned)s->count;
+    p->stamp=lan_rx_stamp();
     p->source=src;
     p->size=(u16)n;
     memcpy(p->bytes,data,n);
@@ -116,7 +134,10 @@ static void enqueue(u16 src, u16 dst, const u8 *data, int n) {
 static void pump(void) {
     int now=lan_poll(enqueue);
     if (connected && !now) {
-        for (int i=FIRST_FD;i<COUNT;i++) sockets[i].count=0;
+        for (int i=FIRST_FD;i<COUNT;i++) {
+            discarded+=sockets[i].count;
+            sockets[i].head=sockets[i].count=0;
+        }
     }
     connected=now;
 }
@@ -325,7 +346,7 @@ static int socket_call(Operation op, u64 *x) {
             for (int i=FIRST_FD;i<COUNT;i++) if (!sockets[i].used) {
                 Packet *q=calloc(QUEUE,sizeof *q);
                 if (!q) return fail_with(105);
-                sockets[i]=(Endpoint){.used=1,.flags=0x800,.queue=q,
+                sockets[i]=(Endpoint){.used=1,.flags=0x800,.queue=q,.capacity=QUEUE,
                     .receive_size=QUEUE*LAN_MAX_DATA,.send_size=QUEUE*LAN_MAX_DATA};
                 return i;
             }
@@ -403,7 +424,11 @@ static int socket_call(Operation op, u64 *x) {
             if (n && !guest_span_writable(x[1],n,1)) return fail_with(14);
             if (op==RECEIVE_FROM && x[4] && address_out(x[4],x[5],peer_ip,p->source)<0) return -1;
             if (n) memcpy(GP(x[1]),p->bytes,n);
-            if (!(x[3]&2)) { s->head=(s->head+1)%QUEUE; s->count--; }
+            if (!(x[3]&2)) {
+                if (n>0) lan_consumed(p->stamp);
+                s->head=(s->head+1)%s->capacity;
+                s->count--;
+            }
             return n;
         }
         default: return fail_with(38);
@@ -462,6 +487,8 @@ int native_lan_install(void) {
         bindings[i].pc=pc;
     }
     if (!lan_open(!strcmp(role,"host"),&local_ip,&peer_ip)) return 0;
+    max_capacity=QUEUE;
+    sent_count=received_count=no_endpoint=wrong_port=queue_full=queue_peak=discarded=0;
     trace_calls=getenv("SWR_LAN_TRACE")!=NULL;
     resolver_base=kmem_alloc(4096,MS_TLS,PERM_RW);
     if (!resolver_base) { lan_close(); return 0; }
@@ -473,11 +500,27 @@ int native_lan_install(void) {
     return 1;
 }
 
+void native_lan_story_read(unsigned movie) {
+    if (!lan_world_enabled()) return;
+    pm_lock(&gate);
+    if (active) lan_begin_movie(movie);
+    pm_unlock(&gate);
+    lan_guest_checkpoint();
+}
+
 void native_lan_tick(void) {
     if (!active) return;
     pm_lock(&gate);
     pump();
     pm_unlock(&gate);
+}
+
+int native_lan_finished(int camera) {
+    if (!active) return 0;
+    pm_lock(&gate);
+    int end=lan_session_update(camera==1,camera==2);
+    pm_unlock(&gate);
+    return end;
 }
 
 void native_lan_stop(void) {
@@ -486,6 +529,8 @@ void native_lan_stop(void) {
     active=connected=0;
     lan_close();
     for (int i=FIRST_FD;i<COUNT;i++) release_endpoint(sockets+i);
+    LOG("LAN: queue peak %u/%d, full %u, no endpoint %u, wrong source %u, discarded on disconnect %u\n",
+        queue_peak,max_capacity,queue_full,no_endpoint,wrong_port,discarded);
     LOG("LAN: stopped, guest datagrams sent %u received %u\n",sent_count,received_count);
     pm_unlock(&gate);
 }

@@ -322,6 +322,7 @@ void nvn_vsync_set(int enabled);
 int nvn_upscale_get(void);
 void nvn_upscale_set(int mode);
 void orbitals_scene_poll(void);
+int orbitals_lan_camera(void);
 
 /* romfs / files */
 void romfs_init(void);

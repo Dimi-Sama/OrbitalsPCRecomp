@@ -365,6 +365,13 @@ int swr_ultrawide_ui_only(void){
   return cons && now<=cons+45 && (!plain || now>plain+45);       /* three quarters of a second at 60 FPS */
 }
 
+int orbitals_lan_camera(void){
+  if(!cam_tan_orig) return 0;
+  uint64_t plain=__atomic_load_n(&cam_last_plain,__ATOMIC_RELAXED);
+  if(plain && nxrt_nvn_presents()<=plain+45) return 2;
+  return swr_ultrawide_ui_only() ? 1 : 0;
+}
+
 static void orbitals_cam_tan(CPU* c,u64 pc){
   u64 lr=c->x[30];
   int constrained=lr==cam_c1 || lr==cam_c2, plain=lr==cam_u1 || lr==cam_u2;
