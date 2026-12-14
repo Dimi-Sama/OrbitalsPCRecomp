@@ -165,6 +165,7 @@ static struct {
 
 static uint64_t g_budget = 64ull << 20, g_budget_used;
 _Atomic uint64_t g_t_bind, g_n_bind;   // time in sparse binds, with vk_sparse.inc: they wait for the queue
+static int g_batch_upload_stats, g_inline_use_stamp;
 static int g_seen_on = 1;   // gamectl set use_seen 0: every use looks again (a same-run test of vkm_use)
 static _Atomic uint64_t s_up_bytes, s_up_pages, s_up_runs, s_up_ns, s_sync, s_st_bytes, s_st_ovf, s_st_waits, s_wb_bytes, s_uncommitted;
 
@@ -491,7 +492,7 @@ static uint64_t pool_sync(pool_t_ *p, uint64_t p0, uint64_t p1, VkCommandBuffer 
     if (!p->span) p->span = nvn_dirty_span((const void *)p->lo, p->hi - p->lo);
     if (p1 > p->npages) p1 = p->npages;
     copy_batch b; b.n = 0; b.src = b.dst = VK_NULL_HANDLE;
-    uint64_t queued = 0, t0 = now_ns(), pg = p0;
+    uint64_t queued = 0, pages = 0, runs = 0, t0 = now_ns(), pg = p0;
     while (pg < p1 && queued < budget) {
         if (!(pg & 63) && pg + 64 <= p1 && group_clean(p, pg)) { pg += 64; continue; }
         if (!page_needs(p, pg)) {
@@ -553,11 +554,22 @@ static uint64_t pool_sync(pool_t_ *p, uint64_t p0, uint64_t p1, VkCommandBuffer 
         { uint32_t ep = atomic_load(&g_sub_epoch); for (uint64_t k = run0; k < pg; k++) { p->up[k] = stamp; p->hot_at[k] = ep; } }
         batch_put(&b, p, cb, sb, so, off, n);
         queued += n;
-        atomic_fetch_add(&s_up_pages, pg - run0); atomic_fetch_add(&s_up_runs, 1);
+        if (g_batch_upload_stats) {
+            pages += pg - run0;
+            runs++;
+        } else {
+            atomic_fetch_add(&s_up_pages, pg - run0);
+            atomic_fetch_add(&s_up_runs, 1);
+        }
     }
     batch_flush(&b, cb);
     if (stop_at) *stop_at = pg;
-    atomic_fetch_add(&s_up_bytes, queued); atomic_fetch_add(&s_up_ns, now_ns() - t0);
+    if (runs) {
+        atomic_fetch_add_explicit(&s_up_pages, pages, memory_order_relaxed);
+        atomic_fetch_add_explicit(&s_up_runs, runs, memory_order_relaxed);
+    }
+    if (queued || !g_batch_upload_stats) atomic_fetch_add(&s_up_bytes, queued);
+    atomic_fetch_add(&s_up_ns, now_ns() - t0);
     return queued;
 }
 
@@ -575,6 +587,9 @@ uint32_t vkm_pool_gen(void) { return atomic_load(&g_pool_gen); }
 uint64_t vkm_up_ns(void) { return atomic_load(&s_up_ns); }
 static uint64_t s_use_cyc; static int g_use_ph = -1;   // NXRT_VK_PHASES: cycles inside vkm_use (the replay thread's only)
 uint64_t vkm_use_cycles(void) { return s_use_cyc; }
+static inline uint64_t use_stamp(void) {
+    return g_inline_use_stamp ? atomic_load(&nvn_dirty_generation) : nvn_dirty_now();
+}
 static int vkm_use_(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off);
 int vkm_use(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) {
     if (g_use_ph < 0) g_use_ph = vkc_int("phases", 0);
@@ -596,11 +611,12 @@ static int vkm_use_(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *of
     int recording = seq != 0;
     uint32_t pgen = atomic_load_explicit(&g_pool_gen, memory_order_acquire);
     if (recording && g_use_fast && g_seen_on && g_seen[h].addr == addr && g_seen[h].len == len && g_seen[h].pgen == pgen && g_seen[h].buf) {
-        uint64_t now = nvn_dirty_now(); uint32_t ep = atomic_load(&g_sub_epoch);
+        uint64_t now = use_stamp(); uint32_t ep = atomic_load(&g_sub_epoch);
         // the same range synced before: still current if nothing was written anywhere since (in this submission), or if none of its own pages needs a copy: page_needs
         // looks at each page's own stamp, and a hot page needs one copy per submission. Game threads write all the time, and there are 6 submissions a frame: the
         // whole-memory test alone missed most uses. NXRT_VK_USE_FAST=2: only within a submission (as at first)
-        int ok = g_seen[h].ep == ep && g_seen[h].gen == now;
+        int current = g_seen[h].ep == ep && g_seen[h].gen == now;
+        int ok = current;
         if (!ok && g_seen[h].ep != ep && g_use_fast == 2) g_seen[h].pool = NULL;
         if (!ok && g_seen[h].pool) {   // what pool_sync would look at: each page against the stamp of its own copy (pgen above: the pool is still there)
             pool_t_ *p = g_seen[h].pool; uint64_t p0 = (addr - p->base) / PAGE, p1 = (addr + (len ? len : 1) - p->base + PAGE - 1) / PAGE;
@@ -608,7 +624,10 @@ static int vkm_use_(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *of
         }
         if (ok) {
             s_use_hit++;
-            g_seen[h].gen = now; g_seen[h].ep = ep;
+            if (!current || !g_inline_use_stamp) {
+                g_seen[h].gen = now;
+                g_seen[h].ep = ep;
+            }
             if (buf) *buf = g_seen[h].buf;
             if (off) *off = g_seen[h].off;
             return 1;
@@ -633,7 +652,7 @@ static int vkm_use_(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *of
     }
     if (!ok) return 0;
     if (!recording) return 1;
-    uint32_t ep = atomic_load(&g_sub_epoch); uint64_t gen = nvn_dirty_now();
+    uint32_t ep = atomic_load(&g_sub_epoch); uint64_t gen = use_stamp();
     if (g_seen_on && g_seen[h].addr == addr && g_seen[h].len == len && g_seen[h].pgen == pgen &&
         g_seen[h].ep == ep && g_seen[h].gen == gen) return 1;
     uint64_t p0 = (addr - p->base) / PAGE;
@@ -646,7 +665,7 @@ static int vkm_use_(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *of
     } else {
         atomic_fetch_add(&s_sync, 1); s_use_synced++;
         pool_sync(p, p0, p1, vks_upload_cb(), UINT64_MAX, NULL);
-        gen = nvn_dirty_now();
+        gen = use_stamp();
     }
     g_seen[h] = (seen_t){.addr = addr, .len = len, .gen = gen, .ep = ep, .pgen = pgen, .buf = *buf, .off = *off, .pool = p};
     return 1;
@@ -1175,6 +1194,11 @@ void vkm_frame_tick(uint64_t frame) {
 }
 
 int vkm_init(void) {
+    g_batch_upload_stats = vkc_int("batch_upload_stats", 0) == 1;
+    g_inline_use_stamp = vkc_int("inline_use_stamp", 0) == 1;
+    if (g_batch_upload_stats || g_inline_use_stamp)
+        VKLOG("memory diagnostics: batch upload statistics %d, inline use stamp %d",
+              g_batch_upload_stats, g_inline_use_stamp);
     InitializeSRWLock(&g_st.lk);
     const char *e = getenv("NXRT_VK_UPLOAD_MB"); if (e && atoi(e) > 0) g_budget = (uint64_t)atoi(e) << 20;
     e = getenv("NXRT_VK_SCAN_PAGES"); if (e && atoi(e) > 0) g_scan_pages = (uint64_t)atoi(e);

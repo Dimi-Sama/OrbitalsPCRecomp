@@ -43,6 +43,7 @@ static pf_ready *ready_take(const tex_t *t) {
 }
    // texture prefetch: textures done, refused (queue full)
 static _Atomic uint64_t s_tm_read, s_tm_conv, s_tm_stage, s_tm_join, s_ev_back, s_ev_back_b;   // where upload() spends its time; textures that came back after eviction
+static _Atomic uint64_t s_direct_stage_bytes;
 static vk_hmap g_evicted = {8};   // storage address of each texture evicted so far
 // ASTC levels / layers still at the fast pass: where their high-quality data goes
 typedef struct { vka_key key; vkt_image *im; uint32_t level, layer, w, h, slices; } upgrade_t;
@@ -158,6 +159,9 @@ void vkt_log_stats(void) {
             (unsigned long long)(d - pd), (unsigned long long)(hh - ph), (unsigned long long)(fst - pfst), (unsigned long long)(fmi - pfmi), (unsigned long long)atomic_load(&s_pf_jobs), (unsigned long long)(by >> 20), (unsigned long long)atomic_load(&s_pf_dropped));
         pd = d; ph = hh; pfst = fst; pfmi = fmi; }
       VKLOG("uploads, last 5 s: read %.0f ms, convert %.0f ms, staging %.0f ms (%llu waits for the GPU so far), waiting for the ASTC workers %.0f ms; %llu textures back after eviction, %llu MB", (r - pr) / 1e6, (c - pc) / 1e6, (s - ps) / 1e6, (unsigned long long)ms.staging_waits, (j - pj) / 1e6, (unsigned long long)(e - pe), (unsigned long long)((eb - peb) >> 20));
+      { static uint64_t previous; uint64_t direct = atomic_load_explicit(&s_direct_stage_bytes, memory_order_relaxed);
+        if (direct != previous) VKLOG("texture bytes read directly into staging, last 5 s: %.2f MB", (direct - previous) / 1048576.0);
+        previous = direct; }
       { static uint64_t ph, pm, pb2, pn2; uint64_t h, m2, b2, n2; vka_pack_stats(&h, &m2, &b2, &n2); VKLOG("ASTC pack, last 5 s: %llu from the pack (%llu MB, %.0f ms reading), %llu transcoded", (unsigned long long)(h - ph), (unsigned long long)((b2 - pb2) >> 20), (n2 - pn2) / 1e6, (unsigned long long)(m2 - pm)); ph = h; pm = m2; pb2 = b2; pn2 = n2; }
       pr = r; pc = c; ps = s; pj = j; pe = e; peb = eb; (void)pst; }
 }
@@ -322,6 +326,12 @@ static void upgrade_add(vka_key k, vkt_image *im, uint32_t level, uint32_t layer
 // Every level and layer of t's storage into im, recorded into cb (whose submission owns the staging). Returns bytes uploaded, or -1
 static int64_t upload(vkt_image *im, const tex_t *t, VkCommandBuffer cb) {
     const vkf_info *fi = im->fi; uint64_t t0 = now_ns(); int64_t total = 0;
+    static int direct_mode = -1;
+    if (direct_mode < 0) {
+        direct_mode = vkc_int("tex_direct_stage", 0);
+        if (direct_mode) VKLOG("direct texture staging mode %d", direct_mode);
+    }
+    uint64_t direct_bytes = 0;
     VkImageAspectFlags all = im->aspect;
     vk_image_barrier(cb, im->img, all, im->content ? im->rest : VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                      VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
@@ -358,13 +368,38 @@ static int64_t upload(vkt_image *im, const tex_t *t, VkCommandBuffer cb) {
             if (k < 0) { if (!level) { static int n; if (n++ < 8) VKRED("texture %ux%u format %s: level %u layer %u is not addressable in its storage", im->w, im->h, fi->name, level, layer); } continue; }
             uint32_t lw = mip(im->w, dl), lh = im->vtype == VK_IMAGE_VIEW_TYPE_1D || im->vtype == VK_IMAGE_VIEW_TYPE_1D_ARRAY ? 1 : mip(im->h, dl), ld = is3d ? mip(im->depth, dl) : 1;
             size_t lrow = (size_t)s.width * s.bytes_per_block, lsize = lrow * s.height * s.depth;
-            uint8_t *lin = malloc(lsize ? lsize : 1);
+            VkBuffer direct_buffer;
+            VkDeviceSize direct_offset;
+            uint8_t *direct = NULL;
+            // Converted formats and depth/stencil still need their CPU-side data.
+            if ((direct_mode == 2 || (direct_mode == 1 && k == 1)) && !is3d && lsize &&
+                fi->conv == VKF_COPY && im->aspect == VK_IMAGE_ASPECT_COLOR_BIT) {
+                uint64_t allocation_start = now_ns();
+                direct = vkm_staging(lsize, fi->vbpb >= 4 ? fi->vbpb : 4, &direct_buffer, &direct_offset);
+                atomic_fetch_add(&s_tm_stage, now_ns() - allocation_start);
+            }
+            uint8_t *lin = direct ? direct : malloc(lsize ? lsize : 1);
+            if (!lin) continue;
             int rc; uint64_t tm0 = now_ns();
             if (k == 1) {   // linear: rows at the texture's stride
                 rc = 0; for (uint32_t y = 0; y < s.height && !rc; y++) rc = guarded_copy(lin + y * lrow, t->mem + base + y * row, lrow);
             } else rc = guarded_deswizzle(&s, t->mem + base, (size_t)(t->L.size - base), lin, lrow, lrow * s.height);
             atomic_fetch_add(&s_tm_read, now_ns() - tm0); tm0 = now_ns();
-            if (rc) { static int n; if (n++ < 8) VKRED("texture %ux%u format %s: level %u layer %u storage could not be read (%d)", im->w, im->h, fi->name, level, layer, rc); free(lin); continue; }
+            if (rc) {
+                static int n;
+                if (n++ < 8) VKRED("texture %ux%u format %s: level %u layer %u storage could not be read (%d)", im->w, im->h, fi->name, level, layer, rc);
+                if (!direct) free(lin);
+                continue;
+            }
+            if (direct) {
+                ib_add(&b, im, cb, direct_buffer,
+                       (VkBufferImageCopy){direct_offset, s.width * fi->bw, s.height * fi->bh,
+                           {im->aspect, dl, is3d ? 0 : layer, 1}, {0, 0, 0}, {lw, lh, ld}});
+                direct_bytes += lsize;
+                total += (int64_t)lsize;
+                atomic_fetch_add(&s_tm_stage, now_ns() - tm0);
+                continue;
+            }
             // what goes to the staging buffer, and how Vulkan reads it
             const uint8_t *out = lin; size_t out_size = lsize; uint8_t *conv = NULL; uint32_t row_texels = s.width * fi->bw, img_rows = s.height * fi->bh;
             if (fi->conv == VKF_RGB_TO_RGBA) { conv = malloc((size_t)s.width * s.height * s.depth * fi->vbpb); expand_rgb(lin, conv, (size_t)s.width * s.height * s.depth, fi->bpb, t->d.format); out = conv; out_size = (size_t)s.width * s.height * s.depth * fi->vbpb; }
@@ -440,6 +475,7 @@ static int64_t upload(vkt_image *im, const tex_t *t, VkCommandBuffer cb) {
         if (back) { AcquireSRWLockExclusive(&a->lk); sp_job *e = back; while (e->next) e = e->next; e->next = a->done; a->done = back; ReleaseSRWLockExclusive(&a->lk); }
     }
 staged:
+    if (direct_bytes) atomic_fetch_add_explicit(&s_direct_stage_bytes, direct_bytes, memory_order_relaxed);
     ib_flush(&b, im, cb);
     vk_image_barrier(cb, im->img, all, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, im->rest, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                      VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT);
