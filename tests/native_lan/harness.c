@@ -669,6 +669,41 @@ static void test_world(void) {
     native_lan_stop();
 }
 
+static void test_second_session(void) {
+    assert(native_lan_install() && active && lan_world_enabled());
+    LanLink *l=&link_state;
+    l->remote=l->local^1;
+    l->ready=l->game_tx=l->game_rx=1;
+    l->transition.local=(LanStatus){3,4,TR_RELEASE};
+    u64 now=plat_ns()/1000000;
+    l->last_game_send=now-7000;
+    l->last_rx=now;
+    assert(!native_lan_finished(2) && l->played);
+    assert(!native_lan_finished(1));
+    l->menu_since=now-MENU_CONFIRM_MS;
+    assert(!native_lan_finished(1) && l->ending);
+    /* Client left; host stays open and the link times out, then a new peer joins. */
+    disconnect_peer(l);
+    assert(!l->ready);
+    u8 c[HEADER+MAC]={'O','R','B',2,CONFIRM,2};
+    u64 peer=l->local^1;
+    memcpy(c+8,&peer,8);
+    memcpy(c+16,&l->local,8);
+    c[24]=9;
+    assert(sign_message(l,c,HEADER,c+HEADER));
+    now=plat_ns()/1000000;
+    accept_packet(l,c,sizeof c,now,enqueue);
+    assert(l->ready && !l->ending && !l->next_end); /* new session starts clean */
+    l->game_tx=l->game_rx=1;
+    l->transition.local=(LanStatus){3,4,TR_RELEASE};
+    now=plat_ns()/1000000;
+    l->last_game_send=now;
+    l->last_rx=now;
+    assert(!native_lan_finished(2) && l->played);
+    assert(!l->ending && !l->next_end); /* host must not end the new session */
+    native_lan_stop();
+}
+
 int main(int argc,char **argv) {
     assert(argc==2);
     if (!strcmp(argv[1],"transition")) { test_transition(); return 0; }
@@ -677,6 +712,7 @@ int main(int argc,char **argv) {
     if (!strcmp(argv[1],"mixed")) return test_travel_pair(1,0);
     if (!strcmp(argv[1],"world")) return test_travel_pair(0,1);
     if (!strcmp(argv[1],"clock")) { test_world(); return 0; }
+    if (!strcmp(argv[1],"second_session")) { test_second_session(); return 0; }
     if (!strcmp(argv[1],"return_menu")) { test_return_menu(); return 0; }
     if (!strcmp(argv[1],"render_wait")) { test_render_wait(); return 0; }
     if (!strcmp(argv[1],"before_fade")) { test_movie_before_fade(); return 0; }
