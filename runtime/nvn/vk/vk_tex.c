@@ -328,7 +328,7 @@ static int64_t upload(vkt_image *im, const tex_t *t, VkCommandBuffer cb) {
     const vkf_info *fi = im->fi; uint64_t t0 = now_ns(); int64_t total = 0;
     static int direct_mode = -1;
     if (direct_mode < 0) {
-        direct_mode = vkc_int("tex_direct_stage", 0);
+        direct_mode = vkc_int("tex_direct_stage", 2);
         if (direct_mode) VKLOG("direct texture staging mode %d", direct_mode);
     }
     uint64_t direct_bytes = 0;
