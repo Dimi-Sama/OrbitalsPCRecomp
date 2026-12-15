@@ -4,7 +4,7 @@
 import re
 
 from . import dialogs, graphics, navigation
-from .core import (BUTTON_LAYOUTS, DEFAULT_SETTINGS, FOV_CHOICES, FPS_COUNTER_CORNERS, GYRO_BUTTONS, GYRO_BUTTON_MODES, GYRO_MODES, GYRO_SENSITIVITIES,
+from .core import (BUTTON_LAYOUTS, DEFAULT_SETTINGS, FRAME_GENERATION_ENV, UPSCALE_ENV, FOV_CHOICES, FPS_COUNTER_CORNERS, GYRO_BUTTONS, GYRO_BUTTON_MODES, GYRO_MODES, GYRO_SENSITIVITIES,
                    LOG, WINDOWS, LauncherError, gamepad_inventory, gpu_writeback_mode, graphics_settings)
 from .look import native_size
 from .neo import motion_allowed
@@ -12,7 +12,7 @@ from .rows import Rows
 
 PRESET_OF_MODE_LABELS = {"TV": "1920×1080 (TV)", "Portable": "1600×900 (handheld)"}
 REMOVED = object()   # a setting taken out of the profile: its default again
-DISPLAY_KEYS = ("fps", "mode", "display", "size", "upscale", "vsync", "tv_resolution", "stretch_wide", "fps_counter",
+DISPLAY_KEYS = ("fps", "mode", "display", "size", "upscale", "frame_generation", "vsync", "tv_resolution", "stretch_wide", "fps_counter",
                 "fps_counter_corner", "fov")
 
 
@@ -103,8 +103,13 @@ class GraphicsPage(SettingsPage):
                     enabled=lambda: free() and self.app.settings()["display"] == "Windowed", **setting("size"))
         rows.switch("Ultrawide stretch", describe="Experimentally fills a wider window by stretching the picture horizontally. "
                     "Stretched frames use the standard filter.", enabled=free, **setting("stretch_wide"))
-        rows.choice("Upscaling filter", ("Standard", "Sharp", "FSR1"), describe="How the picture is scaled to the window or the monitor. "
-                    "FSR1 is AMD's edge-aware filter, used when the window is larger than the picture.", enabled=free, **setting("upscale"))
+        rows.choice("Upscaling filter", tuple(UPSCALE_ENV), describe="How the picture is scaled to the window or the monitor. "
+                    "FSR1 is AMD's edge-aware filter, used when the window is larger than the picture. FSR temporal (AMD) and DLSS (NVIDIA RTX) "
+                    "are experimental: they rebuild the picture from the game's motion and need AMD's or NVIDIA's files next to the game "
+                    "(docs/UPSCALING_AND_FRAME_GENERATION.md); without them the game's own picture is kept.", enabled=free, **setting("upscale"))
+        rows.switch("Frame generation", describe="Experimental. Shows an extra picture between two drawn ones (about twice the frame rate "
+                    "shown, a little more delay). Needs FSR temporal or DLSS above and a GPU that can already hold 40 FPS or more.",
+                    enabled=lambda: free() and self.app.settings()["upscale"] in FRAME_GENERATION_ENV, **setting("frame_generation"))
         rows.group("Defaults")
         rows.action("All of this page", lambda: "Undo reset" if self.undo is not None else "Reset", self.reset,
                     "Reset puts every row of this page back to its default: High, 30 FPS, a 1280×720 window. It can be undone until you "
@@ -173,8 +178,9 @@ class ControlsPage(SettingsPage):
         if WINDOWS:
             rows.switch("Controller vibration", describe="Rumble, on controllers that have it.", enabled=free, **setting("vibration"))
         rows.choice("Button layout", tuple(BUTTON_LAYOUTS), enabled=free, **setting("button_layout"),
-                    describe="Use Nintendo, Xbox or PlayStation prompts. Xbox and PlayStation accept with the bottom button "
-                             "when the launcher can load the layout configuration from extracted game files.")
+                    describe="Automatic shows the prompts of the controller in use (Xbox, PlayStation or Nintendo; the Steam Deck uses Xbox). "
+                             "Xbox and PlayStation also accept with the bottom button when the launcher can load the layout "
+                             "configuration from extracted game files.")
         rows.group("Motion controls")
         gyro_available = lambda: WINDOWS and free()
         gyro_enabled = lambda: gyro_available() and self.app.settings()["gyro"] != "Off"

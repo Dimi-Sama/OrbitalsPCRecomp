@@ -260,6 +260,17 @@ class LocalStateTest(unittest.TestCase):
         _, env = core.launch_options(core.installation(self.native), run, self.root / "cache", self.profiles.settings)
         self.assertEqual(env["NXRT_VK_UPSCALE"], "fsr1")
 
+    def test_temporal_upscalers_and_frame_generation_reach_the_game(self):
+        run = self.profiles.directory / "runs" / "session"
+        run.mkdir(parents=True)
+        game = core.installation(self.native)
+        for upscale, fg, upscaler, generation in (("Standard", True, "standard", None), ("FSR temporal", False, "fsr", None),
+                                                  ("FSR temporal", True, "fsr", "fsr"), ("DLSS", True, "dlss", "dlss")):
+            settings = dict(self.profiles.settings, upscale=upscale, frame_generation=fg)
+            _, env = core.launch_options(game, run, self.root / "cache", settings)
+            self.assertEqual(env["NXRT_VK_UPSCALE"], upscaler)
+            self.assertEqual(env.get("NXRT_VK_FG"), generation)
+
     def test_fps_counter_reaches_the_game_and_comes_back_from_it(self):
         game = core.installation(self.native)
         run = self.profiles.directory / "runs" / "session"
@@ -605,6 +616,9 @@ class LocalStateTest(unittest.TestCase):
             self.assertEqual(ini["button_layout"], value)
             self.assertEqual(ini["button_accept_bottom"], "1")
         ini = self.launched_ini(button_layout="Nintendo")
+        self.assertEqual(ini["button_layout"], "nintendo")
+        self.assertNotIn("button_accept_bottom", ini)
+        ini = self.launched_ini(button_layout="Automatic")   # the runtime's own default: the prompts follow the controller
         self.assertNotIn("button_layout", ini)
         self.assertNotIn("button_accept_bottom", ini)
 
@@ -616,7 +630,7 @@ class LocalStateTest(unittest.TestCase):
 
     def test_nintendo_clears_previous_game_ini_accept_override(self):
         (self.native / "Orbitals.ini").write_text("button_layout=playstation\nbutton_accept_bottom=1\n")
-        ini = self.launched_ini(button_layout="Nintendo")
+        ini = self.launched_ini(button_layout="Automatic")
         self.assertNotIn("button_layout", ini)
         self.assertNotIn("button_accept_bottom", ini)
 

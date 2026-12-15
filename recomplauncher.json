@@ -153,6 +153,7 @@
       "help": "Choose the controller icons and menu buttons for this session. Xbox and PlayStation confirm with the bottom button and go back with the right button.",
       "choices": [
         { "label": "Liftoff profile", "args": [] },
+        { "label": "Automatic", "args": ["--set=button_layout=Automatic"] },
         { "label": "Nintendo", "args": ["--set=button_layout=Nintendo"] },
         { "label": "Xbox", "args": ["--set=button_layout=Xbox"] },
         { "label": "PlayStation", "args": ["--set=button_layout=PlayStation"] }

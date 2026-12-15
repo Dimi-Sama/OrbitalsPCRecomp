@@ -453,7 +453,7 @@ class LauncherWindowTest(LauncherWindow):
         layout = self.row(app, "Button layout")
         motion = self.row(app, "Gyro")
         calibrate = self.row(app, "Calibrate on next gyro launch")
-        self.assertEqual((layout.get(), motion.get()), ("Nintendo", "Off"))
+        self.assertEqual((layout.get(), motion.get()), ("Automatic", "Off"))
         self.assertFalse(calibrate.on)
         layout.take("Xbox")
         self.assertEqual(motion.on, core.WINDOWS)
@@ -464,7 +464,7 @@ class LauncherWindowTest(LauncherWindow):
         first = app.profiles.active
         app.flush()
         app.profiles.create("Another player")
-        self.assertEqual(layout.get(), "Nintendo")
+        self.assertEqual(layout.get(), "Automatic")
         app.profiles.select(first)
         self.assertEqual(layout.get(), "Xbox")
         self.assertEqual(app.profiles.settings["gyro_calibrate"], core.WINDOWS)

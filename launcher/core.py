@@ -45,18 +45,23 @@ ISSUES_URL = "https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues"
 FOV_CHOICES = tuple(range(70, 151, 5))   # camera field of view in percent of the game's own (runtime key fov)
 DEFAULT_SETTINGS = {
     "mode": "Portable", "display": "Windowed", "size": "1280x720",
-    "upscale": "Standard", "stretch_wide": False, "vsync": True, "volume": 100, "keyboard": 1, "wb_gpu": None,
+    "upscale": "Standard", "frame_generation": False, "stretch_wide": False, "vsync": True, "volume": 100, "keyboard": 1, "wb_gpu": None,
     "mouse_camera": None, "mouse_sensitivity": None, "vibration": True, "fps_counter": False, "fps_counter_corner": "Top left",
     "fps": "30 (reference)", "gfx_preset": "High", "tv_resolution": "1080p (console)", "fov": 100,
-    "button_layout": "Nintendo", "gyro": "Off", "gyro_sensitivity_x": 1.5, "gyro_sensitivity_y": 1.5,
+    "button_layout": "Automatic", "gyro": "Off", "gyro_sensitivity_x": 1.5, "gyro_sensitivity_y": 1.5,
     "gyro_button": "Touchpad click", "gyro_button_mode": "Hold to pause", "gyro_calibrate": False,
     "sync_target_fence": False, "completion_wake": False, "fps_unlocked": False,
     "wb_base_device": False, "precise_fma": False,
 }
 # The in-game FPS counter's corners, in the order of the runtime's SWR_FPS_COUNTER_CORNER (0 to 3) and its fps_counter_corner
+# the upscaling choices and their NXRT_VK_UPSCALE value: the first three are the present's spatial filters, the last two use the game's depth and
+# motion (temporal upscalers, experimental) and need AMD's or NVIDIA's libraries next to the executable (docs/UPSCALING_AND_FRAME_GENERATION.md)
+UPSCALE_ENV = {"Standard": "standard", "Sharp": "sharp", "FSR1": "fsr1", "FSR temporal": "fsr", "DLSS": "dlss"}
+FRAME_GENERATION_ENV = {"FSR temporal": "fsr", "DLSS": "dlss"}
 FPS_COUNTER_CORNERS = ("Top left", "Top right", "Bottom left", "Bottom right")
 # Orbitals.ini values of the controls settings; Nintendo is the game as it is.
-BUTTON_LAYOUTS = {"Nintendo": None, "Xbox": "xbox", "PlayStation": "playstation"}
+# Automatic: the runtime's own default (the prompts follow the controller in use); the others are written to Orbitals.ini
+BUTTON_LAYOUTS = {"Automatic": None, "Nintendo": "nintendo", "Xbox": "xbox", "PlayStation": "playstation"}
 GYRO_MODES = {"Off": "off", "Always": "always", "While aiming (left trigger)": "aim"}
 GYRO_BUTTONS = {"Touchpad click": "touchpad", "Mute button": "mute", "Left paddle": "paddle_left", "Right paddle": "paddle_right",
                 "L3": "l3", "R3": "r3", "None": "none"}
@@ -620,6 +625,8 @@ def _optimization_status(game):
 def local_binary_files(root):
     files = [root / EXE, root / MODULE]
     files.extend(root.glob("*.dll" if WINDOWS else "lib*.so*"))
+    if not WINDOWS:
+        files.extend(root.glob("liftoff_*.so"))   # the DLSS module (tools/dlss/build_linux.py)
     return sorted(set(files))
 
 
@@ -918,9 +925,10 @@ def launch_options(game, run, cache, settings):
         args.append("--vibration=0")
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("SWR_", "NXRT_", "SENTRY_"))}
+    fg = FRAME_GENERATION_ENV.get(settings["upscale"]) if settings.get("frame_generation") else None
     env.update(SWR_GPU="nvn", NXRT_GFX="vulkan", SWR_WINDOW_SIZE=settings["size"],
                NXRT_VK_PRESENT="fifo" if settings["vsync"] and not settings["fps_unlocked"] else "immediate",   # the benchmark: no display cap
-               NXRT_VK_UPSCALE=settings["upscale"].lower(),
+               NXRT_VK_UPSCALE=UPSCALE_ENV[settings["upscale"]],
                NXRT_VK_STRETCH_WIDE=str(int(settings["stretch_wide"])),
                SWR_AUDIO_VOLUME=str(settings["volume"]),
                SWR_FPS_COUNTER=str(int(settings["fps_counter"])),
@@ -931,6 +939,10 @@ def launch_options(game, run, cache, settings):
                # The flight recorder (the last 120 frames and every draw, for F5 / gamectl captures) is a development tool: ~440 MB of host memory
                # and a frame copy each present. Off for players; NXRT_VK_FLIGHT=1 in the environment keeps it
                NXRT_VK_FLIGHT=os.environ.get("NXRT_VK_FLIGHT", "0"))
+    if fg == "fsr" and not WINDOWS and (run / "libliftoff_fg.so").is_file():
+        fg = "amd"   # experimental: AMD's frame interpolation and optical flow built for Linux (tools/fsr3-linux) when the library is installed
+    if fg:
+        env["NXRT_VK_FG"] = fg
     if os.environ.get("ORBITALS_DIAGNOSTICS") == "1":   # the 3D resolution the game draws at in the log (tools/release/bench_report.py)
         env["NXRT_VK_LOG_RES"] = "1"
         for key, pattern in (("SWR_TRACE_SYNC", r"[0-9]+(?::(?:[0-9]+|trace))?"),
@@ -1207,7 +1219,8 @@ def validate_settings(settings):
             not (320 <= int(width) <= 8192 and 240 <= int(height) <= 8192)):
         raise LauncherError("Enter a valid window size, for example 1280x720.")
     if (settings["mode"] not in graphics.RENDER_MODES or settings["display"] not in {"Windowed", "Borderless"}
-            or settings["upscale"] not in {"Standard", "Sharp", "FSR1"}
+            or settings["upscale"] not in UPSCALE_ENV
+            or not isinstance(settings.get("frame_generation", False), bool)
             or not isinstance(settings["stretch_wide"], bool)
             or settings["keyboard"] not in (1, 2) or not 0 <= settings["volume"] <= 100
             or not isinstance(settings["vsync"], bool)
@@ -1925,8 +1938,8 @@ def launch(game, profiles, *, overrides=None, run=None, runtime_override=None, l
         text = re.sub(rf"(?m)^\s*({'|'.join(keys)})\s*=.*$", "", text)
         text = text.rstrip() + f"\nue_fps={fps}\nfov={settings['fov']}\n"
         if layout := BUTTON_LAYOUTS[settings["button_layout"]]:
-            # Layout selects both glyphs and menu convention. Ignore the retired experimental profile checkbox.
-            text += f"button_layout={layout}\nbutton_accept_bottom=1\n"
+            # Xbox and PlayStation select both glyphs and menu convention. Ignore the retired experimental profile checkbox.
+            text += f"button_layout={layout}\n" + ("button_accept_bottom=1\n" if layout in ("xbox", "playstation") else "")
         calibrate = settings["gyro"] != "Off" and settings["gyro_calibrate"]
         if settings["gyro"] != "Off":
             text += (f"gyro={GYRO_MODES[settings['gyro']]}\ngyro_sensitivity_x={settings['gyro_sensitivity_x']:.2f}\n"
