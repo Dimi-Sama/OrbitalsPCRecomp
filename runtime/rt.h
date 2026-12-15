@@ -320,9 +320,6 @@ void orbitals_scene_request(int height);
 void nvn_fps_counter_set(int enabled, int corner);
 void nvn_vsync_set(int enabled);
 int nvn_upscale_get(void);
-int nvn_temporal_get(void);                  /* the temporal upscaler now: 0 the game's own enlargement, 1 FSR, 2 DLSS */
-void nvn_temporal_set(int choice);
-int nvn_temporal_available(int choice);
 void nvn_upscale_set(int mode);
 void orbitals_scene_poll(void);
 int orbitals_lan_camera(void);

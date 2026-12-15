@@ -14,6 +14,10 @@ static const char* const settings_corner_names[]={"Top left","Top right","Bottom
 enum UpscaleMode { UPSCALE_STANDARD, UPSCALE_SHARP, UPSCALE_FSR1, UPSCALE_COUNT };
 static const char* const settings_upscale_names[]={"Standard","Sharp","FSR 1 (EASU)"};
 
+/* defined in nvn/vk/vk_upscale.inc (nvn_hook.c has stubs); declared here, not in rt.h, so the module contract does not change */
+int nvn_temporal_get(void);
+void nvn_temporal_set(int choice);
+int nvn_temporal_available(int choice);
 static const char* const settings_temporal_names[]={"Game's own","FSR temporal","DLSS"};   /* nvn_temporal_get: the upscaler that replaces the game's TAA and enlargement */
 static inline int settings_temporal_valid(int value){ return value>=0 && value<=2; }
 
