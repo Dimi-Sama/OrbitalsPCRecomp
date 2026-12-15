@@ -122,6 +122,8 @@ else:
     if not (baseline / "module.c").is_file() or not all((baseline / name).is_file() for name in inputs["units"]):
         raise SystemExit(f"Saved code generation is incomplete: {baseline}")
     files = [str(baseline / name) for name in inputs.pop("units")]
+    _cflags = sw.module_cflags   # zig cc is Clang: leave out the GCC-only flags module_cflags adds for "gcc" at -O2
+    sw.module_cflags = lambda *a, **k: [f for f in _cflags(*a, **k) if f not in ("-fno-gcse", "-fno-tree-pre", "-fno-tree-vrp", "-fno-thread-jumps", "-fno-schedule-insns2")]
     compiler = {"driver": "zig-cc", "version": subprocess.check_output([zig, "version"], text=True).strip(),
                 "target": "x86_64-linux-gnu.2.34", "driver_sha256": sw.module_build.file_hash(zig)}
     inputs.update(options=sw.module_options("gcc", sw.DEFAULT_OPT, False, ()), compiler=compiler,
