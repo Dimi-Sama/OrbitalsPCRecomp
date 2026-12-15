@@ -16,7 +16,7 @@ Co-op space adventure, split screen, controllers, the game's own rendering — r
 
 Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
 
-**Release candidate v0.1.7.6-rc1 (performance, test build).** Faster graphics translation and recompiled game code, faster NUP install (#62, #63). The game code has to be recompiled once. [Changelog](CHANGELOG.md#v0176-rc1--release-candidate-performance)
+**Release candidate v0.2.0-rc1 (test build).** LAN co-op (experimental), faster graphics translation and recompiled game code, controllers (automatic prompts), and experimental upscalers and frame generation (FSR, DLSS, Liftoff's own). The game code has to be recompiled once. [Changelog](CHANGELOG.md#v020-rc1--release-candidate)
 
 **Hotfix v0.1.7.5.** The game no longer closes itself after its window stays minimized for a few minutes (#64). Esc no longer closes the game. Quick Update is enough from v0.1.7. [Changelog](CHANGELOG.md#v0175)
 

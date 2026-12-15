@@ -2,7 +2,17 @@
 
 The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
-## Unreleased
+## v0.2.0-rc1 — Release Candidate
+
+A test build for testers. **The game code has to be recompiled once** (Liftoff offers it; saves, settings and shader caches are kept). Frame generation, FSR temporal, DLSS and the Linux libraries are experimental.
+
+- Controllers: **Automatic** button layout (default). The prompts follow player 1's controller (PlayStation, Xbox, Nintendo; the Steam Deck counts as Xbox), and with a PlayStation or Xbox pad as the first controller the bottom button confirms (X on PlayStation) while jump stays on it (`button_accept_bottom=auto`, decided at start from the first controller found). Hold L + R + Plus + Minus for 3 seconds to quit with a controller only.
+- Keyboard and mouse: a more natural layout (Space jump, Shift dash, E interact, F, R, Q, Tab = Minus, mouse aims; left button ZR, right button ZL). `keyboard_layout=classic` keeps the old one.
+- With one controller connected and a second player asked, the keyboard and mouse join as player 2 (the same as F10 > Keyboard player) instead of the controller applet closing again and again.
+- Upscaling (experimental, off by default): AMD FSR 3.1 / FSR 4.1.2 and NVIDIA DLSS rebuild the picture from the game's depth and motion, and FSR or DLSS frame generation shows an extra picture between two drawn ones (Windows). The launcher's Graphics page has `FSR temporal`, `DLSS` and a Frame generation switch; AMD's and NVIDIA's files are not shipped. See `docs/UPSCALING_AND_FRAME_GENERATION.md`.
+- Frame generation on Linux and for any GPU (experimental): Liftoff draws the picture half way between two game pictures from the replay's camera motion and shows it first in a second swapchain image (`NXRT_VK_FG=native`; the launcher's Frame generation switch ends up there on Linux). Also experimental and untested on NVIDIA: DLSS on Linux through NVIDIA's NGX (`liftoff_dlss.so`, `tools/dlss/build_linux.py`) with DLSS-G, and AMD's frame interpolation with optical flow built for Linux (`libliftoff_fg.so`, `tools/fsr3-linux`; it crashes RADV on the Steam Deck for now). See `docs/UPSCALING_AND_FRAME_GENERATION.md`.
+- `tools/bench/compare_versions.py`: runs the same two-player scene on several installs (for example 0.1.7.5 against this build) with the frame rate unlocked and prints FPS, p95/p99 and CPU/GPU times. On an RTX 5070 Laptop (540p, unlocked): 55 FPS on 0.1.7.5, 63 FPS now, p99 32.7 to 21.0 ms.
+- Steam Deck: about +3 to +7 % in co-op (GPU time 36 to 33.8 ms); the Deck stays power-bound near 25 FPS.
 
 - Game code optimization no longer needs a manual step. The kit ships the 1,244 functions the interpreter reached on a co-op route (guest code addresses only, for game update 1.0.5) and every compilation takes them with the ones found in the executable and the ones this PC recorded. When the installed game code lacks some, the title screen offers **Optimize now** (same processor level and compiler as the installed code). Tools > Optimize compiled game is now **Recompile game code**, for changing the processor level or compiler.
 
