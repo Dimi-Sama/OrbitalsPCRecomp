@@ -22,6 +22,10 @@ static void nvn_vsync_set(int value){ (void)value; }
 static int upscale_mode=1;
 static int nvn_upscale_get(void){ return upscale_mode; }
 static void nvn_upscale_set(int mode){ upscale_mode=mode; }
+static int temporal_mode;
+static int nvn_temporal_get(void){ return temporal_mode; }
+static void nvn_temporal_set(int choice){ temporal_mode=choice; }
+static int nvn_temporal_available(int choice){ return choice<2; }
 static void nvn_fps_counter_set(int enabled,int corner){ (void)enabled; (void)corner; }
 static int orbitals_scene_available(void){ return 1; }
 static int orbitals_scene_requested(void){ return scene_height; }
@@ -96,7 +100,7 @@ int main(void){
   assert(settings_window);
 
   click(46,SETTINGS_ROWS_Y+SET_TV*SETTINGS_ROW_STEP+20);
-  assert(settings_choice==0 && settings_choice_count(SET_TV)==9 && !settings_display.deadline);
+  assert(settings_choice==0 && settings_choice_count(SET_TV)==(int)(sizeof settings_tv_sizes/sizeof *settings_tv_sizes) && !settings_display.deadline);
   SendMessageA(settings_window,WM_KEYDOWN,VK_RETURN,1L<<30);
   assert(settings_choice==0);
   click(46,SETTINGS_LIST_Y+2*SETTINGS_LIST_STEP+20);
@@ -118,7 +122,7 @@ int main(void){
   press(VK_RETURN);
   press(VK_END);
   press(VK_RETURN);
-  assert(settings_display.deadline && g_display_w==5120 && g_display_h==1440);
+  assert(settings_display.deadline && g_display_w==2560 && g_display_h==1600);
   settings_display.deadline=GetTickCount64();
   SendMessageA(settings_window,WM_TIMER,SETTINGS_REVERT_TIMER,0);
   assert(!settings_display.deadline && g_display_w==3200 && g_display_h==1800);

@@ -57,6 +57,7 @@ static struct {
 } g_p;
 static _Atomic int g_vsync_request = -1;
 static _Atomic int g_upscale_request = -1;
+static _Atomic uint64_t g_fg_extra;   // pictures that frame generation showed between the game's own: the FPS counter adds them
 static _Atomic unsigned g_fps_config;   // bit 2 enables the counter, bits 0 and 1 select its corner
 static struct {
     uint32_t pixels[OVW * OVH];
@@ -172,7 +173,7 @@ static int fps_overlay(void) {
         g_fps.width = 0;
         return -1;
     }
-    uint64_t now = now_ns(), count = atomic_load(&g_p.count);
+    uint64_t now = now_ns(), count = atomic_load(&g_p.count) + atomic_load(&g_fg_extra);
     int fps = g_fps.fps;
     if (!g_fps.sample_ns) {
         fps = -1;
@@ -801,6 +802,7 @@ static int present_one(const pq_item *it) {
                     AcquireSRWLockExclusive(&g_vk.qlock);
                     VkResult xr = vkQueuePresentKHR(g_vk.q, &p2);
                     ReleaseSRWLockExclusive(&g_vk.qlock);
+                    if (xr == VK_SUCCESS || xr == VK_SUBOPTIMAL_KHR) atomic_fetch_add(&g_fg_extra, 1);
                     if (xr == VK_ERROR_OUT_OF_DATE_KHR || xr == VK_SUBOPTIMAL_KHR) g_p.stale = 1;
                     uint64_t half = vkn_half_interval_ns();   // a swapchain that does not wait for the display shows both at once: the real one waits half a game frame
                     if (g_p.mode != VK_PRESENT_MODE_FIFO_KHR && half) { uint64_t t1 = now_ns(); while (now_ns() - t1 < half) { if (half - (now_ns() - t1) > 2000000) Sleep(1); } }

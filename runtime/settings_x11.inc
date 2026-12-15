@@ -1,10 +1,12 @@
 /* Orbitals PC Recomp. GNU AGPL v3.0 with the additional terms of NOTICE.txt. */
 /* Included by backend_x11.c. The window, saved settings and input drain belong to video_poll. */
 #include "settings_choices.h"
-enum PcRow { PC_DISPLAY, PC_SIZE, PC_TV, PC_VSYNC, PC_SCENE, PC_UPSCALE, PC_FOV, PC_COUNTER, PC_CORNER, PC_VOLUME, PC_ROWS };
-static const char *const pc_keys[] = {"borderless","window_height","tv_resolution","vsync","scene_height","upscale","fov","fps_counter","fps_counter_corner","volume"};
-static const char *const pc_labels[] = {"Window mode","Window resolution","TV resolution","VSync","3D resolution","Upscaling filter","Field of view","FPS counter","Counter position","Master volume"};
-static int pc_saved[PC_ROWS] = {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1};
+enum PcRow { PC_DISPLAY, PC_SIZE, PC_TV, PC_VSYNC, PC_FPS, PC_SCENE, PC_UPSCALE, PC_TEMPORAL, PC_FOV, PC_COUNTER, PC_CORNER, PC_VOLUME, PC_KEYBOARD, PC_MOUSE, PC_MSENS, PC_VIBRATION, PC_ROWS };   /* the same rows, in the same order, as settings_win32.inc */
+static const char *const pc_keys[] = {"borderless","window_height","tv_resolution","vsync","fps","scene_height","upscale","temporal","fov","fps_counter","fps_counter_corner","volume","keyboard","mouse","mouse_sensitivity","vibration"};
+static const char *const pc_labels[] = {"Window mode","Window resolution","TV resolution","VSync","Frame rate","3D resolution","Upscaling filter","Temporal upscaler","Field of view","FPS counter","Counter position","Master volume","Keyboard player","Right stick","Mouse sensitivity","Vibration"};
+static int pc_saved[PC_ROWS];   /* -1 until a row was saved (pc_load sets them) */
+static int pc_fps;   /* 0 = 30 reference, 30 = 30 async, 60 = 60 experimental (SWR_PRESENT_INTERVAL / SWR_ASYNC_SUBMIT) */
+static const int pc_frame_rates[]={0,30,60};
 static char pc_path[sizeof g_exedir+32];
 static Window pc_window;
 static Cursor pc_cursor;
@@ -27,6 +29,11 @@ static int pc_valid(enum PcRow row, int value){
   case PC_SIZE: return settings_size_index(settings_window_sizes,sizeof settings_window_sizes/sizeof *settings_window_sizes,value)>=0;
   case PC_SCENE: return settings_size_index(settings_scene_sizes,sizeof settings_scene_sizes/sizeof *settings_scene_sizes,value)>=0;
   case PC_UPSCALE: return settings_upscale_valid(value);
+  case PC_TEMPORAL: return settings_temporal_valid(value);
+  case PC_FPS: return value==0 || value==30 || value==60;
+  case PC_KEYBOARD: return value==1 || value==2;
+  case PC_MOUSE: case PC_VIBRATION: return value==0 || value==1;
+  case PC_MSENS: return value>=10 && value<=500;
   case PC_CORNER: return value>=0 && value<4;
   case PC_FOV: return value>=70 && value<=150;
   case PC_VOLUME: return value>=0 && value<=100;
@@ -36,7 +43,10 @@ static int pc_valid(enum PcRow row, int value){
 
 static void pc_load(int *width,int *height){
   const char *present=getenv("NXRT_VK_PRESENT"), *counter=getenv("SWR_FPS_COUNTER"), *corner=getenv("SWR_FPS_COUNTER_CORNER");
+  const char *interval=getenv("SWR_PRESENT_INTERVAL"), *async=getenv("SWR_ASYNC_SUBMIT");
+  for(int i=0;i<PC_ROWS;i++) pc_saved[i]=-1;
   pc_vsync=!present || strcmp(present,"immediate");
+  pc_fps=interval && atoi(interval)==1?60:async && atoi(async)>0?30:0;
   pc_fps_counter=counter && !strcmp(counter,"1");
   pc_corner=corner && corner[0]>='0' && corner[0]<='3' && !corner[1]?corner[0]-'0':0;
   snprintf(pc_path,sizeof pc_path,"%sorbitals-pc-settings.ini",g_exedir);
@@ -53,8 +63,18 @@ static void pc_load(int *width,int *height){
   if(pc_saved[PC_DISPLAY]>=0) g_want_fs=pc_saved[PC_DISPLAY];
   if(pc_saved[PC_SIZE]>=0){ *height=pc_saved[PC_SIZE]; *width=*height*16/9; }
   if(pc_saved[PC_VSYNC]>=0){ pc_vsync=pc_saved[PC_VSYNC]; nvn_vsync_set(pc_vsync); }
+  if(pc_saved[PC_FPS]>=0){
+    pc_fps=pc_saved[PC_FPS];
+    setenv("SWR_PRESENT_INTERVAL",pc_fps==60?"1":"0",1);
+    setenv("SWR_ASYNC_SUBMIT",pc_fps?"1":"0",1);
+  }
+  if(pc_saved[PC_KEYBOARD]>=0) g_kb_player=pc_saved[PC_KEYBOARD];
+  if(pc_saved[PC_MOUSE]>=0) mouse_mode=pc_saved[PC_MOUSE];
+  if(pc_saved[PC_MSENS]>=0) mouse_sensitivity=pc_saved[PC_MSENS];
+  if(pc_saved[PC_VIBRATION]>=0) g_vibration=pc_saved[PC_VIBRATION];
   if(pc_saved[PC_SCENE]>=0) orbitals_scene_request(pc_saved[PC_SCENE]);
   if(pc_saved[PC_UPSCALE]>=0) nvn_upscale_set(pc_saved[PC_UPSCALE]);
+  if(pc_saved[PC_TEMPORAL]>=0 && nvn_temporal_available(pc_saved[PC_TEMPORAL])) nvn_temporal_set(pc_saved[PC_TEMPORAL]);
   if(pc_saved[PC_FOV]>=0 && !orbitals_camera_fov_from_ini()) orbitals_camera_fov(pc_saved[PC_FOV]);
   if(pc_saved[PC_COUNTER]>=0) pc_fps_counter=pc_saved[PC_COUNTER];
   if(pc_saved[PC_CORNER]>=0) pc_corner=pc_saved[PC_CORNER];
@@ -92,14 +112,15 @@ static void pc_position(void){
   pc_width=g_ww>456?g_ww-32:g_ww;
   pc_height=g_wh>354?g_wh-24:g_wh;
   if(pc_width>640) pc_width=640;
-  if(pc_height>446) pc_height=446;
+  if(pc_height>500) pc_height=500;
   XMoveResizeWindow(dpy,pc_window,(g_ww-pc_width)/2,(g_wh-pc_height)/2,pc_width,pc_height);
 }
 
 static int pc_row_y(int row){ return (row+1)*pc_height/(PC_ROWS+3); }
 static int pc_enabled(int row){
   if(row==PC_SIZE) return !g_fullscreen;
-  if(row==PC_VSYNC || row==PC_COUNTER || row==PC_UPSCALE) return g_gpu_nvn;
+  if(row==PC_VSYNC || row==PC_FPS || row==PC_COUNTER || row==PC_UPSCALE || row==PC_TEMPORAL) return g_gpu_nvn;
+  if(row==PC_MSENS) return mouse_mode;
   if(row==PC_SCENE) return orbitals_scene_available();
   if(row==PC_TV) return orbitals_display_available();
   if(row==PC_FOV) return orbitals_camera_available();
@@ -144,6 +165,7 @@ static void pc_value(int row,char* value,size_t size){
     else snprintf(value,size,"%d x %d (this session)",g_display_w? g_display_w : 1920,g_display_h? g_display_h : 1080);
     break;
   case PC_VSYNC: snprintf(value,size,"%s",!g_gpu_nvn?"Unavailable":pc_vsync?"On":"Off"); break;
+  case PC_FPS: snprintf(value,size,"%s",!g_gpu_nvn?"Unavailable":pc_fps==60?"60 experimental":pc_fps==30?"30 async":"30 reference"); break;
   case PC_SCENE: {
     int h=orbitals_scene_requested();
     if(!orbitals_scene_available()) snprintf(value,size,"Unavailable for this build");
@@ -158,9 +180,14 @@ static void pc_value(int row,char* value,size_t size){
   case PC_UPSCALE:
     snprintf(value,size,"%s",pc_enabled(row)?settings_upscale_names[nvn_upscale_get()]:"Unavailable");
     break;
+  case PC_TEMPORAL: snprintf(value,size,"%s",pc_enabled(row)?settings_temporal_names[nvn_temporal_get()]:"Unavailable"); break;
   case PC_COUNTER: snprintf(value,size,"%s",pc_fps_counter?"On":"Off"); break;
   case PC_CORNER: snprintf(value,size,"%s",settings_corner_names[pc_corner]); break;
   case PC_VOLUME: snprintf(value,size,"%d%%",swr_audio_volume()); break;
+  case PC_KEYBOARD: snprintf(value,size,"Player %d",g_kb_player); break;
+  case PC_MOUSE: snprintf(value,size,"%s",mouse_mode?"Mouse + keys":"I J K L keys"); break;
+  case PC_MSENS: snprintf(value,size,"%d%%",mouse_sensitivity); break;
+  case PC_VIBRATION: snprintf(value,size,"%s",g_vibration?"On":"Off"); break;
   }
 }
 static int pc_confirm_button(int x,int y){
@@ -331,6 +358,18 @@ static void pc_change(int direction){
   int value=0;
   switch(pc_row){
   case PC_VSYNC: value=pc_vsync=!pc_vsync; nvn_vsync_set(value); break;
+  case PC_TEMPORAL: {   /* FSR and the game's own change live; DLSS only when the launcher started the game with it (the module comes with the Vulkan instance) */
+    int next=nvn_temporal_get();
+    for(int i=0;i<3;i++){ next=(next+direction+3)%3; if(nvn_temporal_available(next)) break; }
+    nvn_temporal_set(next); value=next; break;
+  }
+  case PC_FPS: {
+    int at=0; for(int i=0;i<3;i++) if(pc_frame_rates[i]==pc_fps) at=i;
+    value=pc_fps=pc_frame_rates[(at+direction+3)%3];
+    setenv("SWR_PRESENT_INTERVAL",value==60?"1":"0",1);
+    setenv("SWR_ASYNC_SUBMIT",value?"1":"0",1);
+    break;
+  }
   case PC_FOV: orbitals_camera_fov(orbitals_camera_fov_get()+5*direction); value=orbitals_camera_fov_get(); break;
   case PC_COUNTER: value=pc_fps_counter=!pc_fps_counter; nvn_fps_counter_set(value,pc_corner); break;
   case PC_VOLUME:
@@ -338,6 +377,10 @@ static void pc_change(int direction){
     value=value<0?0:value>100?100:value;
     swr_audio_volume_set(value);
     break;
+  case PC_KEYBOARD: value=g_kb_player=3-g_kb_player; break;
+  case PC_MOUSE: value=mouse_mode=!mouse_mode; break;
+  case PC_MSENS: value=mouse_sensitivity+10*direction; value=value<10?10:value>500?500:value; mouse_sensitivity=value; break;
+  case PC_VIBRATION: value=g_vibration=!g_vibration; break;
   }
   pc_save(pc_row,value);
   pc_paint();

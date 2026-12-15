@@ -21,7 +21,10 @@ void vkd_drain(void);
 int vk_dlss_ready(void);
 int vk_dlss_upscale(const liftoff_dlss_frame *f);
 
+static _Atomic int g_temporal_choice = -1;   // the F10 menu's choice (nvn_temporal_set): 0 the game's own enlargement, 1 FSR, 2 DLSS; -1 follows NXRT_VK_UPSCALE
 static int upscale_mode(void) {
+    int request = atomic_load_explicit(&g_temporal_choice, memory_order_relaxed);
+    if (request >= 0) return request == 1 ? UPSCALE_FSR : request == 2 && vk_dlss_ready() ? UPSCALE_DLSS : UPSCALE_OFF;
     static int mode = -1;
     if (mode < 0) {
         const char *e = getenv("NXRT_VK_UPSCALE");
@@ -30,6 +33,10 @@ static int upscale_mode(void) {
     }
     return mode;
 }
+
+int nvn_temporal_get(void) { int m = upscale_mode(); return m == UPSCALE_FSR ? 1 : m == UPSCALE_DLSS ? 2 : 0; }
+void nvn_temporal_set(int choice) { if (choice >= 0 && choice <= 2) atomic_store_explicit(&g_temporal_choice, choice, memory_order_relaxed); }
+int nvn_temporal_available(int choice) { return choice == 0 || choice == 1 || (choice == 2 && vk_dlss_ready()); }   // DLSS needs the module loaded with the instance, so it is the launcher's choice at start
 
 static vkt_image *g_upscale_source;   // what UPSCALE_STEP1 sampled, until UPSCALE_STEP2 uses it
 static uint64_t g_upscale_done;       // views enlarged by the runtime so far
@@ -328,7 +335,14 @@ static VkImageView fsr_depth_view(up_fsr_view *u, vkt_image *d) {
 // One view through FSR or DLSS: source (sx0, sy0, sw, sh) of the source colour into (x0, y0, w, h) of the pass's target. 1: done
 static int fsr_view_upscale(int v, vkt_image *source, int32_t sx0, int32_t sy0, uint32_t sw, uint32_t sh, vkt_image *target, int32_t x0, int32_t y0, uint32_t w, uint32_t h, int dlss) {
     up_camera *c = &g_up_cam[v];
-    if (!(dlss ? up_prep_init() && vk_dlss_ready() : fsr_load()) || !c->have || !c->depth || source->fi->vk != VK_FORMAT_R16G16B16A16_SFLOAT || c->depth->w != source->w || c->depth->h != source->h) return 0;
+    {   // why a view is not upscaled is said once per reason (a player's log shows it)
+        const char *why = !(dlss ? up_prep_init() && vk_dlss_ready() : fsr_load()) ? (dlss ? "the DLSS module or the depth/motion pass is not ready" : "the FSR library is not loaded")
+                        : !c->have ? "no camera for this view yet" : !c->depth ? "no depth image for this view"
+                        : source->fi->vk != VK_FORMAT_R16G16B16A16_SFLOAT ? "the game's colour is not RGBA16F"
+                        : (c->depth->w != source->w || c->depth->h != source->h) ? "the depth size differs from the colour's" : NULL;
+        static const char *last[2]; static int count[2];
+        if (why) { if (last[v & 1] != why && count[v & 1]++ < 6) VKLOG("upscale %s: view %d not upscaled: %s (colour %ux%u, depth %ux%u)", dlss ? "dlss" : "fsr", v, why, source->w, source->h, c->depth ? c->depth->w : 0, c->depth ? c->depth->h : 0); last[v & 1] = why; return 0; }
+    }
     up_fsr_view *u = fsr_view(v, source->w, source->h, target->w, target->h, !dlss);
     if (!u) return 0;
     VkImageView dview = fsr_depth_view(u, c->depth);
@@ -450,18 +464,29 @@ static int fsr_view_upscale(int v, vkt_image *source, int32_t sx0, int32_t sy0, 
 static int upscale_draw(const vks_shader *ps, VkViewport vp) {
     if (!ps || !upscale_mode()) return 0;
     uint64_t key = vkf_key(ps->key);
+    static int said1, said2;
     if (key == UPSCALE_STEP1) {
         vkt_image *source = upscale_bound_texture(ps);
-        if (!source || source->samples != VK_SAMPLE_COUNT_1_BIT || (source->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT)) return 0;
+        if (!source || source->samples != VK_SAMPLE_COUNT_1_BIT || (source->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT)) {
+            if (!said1++) VKLOG("upscale: the game's enlargement step 1 was seen but its texture is not usable (%s)", source ? "multisampled or not colour" : "none bound");
+            return 0;
+        }
+        if (!said1++) VKLOG("upscale: the game's enlargement step 1 seen, source %ux%u", source->w, source->h);
         g_upscale_source = source;
         return 1;
     }
-    if (key != UPSCALE_STEP2 || !g_upscale_source || !P.ci[0] || P.ci[0] == g_upscale_source) return 0;
+    if (key != UPSCALE_STEP2 || !g_upscale_source || !P.ci[0] || P.ci[0] == g_upscale_source) {
+        if (key == UPSCALE_STEP2 && !said2++) VKLOG("upscale: the game's enlargement step 2 seen without a usable step 1 (source %s, target %s)", g_upscale_source ? "set" : "none", P.ci[0] ? "set" : "none");
+        return 0;
+    }
     vkt_image *source = g_upscale_source, *target = P.ci[0];
     g_upscale_source = NULL;
     // The view's share of the output, and the same share of the source (views side by side, as the game lays them out)
     float x0 = vp.x, y0 = vp.height < 0 ? vp.y + vp.height : vp.y, w = vp.width, h = vp.height < 0 ? -vp.height : vp.height;
-    if (w <= 0 || h <= 0 || x0 < 0 || y0 < 0 || x0 + w > (float)P.w || y0 + h > (float)P.h) return 0;
+    if (w <= 0 || h <= 0 || x0 < 0 || y0 < 0 || x0 + w > (float)P.w || y0 + h > (float)P.h) {
+        static int said3; if (!said3++) VKLOG("upscale: the view %.0f,%.0f %.0fx%.0f does not fit the pass %ux%u: the game's own enlargement is replaced by a plain one", x0, y0, w, h, P.w, P.h);
+        return 0;
+    }
     int32_t sx0 = (int32_t)(x0 / (float)P.w * (float)source->w + 0.5f), sx1 = (int32_t)((x0 + w) / (float)P.w * (float)source->w + 0.5f);
     int32_t sy0 = (int32_t)(y0 / (float)P.h * (float)source->h + 0.5f), sy1 = (int32_t)((y0 + h) / (float)P.h * (float)source->h + 0.5f);
     PASS_END();

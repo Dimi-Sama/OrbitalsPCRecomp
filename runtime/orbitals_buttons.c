@@ -19,13 +19,13 @@
      runtime points each redirect at its own source context (ei_virtual) and gives the UI the PC contexts (user Game.ini):
      the lobby, the pause menu and the game then accept on the bottom button. CommonUI's own buttons (title screen, main menu,
      "Comenzar") and Slate navigation use the platform's accept / back keys: those two EKeys globals are swapped at start (ekeys_init).
-   nintendo (default) changes nothing. */
-static int g_layout;   /* 0 nintendo, 1 xbox, 2 playstation */
-static int g_layout_auto;   /* button_layout=auto: the prompts follow the controller (orbitals_buttons_pad) */
+   nintendo changes nothing. auto (the default, also when Orbitals.ini has no button_layout line: the launcher's "Automatic" writes none) follows the controller. */
+static int g_layout=1;   /* 0 nintendo, 1 xbox, 2 playstation (1 with g_layout_auto: the controller decides) */
+static int g_layout_auto=1;   /* button_layout=auto: the prompts follow the controller (orbitals_buttons_pad) */
 static int g_pad_present[2];   /* a pad is connected in that player slot */
 static int g_pad_kind[2];   /* per player slot: 0 none or Nintendo, 1 PlayStation, 2 Xbox (and every other pad, the Steam Deck's included) */
 static int g_layout_overlay_mounted;
-static int g_accept_auto;   /* button_accept_bottom=auto: on when the first controller found at start is not a Nintendo one */
+static int g_accept_auto=1;   /* button_accept_bottom=auto: on when the first controller found at start is not a Nintendo one */
 static int accept_resolve(void);
 static int g_accept_bottom;   /* button_accept_bottom=1: Enhanced Input's Switch redirects taken out (experimental) */
 

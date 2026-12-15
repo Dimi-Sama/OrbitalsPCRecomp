@@ -26,6 +26,7 @@ static int g_seconds=0, g_maxframes=-1; static char g_shot[1024]; static u64 g_s
 static char g_script[8192], g_script2[8192]; static char g_title[256]; static volatile int g_shot_req;
 static int g_kb_natural=1;   /* keyboard_layout=natural (default) or classic, see backend_win32.c */
 static int g_kb_player=1;
+static int g_vibration=1;   /* vibration=0 or the F10 row turns the pads' rumble off */
 static u64 keys_held;
 static int mouse_mode, mouse_invert, mouse_sensitivity=100;
 static int mouse_focused, mouse_captured, mouse_x, mouse_y, mouse_moved;
@@ -47,6 +48,7 @@ void backend_ini(const char* k, const char* v){
   else if(!strcmp(k,"script2")) strncpy(g_script2,v,8191);
   else if(!strcmp(k,"keyboard_layout")) g_kb_natural=strcmp(v,"classic")!=0;
   else if(!strcmp(k,"keyboard_player")) g_kb_player=atoi(v)==2? 2 : 1;
+  else if(!strcmp(k,"vibration")) g_vibration=atoi(v)!=0;
   else if(!strcmp(k,"mouse_right_stick")) mouse_mode=atoi(v)!=0;
   else if(!strcmp(k,"mouse_sensitivity")) mouse_sensitivity=mouse_sensitivity_percent(v);
   else if(!strcmp(k,"mouse_invert")) mouse_invert=atoi(v)&3;
@@ -451,7 +453,7 @@ void video_poll(void){
   }
   for(int slot=0;slot<2;slot++){
     pad_read(g_pad_gc[slot],&pads[slot]);
-    hid_rumble_update(slot,(u32)g_pad_id[slot]+1,!g_quit);
+    hid_rumble_update(slot,(u32)g_pad_id[slot]+1,!g_quit && g_vibration);
   }
   quit_chord(pads[0].buttons|pads[1].buttons);
   /* test input: --press=hex --press_at=ms, or --script=ms:hex,ms:hex,... */

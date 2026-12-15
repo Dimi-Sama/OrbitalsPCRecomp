@@ -292,4 +292,7 @@ void nvn_fps_counter_set(int enabled, int corner){ (void)enabled; (void)corner; 
 void nvn_vsync_set(int enabled){ (void)enabled; }
 int nvn_upscale_get(void){ return 0; }
 void nvn_upscale_set(int mode){ (void)mode; }
+int nvn_temporal_get(void){ return 0; }
+void nvn_temporal_set(int choice){ (void)choice; }
+int nvn_temporal_available(int choice){ (void)choice; return 0; }
 #endif

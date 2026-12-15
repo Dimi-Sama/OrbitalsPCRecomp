@@ -14,6 +14,9 @@ static const char* const settings_corner_names[]={"Top left","Top right","Bottom
 enum UpscaleMode { UPSCALE_STANDARD, UPSCALE_SHARP, UPSCALE_FSR1, UPSCALE_COUNT };
 static const char* const settings_upscale_names[]={"Standard","Sharp","FSR 1 (EASU)"};
 
+static const char* const settings_temporal_names[]={"Game's own","FSR temporal","DLSS"};   /* nvn_temporal_get: the upscaler that replaces the game's TAA and enlargement */
+static inline int settings_temporal_valid(int value){ return value>=0 && value<=2; }
+
 static inline int settings_upscale_valid(int mode){ return mode>=0 && mode<UPSCALE_COUNT; }
 
 static inline int settings_size_index(const int* choices,int count,int height){

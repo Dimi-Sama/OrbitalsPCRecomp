@@ -7,7 +7,7 @@ enum { SETTINGS_MESSAGE=WM_APP+9, SETTINGS_MENU=0x1C10, SETTINGS_REVERT_TIMER=0x
        SETTINGS_ROWS_Y=150, SETTINGS_ROW_STEP=82, SETTINGS_ROW_HEIGHT=72, SETTINGS_FROM_GAME=0x10000,
        SETTINGS_LIST_Y=108, SETTINGS_LIST_STEP=47, SETTINGS_LIST_HEIGHT=43,
        SETTINGS_CONFIRM_Y=344, SETTINGS_CONFIRM_HEIGHT=78, SETTINGS_KEEP_X=48, SETTINGS_REVERT_X=334, SETTINGS_CONFIRM_WIDTH=258 };
-enum SettingsRow { SET_DISPLAY, SET_SIZE, SET_TV, SET_VSYNC, SET_FPS, SET_SCENE, SET_UPSCALE, SET_FOV, SET_FPS_COUNTER, SET_FPS_CORNER, SET_VOLUME, SET_KEYBOARD, SET_MOUSE, SET_MOUSE_SENSITIVITY, SET_VIBRATION };
+enum SettingsRow { SET_DISPLAY, SET_SIZE, SET_TV, SET_VSYNC, SET_FPS, SET_SCENE, SET_UPSCALE, SET_TEMPORAL, SET_FOV, SET_FPS_COUNTER, SET_FPS_CORNER, SET_VOLUME, SET_KEYBOARD, SET_MOUSE, SET_MOUSE_SENSITIVITY, SET_VIBRATION };
 
 static HWND settings_window;
 static int settings_tab, settings_row, settings_saved_size, settings_vsync, settings_fps, settings_audio_muted;
@@ -22,11 +22,12 @@ static struct {
   enum SettingsRow row;
   int value;
 } settings_display;
-static const char* const settings_tabs[]={"Display","Graphics","Audio","Controls"};
-static const int settings_first[]={SET_DISPLAY,SET_SCENE,SET_VOLUME,SET_KEYBOARD,SET_VIBRATION+1};
-static const char* const settings_keys[]={"borderless","window_height","tv_resolution","vsync","fps","scene_height","upscale","fov","fps_counter","fps_counter_corner","volume","keyboard","mouse","mouse_sensitivity","vibration"};
+enum { SETTINGS_TABS=5 };
+static const char* const settings_tabs[SETTINGS_TABS]={"Display","Graphics","Overlay","Audio","Controls"};
+static const int settings_first[SETTINGS_TABS+1]={SET_DISPLAY,SET_SCENE,SET_FPS_COUNTER,SET_VOLUME,SET_KEYBOARD,SET_VIBRATION+1};
+static const char* const settings_keys[]={"borderless","window_height","tv_resolution","vsync","fps","scene_height","upscale","temporal","fov","fps_counter","fps_counter_corner","volume","keyboard","mouse","mouse_sensitivity","vibration"};
 static const char* const settings_names[]={
-  "Window mode","Window resolution","TV resolution","VSync","Frame rate","3D resolution","Upscaling filter","Field of view","FPS counter","Counter position","Master volume","Keyboard player","Right stick","Mouse sensitivity","Vibration"
+  "Window mode","Window resolution","TV resolution","VSync","Frame rate","3D resolution","Upscaling filter","Temporal upscaler","Field of view","FPS counter","Counter position","Master volume","Keyboard player","Right stick","Mouse sensitivity","Vibration"
 };
 static const char* const settings_details[]={
   "Switch between a resizable window and the full display.",
@@ -36,6 +37,7 @@ static const char* const settings_details[]={
   "60 FPS is experimental. Restart required.",
   "Set the resolution of the 3D scene.",
   "Change the filter used when the output window is larger than the game image.",
+  "Replace the game's own enlargement with FSR. DLSS must be chosen in the launcher (it needs its files at start).",
   "Widen or narrow the camera, in percent of the game's own.",
   "Show the frames the game presents each second.",
   "Choose the corner of the window the counter sits in.",
@@ -90,6 +92,8 @@ static void settings_load(void){
   if(value==0 || value==540 || value==720 || value==900 || value==1080) orbitals_scene_request(value);
   value=(int)GetPrivateProfileIntA("Settings","upscale",-1,settings_path);
   if(settings_upscale_valid(value)) nvn_upscale_set(value);
+  value=(int)GetPrivateProfileIntA("Settings","temporal",-1,settings_path);
+  if(settings_temporal_valid(value) && nvn_temporal_available(value)) nvn_temporal_set(value);
   value=(int)GetPrivateProfileIntA("Settings","fov",-1,settings_path);
   if(value>=70 && value<=150 && !orbitals_camera_fov_from_ini()) orbitals_camera_fov(value);
   value=(int)GetPrivateProfileIntA("Settings","fps_counter",-1,settings_path);
@@ -129,7 +133,7 @@ static int settings_enabled(enum SettingsRow row){
   if(row==SET_VOLUME) return !settings_audio_muted;
   if(row==SET_MOUSE_SENSITIVITY) return g_mouse_mode;
   if(row==SET_FPS_CORNER) return settings_fps_counter;
-  if(row==SET_FPS || row==SET_VSYNC || row==SET_UPSCALE){ extern int g_gpu_nvn; return g_gpu_nvn; }
+  if(row==SET_FPS || row==SET_VSYNC || row==SET_UPSCALE || row==SET_TEMPORAL){ extern int g_gpu_nvn; return g_gpu_nvn; }
   return 1;
 }
 
@@ -194,6 +198,7 @@ static void settings_value(enum SettingsRow row, char* text, size_t size){
   case SET_UPSCALE:
     snprintf(text,size,"%s",settings_enabled(row)?settings_upscale_names[nvn_upscale_get()]:"Unavailable");
     break;
+  case SET_TEMPORAL: snprintf(text,size,"%s",settings_enabled(row)?settings_temporal_names[nvn_temporal_get()]:"Unavailable"); break;
   case SET_FPS_COUNTER: snprintf(text,size,"%s",settings_fps_counter?"On":"Off"); break;
   case SET_FPS_CORNER: snprintf(text,size,"%s",settings_corner_names[settings_fps_corner&3]); break;
   case SET_VOLUME:
@@ -302,6 +307,11 @@ static void settings_change(enum SettingsRow row, int direction){
   int value;
   switch(row){
   case SET_VSYNC: value=settings_vsync=!settings_vsync; nvn_vsync_set(value); break;
+  case SET_TEMPORAL: {
+    int next=nvn_temporal_get();
+    for(int i=0;i<3;i++){ next=(next+direction+3)%3; if(nvn_temporal_available(next)) break; }
+    nvn_temporal_set(next); value=next; break;
+  }
   case SET_FPS:
     value=settings_fps=settings_cycle(settings_frame_rates,3,settings_fps,direction);
     break;
@@ -336,7 +346,7 @@ static void settings_change(enum SettingsRow row, int direction){
 }
 
 static void settings_select_tab(int tab){
-  settings_tab=(tab+4)%4;
+  settings_tab=(tab+SETTINGS_TABS)%SETTINGS_TABS;
   settings_row=settings_first[settings_tab];
   InvalidateRect(settings_window,NULL,FALSE);
 }
@@ -393,10 +403,10 @@ static void settings_paint_menu(HDC dc,HFONT title,HFONT body,HFONT small){
   cw_text(dc,title,"PC settings",28,16,450,56,DT_LEFT,settings_text);
   cw_rect(dc,544,28,68,34,settings_surface);
   cw_text(dc,small,"Close",544,28,68,34,DT_CENTER,settings_text);
-  for(int i=0;i<4;i++){
-    int x=28+i*148;
-    cw_rect(dc,x,94,140,44,i==settings_tab?settings_selected:settings_surface);
-    cw_text(dc,body,settings_tabs[i],x,94,140,44,DT_CENTER,i==settings_tab?settings_accent:settings_text);
+  for(int i=0;i<SETTINGS_TABS;i++){
+    int x=28+i*118;
+    cw_rect(dc,x,94,110,44,i==settings_tab?settings_selected:settings_surface);
+    cw_text(dc,body,settings_tabs[i],x,94,110,44,DT_CENTER,i==settings_tab?settings_accent:settings_text);
   }
   int first=settings_first[settings_tab], end=settings_first[settings_tab+1];
   for(int i=first;i<end;i++){
@@ -538,7 +548,7 @@ static LRESULT CALLBACK settings_proc(HWND window,UINT message,WPARAM key,LPARAM
       return 0;
     }
     if(y>=28 && y<62 && x>=544 && x<612) settings_close();
-    else if(y>=94 && y<138 && x>=28 && x<612 && (x-28)%148<140) settings_select_tab((x-28)/148);
+    else if(y>=94 && y<138 && x>=28 && x<612 && (x-28)%118<110) settings_select_tab((x-28)/118);
     else if(y>=SETTINGS_ROWS_Y && x>=28 && x<612){
       int row_offset=y-SETTINGS_ROWS_Y;
       int row=settings_first[settings_tab]+row_offset/SETTINGS_ROW_STEP;

@@ -23,6 +23,11 @@ static void nvn_vsync_set(int enabled){ (void)enabled; }
 static int upscale_mode=1;
 static int nvn_upscale_get(void){ return upscale_mode; }
 static void nvn_upscale_set(int mode){ upscale_mode=mode; }
+static int temporal_mode;
+static int nvn_temporal_get(void){ return temporal_mode; }
+static void nvn_temporal_set(int choice){ temporal_mode=choice; }
+static int nvn_temporal_available(int choice){ return choice<2; }
+static int g_kb_player=1,mouse_mode,mouse_sensitivity=100,g_vibration=1;
 static void nvn_fps_counter_set(int enabled,int corner){ (void)enabled; (void)corner; }
 static int orbitals_scene_available(void){ return 1; }
 static int orbitals_scene_requested(void){ return scene_height; }
@@ -88,7 +93,7 @@ int main(void){
   assert(pc_saved[PC_SIZE]==720);
 
   click(24,pc_row_y(PC_TV)+4);
-  assert(pc_choice==0 && pc_choice_count(PC_TV)==9 && !pc_display.deadline);
+  assert(pc_choice==0 && pc_choice_count(PC_TV)==(int)(sizeof settings_tv_sizes/sizeof *settings_tv_sizes) && !pc_display.deadline);
   click(24,pc_row_y(2)+4);
   assert(pc_choice<0 && pc_display.deadline && g_display_w==2880 && g_display_h==1620);
   click(pc_width/2,pc_height/2+20);
@@ -106,7 +111,7 @@ int main(void){
   pc_key(XK_Return);
   pc_key(XK_End);
   pc_key(XK_Return);
-  assert(pc_display.deadline && g_display_w==5120 && g_display_h==1440);
+  assert(pc_display.deadline && g_display_w==2560 && g_display_h==1600);
   clock_ns=pc_display.deadline;
   pc_tick();
   assert(!pc_display.deadline && g_display_w==3200 && g_display_h==1800);
