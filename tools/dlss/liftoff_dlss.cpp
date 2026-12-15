@@ -14,6 +14,9 @@
 #include <string>
 #include "sl.h"
 #include "sl_dlss.h"
+#include "sl_dlss_g.h"
+#include "sl_reflex.h"
+#include "sl_pcl.h"
 #include "sl_helpers_vk.h"
 
 namespace {
@@ -33,6 +36,13 @@ struct State {
     PFun_slSetVulkanInfo *set_vulkan = nullptr;
     PFun_slDLSSSetOptions *dlss_options = nullptr;
     PFun_slDLSSGetOptimalSettings *dlss_optimal = nullptr;
+    PFun_slDLSSGGetState *dlssg_state = nullptr;
+    PFun_slDLSSGSetOptions *dlssg_options = nullptr;     // frame generation (NXRT_VK_FG=dlss)
+    PFun_slReflexSetOptions *reflex_options = nullptr;
+    PFun_slReflexSleep *reflex_sleep = nullptr;
+    PFun_slPCLSetMarker *pcl_marker = nullptr;
+    bool fg_wanted = false, fg_ready = false;
+    uint32_t fg_state = ~0u;
     void (*log)(const char *) = nullptr;
     bool ready = false, device = false;
     uint32_t mode[2] = {~0u, ~0u}, out_w[2] = {}, out_h[2] = {};
@@ -78,9 +88,11 @@ PFN_vkGetInstanceProcAddr load(const char *dir, void (*log)(const char *)) {
     const wchar_t *plugins[] = {wdir};
     preferences.pathsToPlugins = plugins;
     preferences.numPathsToPlugins = 1;
-    const sl::Feature features[] = {sl::kFeatureDLSS};
+    const char *fg = getenv("NXRT_VK_FG");
+    g.fg_wanted = fg && !strcmp(fg, "dlss");
+    const sl::Feature features[] = {sl::kFeatureDLSS, sl::kFeatureDLSS_G, sl::kFeatureReflex, sl::kFeaturePCL};
     preferences.featuresToLoad = features;
-    preferences.numFeaturesToLoad = 1;
+    preferences.numFeaturesToLoad = g.fg_wanted ? 4 : 1;
     preferences.renderAPI = sl::RenderAPI::eVulkan;
     preferences.engine = sl::EngineType::eCustom;
     preferences.engineVersion = "Liftoff";
@@ -112,6 +124,26 @@ int device(VkInstance instance, VkPhysicalDevice physical, VkDevice dev, uint32_
     void *symbol = nullptr;
     if (g.function(sl::kFeatureDLSS, "slDLSSSetOptions", symbol) != sl::Result::eOk || !symbol) { say("no slDLSSSetOptions"); return 0; }
     g.dlss_options = reinterpret_cast<PFun_slDLSSSetOptions *>(symbol);
+    if (g.fg_wanted) {
+        sl::AdapterInfo ga{}; ga.vkPhysicalDevice = physical;
+        sl::Result gr = g.supported(sl::kFeatureDLSS_G, ga);
+        void *s1 = nullptr, *s2 = nullptr, *s3 = nullptr, *s4 = nullptr, *s5 = nullptr;
+        if (gr != sl::Result::eOk) say("DLSS frame generation is not supported on this GPU (%d)", (int)gr);
+        else if (g.function(sl::kFeatureDLSS_G, "slDLSSGSetOptions", s1) != sl::Result::eOk || !s1 ||
+                 g.function(sl::kFeatureReflex, "slReflexSetOptions", s2) != sl::Result::eOk || !s2 ||
+                 g.function(sl::kFeaturePCL, "slPCLSetMarker", s3) != sl::Result::eOk || !s3) say("DLSS frame generation: its functions are missing");
+        else {
+            g.dlssg_options = reinterpret_cast<PFun_slDLSSGSetOptions *>(s1);
+            if (g.function(sl::kFeatureDLSS_G, "slDLSSGGetState", s4) == sl::Result::eOk && s4) g.dlssg_state = reinterpret_cast<PFun_slDLSSGGetState *>(s4);
+            g.reflex_options = reinterpret_cast<PFun_slReflexSetOptions *>(s2);
+            g.pcl_marker = reinterpret_cast<PFun_slPCLSetMarker *>(s3);
+            if (g.function(sl::kFeatureReflex, "slReflexSleep", s5) == sl::Result::eOk && s5) g.reflex_sleep = reinterpret_cast<PFun_slReflexSleep *>(s5);
+            sl::ReflexOptions ro{}; ro.mode = sl::ReflexMode::eLowLatency;   // DLSS-G needs Reflex on (status 0x2 otherwise)
+            sl::Result rr = g.reflex_options(ro);
+            if (rr != sl::Result::eOk) say("slReflexSetOptions: %d (continuing)", (int)rr);
+            g.fg_ready = true;
+        }
+    }
     symbol = nullptr;
     if (g.function(sl::kFeatureDLSS, "slDLSSGetOptimalSettings", symbol) == sl::Result::eOk) g.dlss_optimal = reinterpret_cast<PFun_slDLSSGetOptimalSettings *>(symbol);
     g.device = true;
@@ -199,7 +231,76 @@ void shutdown() {
 
 const char *version() { return g.version; }
 
-const liftoff_dlss_api api = {LIFTOFF_DLSS_ABI, load, device, upscale, release, shutdown, version};
+int fg_ready() { return g.fg_ready ? 1 : 0; }
+
+int fg_prepare(const liftoff_dlss_fg *f) {
+    if (!g.fg_ready || !f) return -1;
+    sl::ViewportHandle view(0);
+    sl::FrameToken *token = nullptr;
+    uint32_t frame = f->frame;
+    if (g.token(token, &frame) != sl::Result::eOk || !token) return -2;
+    sl::DLSSGOptions o{};
+    o.mode = f->enable ? sl::DLSSGMode::eOn : sl::DLSSGMode::eOff;
+    o.numFramesToGenerate = 1;
+    if (f->only_interpolated) o.flags = sl::DLSSGFlags::eShowOnlyInterpolatedFrame;
+    o.numBackBuffers = f->back_images;
+    o.mvecDepthWidth = f->render_width; o.mvecDepthHeight = f->render_height;
+    o.colorWidth = f->back_width; o.colorHeight = f->back_height;
+    sl::Result r = g.dlssg_options(view, o);
+    if (r != sl::Result::eOk) { say("slDLSSGSetOptions failed (%d)", (int)r); return (int)r; }
+    // Reflex: the frame's markers, in order (the picture is one frame for it) and its sleep
+    if (g.reflex_sleep) g.reflex_sleep(*token);
+    g.pcl_marker(sl::PCLMarker::eSimulationStart, *token); g.pcl_marker(sl::PCLMarker::eSimulationEnd, *token);
+    g.pcl_marker(sl::PCLMarker::eRenderSubmitStart, *token); g.pcl_marker(sl::PCLMarker::eRenderSubmitEnd, *token);
+    g.pcl_marker(sl::PCLMarker::ePresentStart, *token);
+    {   // the pictures DLSS-G showed since the last look: added up over 300 game pictures
+        static uint32_t count = 0; static uint64_t shown = 0; static uint32_t status = 0;
+        if (g.dlssg_state) {
+            sl::DLSSGState st{};
+            sl::Result gs = g.dlssg_state(view, st, &o);
+            static int traced = 0; if (traced < 12 && f->enable) { traced++; say("slDLSSGGetState: result %d, status 0x%x, presented %u, max to generate %u", (int)gs, (unsigned)st.status, (unsigned)st.numFramesActuallyPresented, (unsigned)st.numFramesToGenerateMax); }
+            if (gs == sl::Result::eOk) { shown += st.numFramesActuallyPresented; status |= (uint32_t)st.status; }
+            if (++count % 300 == 0) { say("DLSS-G: status 0x%x, %llu pictures shown for 300 game pictures", status, (unsigned long long)shown); shown = 0; status = 0; }
+        }
+    }
+    if (!f->enable) return 0;
+    sl::Constants c{};
+    sl::float4x4 id{};
+    id.setRow(0, {1, 0, 0, 0}); id.setRow(1, {0, 1, 0, 0}); id.setRow(2, {0, 0, 1, 0}); id.setRow(3, {0, 0, 0, 1});
+    c.cameraViewToClip = id; c.clipToCameraView = id; c.clipToLensClip = id; c.clipToPrevClip = id; c.prevClipToClip = id;
+    c.cameraPos = {0, 0, 0}; c.cameraUp = {0, 1, 0}; c.cameraRight = {1, 0, 0}; c.cameraFwd = {0, 0, 1};
+    c.jitterOffset = {f->jitter_x, f->jitter_y};
+    c.mvecScale = {1.0f / (float)f->render_width, 1.0f / (float)f->render_height};
+    c.cameraPinholeOffset = {0, 0};
+    c.cameraNear = f->near_plane; c.cameraFar = f->far_plane; c.cameraFOV = f->vertical_fov;
+    c.cameraAspectRatio = (float)f->render_width / (float)f->render_height;
+    c.depthInverted = sl::Boolean::eTrue;
+    c.cameraMotionIncluded = sl::Boolean::eTrue;
+    c.motionVectors3D = sl::Boolean::eFalse;
+    c.reset = f->reset ? sl::Boolean::eTrue : sl::Boolean::eFalse;
+    r = g.constants(c, *token, view);
+    if (r != sl::Result::eOk) { say("slSetConstants (frame generation) failed (%d)", (int)r); return (int)r; }
+    sl::Resource depth = image(f->depth), motion = image(f->motion), hudless = image(f->hudless);
+    sl::Extent in{0, 0, f->render_width, f->render_height}, back{0, 0, f->back_width, f->back_height};
+    sl::ResourceTag tags[3] = {
+        {&depth, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilPresent, &in},
+        {&motion, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilPresent, &in},
+        {&hudless, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eValidUntilPresent, &back},
+    };
+    auto *cmd = reinterpret_cast<sl::CommandBuffer *>(f->commands);
+    r = g.tag(*token, view, tags, f->hudless.image ? 3 : 2, cmd);
+    if (r != sl::Result::eOk) { say("slSetTagForFrame (frame generation) failed (%d)", (int)r); return (int)r; }
+    return 0;
+}
+
+void fg_present_done(uint32_t frame) {
+    if (!g.fg_ready) return;
+    sl::FrameToken *token = nullptr;
+    uint32_t f = frame;
+    if (g.token(token, &f) == sl::Result::eOk && token) g.pcl_marker(sl::PCLMarker::ePresentEnd, *token);
+}
+
+const liftoff_dlss_api api = {LIFTOFF_DLSS_ABI, load, device, upscale, release, shutdown, version, fg_ready, fg_prepare, fg_present_done};
 
 } // namespace
 

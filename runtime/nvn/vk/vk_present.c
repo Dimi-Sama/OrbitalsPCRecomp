@@ -9,6 +9,8 @@
 #include "vk_window.h"
 #include "../host/nvn_present_history.h"
 #include "present_vert.h"
+#include "vk_fsrfg.h"
+#include "vk_fgn.h"
 #include "present_frag.h"
 #include "fps_glyphs.h"
 #include "../../settings_choices.h"
@@ -19,7 +21,7 @@
 #include <string.h>
 
 enum { PQ = 4, NFR = 3, TRING = 256, STAT_N = 300 };
-typedef struct { uint64_t serial, wait_value; double period; int crop[4], has_crop, flip; uint64_t t_enq, frame; const void *native; uint64_t frame_number, submitted_tick; char *capture_path; } pq_item;
+typedef struct { uint64_t serial, wait_value; double period; int crop[4], has_crop, flip; uint64_t t_enq, frame; const void *native; uint64_t frame_number, submitted_tick; char *capture_path; int fg_slot; } pq_item;
 typedef struct {
     VkCommandPool pool; VkCommandBuffer cb; VkSemaphore acq; VkFence fence; VkDescriptorSet ds, ov_ds;
     VkBuffer ov_buf; vk_alloc ov_mem; int used;
@@ -289,6 +291,7 @@ static int make_swapchain(void) {
         free(m);
     }
     uint32_t nimg = caps.minImageCount < 3 ? 3 : caps.minImageCount;
+    if (vkn_wanted() && nimg < 4) nimg = 4;   // frame generation shows two pictures for each of the game's (vk_fgn.c)
     if (caps.maxImageCount && nimg > caps.maxImageCount) nimg = caps.maxImageCount;
     VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | (caps.supportedUsageFlags & (VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT));
     VkCompositeAlphaFlagBitsKHR alpha = caps.supportedCompositeAlpha & (0u - caps.supportedCompositeAlpha);
@@ -298,18 +301,22 @@ static int make_swapchain(void) {
     VkSwapchainKHR sc = VK_NULL_HANDLE;
     // a resize: the old images and semaphores may still be in use by the last presentation, which no fence covers: let the queue drain (rare)
     AcquireSRWLockExclusive(&g_vk.qlock); vkQueueWaitIdle(g_vk.q); ReleaseSRWLockExclusive(&g_vk.qlock);
-    r = vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &sc);
+    // Frame generation (NXRT_VK_FG=fsr): AMD's swapchain, made once and recreated in place after that; any failure leaves the plain swapchain
+    if (vkfg_swapchain_active()) { uint32_t fw, fh; vkfg_display_size(&fw, &fh); if (fw != ext.width || fh != ext.height) { AcquireSRWLockExclusive(&g_vk.qlock); vkQueueWaitIdle(g_vk.q); ReleaseSRWLockExclusive(&g_vk.qlock); destroy_swapchain_views(); vkfg_destroy_swapchain(); g_p.sc = VK_NULL_HANDLE; ci.oldSwapchain = VK_NULL_HANDLE; } }
+    VkResult fgr = vkfg_wanted() ? vkfg_create_swapchain(&ci, &sc, 0, 0) : VK_ERROR_INITIALIZATION_FAILED;
+    int fg_sc = fgr == VK_SUCCESS;
+    r = fg_sc ? VK_SUCCESS : vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &sc);
     destroy_swapchain_views();
-    if (g_p.sc) vkDestroySwapchainKHR(g_vk.dev, g_p.sc, NULL);
+    if (g_p.sc && !(fg_sc && sc == g_p.sc)) { if (vkfg_swapchain_active() && !fg_sc) vkfg_destroy_swapchain(); else if (!vkfg_swapchain_active()) vkDestroySwapchainKHR(g_vk.dev, g_p.sc, NULL); }
     g_p.sc = VK_NULL_HANDLE;
     if (r == VK_ERROR_OUT_OF_DATE_KHR) return 1;
     if (r != VK_SUCCESS) { VKRED("vkCreateSwapchainKHR %ux%u failed (%d)", ext.width, ext.height, r); return -1; }
     g_p.sc = sc; g_p.ext = ext; g_p.fmt = format.format;
-    r = vkGetSwapchainImagesKHR(g_vk.dev, sc, &nimg, NULL);
+    r = vkfg_swapchain_active() ? vkfg_get_images(sc, &nimg, NULL) : vkGetSwapchainImagesKHR(g_vk.dev, sc, &nimg, NULL);
     if (r != VK_SUCCESS || !nimg) goto fail;
     VkImage *handles = calloc(nimg, sizeof *handles);
     if (!handles) goto fail;
-    r = vkGetSwapchainImagesKHR(g_vk.dev, sc, &nimg, handles);
+    r = vkfg_swapchain_active() ? vkfg_get_images(sc, &nimg, handles) : vkGetSwapchainImagesKHR(g_vk.dev, sc, &nimg, handles);
     if (r == VK_SUCCESS) g_p.images = calloc(nimg, sizeof *g_p.images);
     if (!g_p.images) { free(handles); goto fail; }
     g_p.nimg = nimg;
@@ -331,12 +338,14 @@ static int make_swapchain(void) {
          g_p.fmt == VK_FORMAT_A2B10G10R10_UNORM_PACK32);
     if (make_pipeline(g_p.fmt)) goto fail;
     g_p.stale = 0;
+    vkfg_note_display(ext.width, ext.height, g_p.nimg);
+    vkn_note_swapchain(ext.width, ext.height, g_p.fmt, g_p.nimg);
     VKLOG("swapchain %ux%u, %u images, format %d, color space %d, %s", ext.width, ext.height, g_p.nimg, g_p.fmt, format.colorSpace,
           g_p.mode == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : g_p.mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate" : "FIFO (vsync)");
     return 0;
 fail:
     VKRED("could not initialize swapchain images or pipeline (%d)", r);
-    destroy_swapchain_views(); vkDestroySwapchainKHR(g_vk.dev, g_p.sc, NULL); g_p.sc = VK_NULL_HANDLE;
+    destroy_swapchain_views(); if (vkfg_swapchain_active()) vkfg_destroy_swapchain(); else vkDestroySwapchainKHR(g_vk.dev, g_p.sc, NULL); g_p.sc = VK_NULL_HANDLE;
     return -1;
 }
 
@@ -596,7 +605,7 @@ static int present_one(const pq_item *it) {
         vkResetFences(g_vk.dev, 1, &f->fence);
     }
     uint64_t a0 = now_ns(); uint32_t idx = 0;
-    VkResult r = vkAcquireNextImageKHR(g_vk.dev, g_p.sc, 250000000ull, f->acq, VK_NULL_HANDLE, &idx);
+    VkResult r = vkfg_swapchain_active() ? vkfg_acquire(g_p.sc, 250000000ull, f->acq, VK_NULL_HANDLE, &idx) : vkAcquireNextImageKHR(g_vk.dev, g_p.sc, 250000000ull, f->acq, VK_NULL_HANDLE, &idx);
     g_p.acq_ns += now_ns() - a0;
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
         f->used = 0;
@@ -660,6 +669,8 @@ static int present_one(const pq_item *it) {
     vkResetCommandPool(g_vk.dev, f->pool, 0);
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL};
     vkBeginCommandBuffer(f->cb, &bi);
+    int fg_prepared = vkfg_active();
+    if (fg_prepared) vkfg_present_prepare(f->cb, it->serial ? it->fg_slot : -1, (int32_t)vp.x, (int32_t)vp.y, (uint32_t)vw, (uint32_t)vh);   // frame generation: this picture's depth and motion
     int ow = 0, oh = 0, ox = 0, oy = 0;
     int corner = it->serial && g_p.ov_pipe && g_p.ov_view && f->ov_ds && f->ov_buf ? fps_overlay() : -1;
     if (corner >= 0) {
@@ -727,9 +738,24 @@ static int present_one(const pq_item *it) {
     int fl = have && g_p.cap_ok && vkf_wants();
     uint32_t scene = g_p.load_enabled && have && it->serial ? lan_scene_probe() : 0;
     int watch = have && it->serial && load_prepare(f, sc, scene);
-    if (cap || fl || watch) {
+    // Frame generation without a vendor library (vk_fgn.c): this finished picture is kept, and the one half way between it and the one before goes first
+    int full = !it->has_crop || it->crop[2] <= 0 || it->crop[3] <= 0 || (have && it->crop[0] == 0 && it->crop[1] == 0 && it->crop[2] == (int)src.w && it->crop[3] == (int)src.h);
+    { static int said; if (vkn_on() && it->serial && !said++) VKLOG("frame generation: the game's picture %ux%u, crop %d (%d,%d %dx%d), flipped %d, cap_ok %d", have ? src.w : 0, have ? src.h : 0, it->has_crop, it->crop[0], it->crop[1], it->crop[2], it->crop[3], it->flip, g_p.cap_ok); }
+    int fgn = have && it->serial && full && g_p.cap_ok && vkn_on() && !vkfg_swapchain_active();
+    int fgn_mode = 0;
+    if (cap || fl || watch || fgn) {
         vk_image_barrier(f->cb, img->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                          VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        if (fgn) {
+            fgn_mode = vkn_copy_picture(f->cb, img->image, g_p.fmt, g_p.ext, it->fg_slot, sc, it->flip);
+            if (fgn_mode == 2) {   // NXRT_VK_FG_ONLY_GENERATED=1: the interpolated picture takes the real one's place (screenshots show it)
+                vk_image_barrier(f->cb, img->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                 VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+                vkn_record_check(f->cb, img->view, g_p.ext, g_p.fmt);
+                vk_image_barrier(f->cb, img->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+            }
+        }
         VkBufferImageCopy c = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {g_p.ext.width, g_p.ext.height, 1}};
         if (cap) vkCmdCopyImageToBuffer(f->cb, img->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_p.cap_buf, 1, &c);
         if (watch) load_record(f, img->image, sc);
@@ -763,7 +789,28 @@ static int present_one(const pq_item *it) {
             gated = lan_wait_scene(scene);
         AcquireSRWLockExclusive(&g_vk.qlock);
     }
-    VkResult pr = r == VK_SUCCESS ? vkQueuePresentKHR(g_vk.q, &pi) : r;
+    if (fgn_mode == 1 && r == VK_SUCCESS) {   // the extra picture: its own swapchain image, drawn after the real one's copy was made, presented first
+        ReleaseSRWLockExclusive(&g_vk.qlock);
+        int ectx = 0; VkSemaphore es = vkn_extra_begin(&ectx);
+        if (es) {
+            uint32_t idx2 = 0; VkResult ar = vkAcquireNextImageKHR(g_vk.dev, g_p.sc, 100000000ull, es, VK_NULL_HANDLE, &idx2);
+            if (ar == VK_SUCCESS || ar == VK_SUBOPTIMAL_KHR) {
+                present_image *i2 = &g_p.images[idx2];
+                if (!vkn_extra_submit(ectx, i2->image, i2->view, i2->ready, g_p.ext, g_p.fmt)) {
+                    VkPresentInfoKHR p2 = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, NULL, 1, &i2->ready, 1, &g_p.sc, &idx2, NULL};
+                    AcquireSRWLockExclusive(&g_vk.qlock);
+                    VkResult xr = vkQueuePresentKHR(g_vk.q, &p2);
+                    ReleaseSRWLockExclusive(&g_vk.qlock);
+                    if (xr == VK_ERROR_OUT_OF_DATE_KHR || xr == VK_SUBOPTIMAL_KHR) g_p.stale = 1;
+                    uint64_t half = vkn_half_interval_ns();   // a swapchain that does not wait for the display shows both at once: the real one waits half a game frame
+                    if (g_p.mode != VK_PRESENT_MODE_FIFO_KHR && half) { uint64_t t1 = now_ns(); while (now_ns() - t1 < half) { if (half - (now_ns() - t1) > 2000000) Sleep(1); } }
+                }
+            } else if (ar == VK_ERROR_OUT_OF_DATE_KHR) g_p.stale = 1;
+        }
+        AcquireSRWLockExclusive(&g_vk.qlock);
+    }
+    VkResult pr = r == VK_SUCCESS ? (vkfg_swapchain_active() ? vkfg_present(g_vk.q, &pi) : vkQueuePresentKHR(g_vk.q, &pi)) : r;
+    if (fg_prepared) vkfg_present_done();
     ReleaseSRWLockExclusive(&g_vk.qlock);
     if (gated && (pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR)) lan_scene_submitted(scene);
     f->used = r == VK_SUCCESS;
@@ -966,7 +1013,7 @@ void vkp_shutdown(void) {
     if (g_p.ov_view) vkDestroyImageView(g_vk.dev, g_p.ov_view, NULL);
     if (g_p.ov_img) { vkDestroyImage(g_vk.dev, g_p.ov_img, NULL); vk_free_mem(&g_p.ov_mem); }
     destroy_swapchain_views();
-    if (g_p.sc) vkDestroySwapchainKHR(g_vk.dev, g_p.sc, NULL);
+    if (vkfg_swapchain_active()) vkfg_destroy_swapchain(); else if (g_p.sc) vkDestroySwapchainKHR(g_vk.dev, g_p.sc, NULL);
     if (g_p.pipe) vkDestroyPipeline(g_vk.dev, g_p.pipe, NULL);
     vkDestroyPipelineLayout(g_vk.dev, g_p.pl, NULL); vkDestroyDescriptorPool(g_vk.dev, g_p.dp, NULL); vkDestroyDescriptorSetLayout(g_vk.dev, g_p.dsl, NULL);
     vkDestroySampler(g_vk.dev, g_p.samp, NULL); vkDestroyImageView(g_vk.dev, g_p.dummy_view, NULL); vkDestroyImage(g_vk.dev, g_p.dummy, NULL); vk_free_mem(&g_p.dummy_mem);
@@ -988,6 +1035,7 @@ uint64_t vkp_enqueue(uint64_t serial, double period, uint64_t wait_value, const 
     { extern uint64_t vk_game_frame(void); memset(it, 0, sizeof *it); it->frame = vk_game_frame(); } it->serial = serial; it->period = period; it->wait_value = wait_value; it->flip = flip; it->t_enq = now_ns();
     it->native = native; it->frame_number = frame_number; it->submitted_tick = submitted_tick;
     it->capture_path = capture_path;
+    it->fg_slot = vkfg_frame_take();   // the depth and motion the replay built for this picture (-1: none)
     if (crop) { memcpy(it->crop, crop, sizeof it->crop); it->has_crop = 1; }
     uint64_t tk = ++g_p.in;
     WakeAllConditionVariable(&g_p.cv);

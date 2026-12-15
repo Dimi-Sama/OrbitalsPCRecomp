@@ -17,6 +17,7 @@ static VkImageLayout xfer_in(VkCommandBuffer cb, vkt_image *im, int dst);
 static void xfer_out(VkCommandBuffer cb, vkt_image *im, VkImageLayout l);
 void vkd_drain(void);
 #include "liftoff_dlss.h"
+#include "vk_fsrfg.h"
 int vk_dlss_ready(void);
 int vk_dlss_upscale(const liftoff_dlss_frame *f);
 
@@ -166,6 +167,7 @@ typedef struct {
 static struct {
     int state;   // 0 not tried, 1 ready, -1 unusable (logged once)
     int prep;    // upscale_prep.comp's pipeline: 0 not made, 1 made, -1 failed
+    int fsr4;    // Linux: the library is fsr4up-vk's FSR 4.1.2 (the 2.4 API), not the FSR 3.1 one
     HMODULE dll; PfnFfxCreateContext create; PfnFfxDestroyContext destroy; PfnFfxDispatch dispatch; PfnFfxQuery query;
     VkPipeline pipe; VkPipelineLayout layout; VkDescriptorSetLayout dsl;
     up_fsr_view v[2];
@@ -209,14 +211,20 @@ static int fsr_load(void) {
     g_fsr.dll = LoadLibraryExW(path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     const char *name = "AMD's amd_fidelityfx_loader_vk.dll";
 #else
-    // libamd_fidelityfx_vk.so: FSR 3.1 built from AMD's MIT sources (tools/fsr3-linux), or one the player supplies
-    char path[1100];
-    if (dir && *dir) snprintf(path, sizeof path, "%s/libamd_fidelityfx_vk.so", dir);
-    else { ssize_t n = readlink("/proc/self/exe", path, 1000); if (n < 0) n = 0; path[n] = 0; char *slash = strrchr(path, '/'); if (slash) slash[1] = 0; strcat(path, "libamd_fidelityfx_vk.so"); }
-    g_fsr.dll = LoadLibraryA(path);
-    const char *name = "libamd_fidelityfx_vk.so";
+    // amd_fidelityfx_upscaler_vk.so: FSR 4.1.2 that the player built from AMD's own DLL (fsr4up-vk, MIT; the Steam Deck gets its INT8 Lite network),
+    // else libamd_fidelityfx_vk.so: FSR 3.1 built from AMD's MIT sources (tools/fsr3-linux), or one the player supplies. NXRT_VK_FSR_LIB=3 skips FSR 4.
+    char base[1100], path[1200]; const char *name = NULL; const char *want = getenv("NXRT_VK_FSR_LIB");
+    if (dir && *dir) snprintf(base, sizeof base, "%s/", dir);
+    else { ssize_t n = readlink("/proc/self/exe", base, 1000); if (n < 0) n = 0; base[n] = 0; char *slash = strrchr(base, '/'); if (slash) slash[1] = 0; else base[0] = 0; }
+    g_fsr.dll = NULL;
+    if (!(want && *want == '3')) {
+        snprintf(path, sizeof path, "%samd_fidelityfx_upscaler_vk.so", base);
+        g_fsr.dll = LoadLibraryA(path);
+        if (g_fsr.dll) { g_fsr.fsr4 = 1; name = "amd_fidelityfx_upscaler_vk.so"; }
+    }
+    if (!g_fsr.dll) { snprintf(path, sizeof path, "%slibamd_fidelityfx_vk.so", base); g_fsr.dll = LoadLibraryA(path); name = "libamd_fidelityfx_vk.so"; }
 #endif
-    if (!g_fsr.dll) { VKRED("upscale fsr: %s was not found (NXRT_VK_FSR_DIR or next to the executable): the game's own enlargement is kept", name); return 0; }
+    if (!g_fsr.dll) { VKRED("upscale fsr: %s was not found (NXRT_VK_FSR_DIR or next to the executable): the game's own enlargement is kept", name ? name : "libamd_fidelityfx_vk.so"); return 0; }
     g_fsr.create = (PfnFfxCreateContext)(void *)GetProcAddress(g_fsr.dll, "ffxCreateContext");
     g_fsr.destroy = (PfnFfxDestroyContext)(void *)GetProcAddress(g_fsr.dll, "ffxDestroyContext");
     g_fsr.dispatch = (PfnFfxDispatch)(void *)GetProcAddress(g_fsr.dll, "ffxDispatch");
@@ -224,7 +232,7 @@ static int fsr_load(void) {
     if (!g_fsr.create || !g_fsr.destroy || !g_fsr.dispatch || !g_fsr.query) { VKRED("upscale fsr: the AMD loader lacks its entry points"); return 0; }
     if (!up_prep_init()) return 0;
     g_fsr.state = 1;
-    VKLOG("upscale fsr: AMD loader ready");
+    VKLOG("upscale fsr: %s ready%s", name, g_fsr.fsr4 ? " (FSR 4.1.2)" : "");
     return 1;
 }
 
@@ -267,7 +275,7 @@ static up_fsr_view *fsr_view(int v, uint32_t w, uint32_t h, uint32_t ow, uint32_
     up_fsr_view *u = &g_fsr.v[v];
     if (u->made && u->w >= w && u->h >= h && u->ow >= ow && u->oh >= oh) return u;
     if (u->made) {
-        vkDeviceWaitIdle(g_vk.dev);
+        vkfg_wait_gpu();
         if (u->ctx) g_fsr.destroy(&u->ctx, NULL);
         else if (vk_dlss_ready()) { void vk_dlss_release(uint32_t view); vk_dlss_release((uint32_t)v); }
         for (int i = 0; i < 4; i++) { if (u->view[i]) vkDestroyImageView(g_vk.dev, u->view[i], NULL); if (u->img[i]) vkDestroyImage(g_vk.dev, u->img[i], NULL); vk_free_mem(&u->mem[i]); }
@@ -291,8 +299,10 @@ static up_fsr_view *fsr_view(int v, uint32_t w, uint32_t h, uint32_t ow, uint32_
 #if defined(_WIN32)
     struct ffxCreateBackendVKDesc backend = {{FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK, NULL}, {g_vk.dev, g_vk.pd, vkGetDeviceProcAddr}};
 #else
-    struct ffxCreateBackendVKDesc backend = {{FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK_DEPRECATED, NULL}, {g_vk.dev, g_vk.pd, vkGetDeviceProcAddr}};
+    struct ffxCreateBackendVKDesc backend = {{g_fsr.fsr4 ? FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK : FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK_DEPRECATED, NULL}, {g_vk.dev, g_vk.pd, vkGetDeviceProcAddr}};
 #endif
+    struct ffxOverrideVersion fsr4_version = {{FFX_API_DESC_TYPE_OVERRIDE_VERSION, NULL}, 0xf5a5ca1e01001002ull};   // fsr4up-vk's only provider: 4.1.2
+    if (g_fsr.fsr4) backend.header.pNext = &fsr4_version.header;
     struct ffxCreateContextDescUpscale desc = {{FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE, &backend.header}};
     desc.flags = FFX_UPSCALE_ENABLE_DEPTH_INVERTED | FFX_UPSCALE_ENABLE_DEPTH_INFINITE | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE | FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION;
     desc.maxRenderSize = (struct FfxApiDimensions2D){w, h}; desc.maxUpscaleSize = (struct FfxApiDimensions2D){ow, oh};
@@ -362,6 +372,8 @@ static int fsr_view_upscale(int v, vkt_image *source, int32_t sx0, int32_t sy0, 
     for (int i = UP_DEPTH; i <= UP_MOTION; i++)
         vk_image_barrier(cb, u->img[i], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    // frame generation: this view's depth and motion into the texture of the picture in the making (vk_fsrfg.c)
+    if (vkfg_active()) vkfg_frame_part(cb, v, u->img[UP_DEPTH], u->img[UP_MOTION], sw, sh, g_up_jitter, 2.0f * atanf(1.0f / c->y_scale), !history);
     // FSR and DLSS record with the driver's own entry points: what the deferral ring holds goes into cb first
     vkd_drain();
     uint64_t now = now_ns();
@@ -396,7 +408,9 @@ static int fsr_view_upscale(int v, vkt_image *source, int32_t sx0, int32_t sy0, 
     dd.motionVectorScale = (struct FfxApiFloatCoords2D){1, 1};
     dd.renderSize = (struct FfxApiDimensions2D){sw, sh};
     dd.upscaleSize = (struct FfxApiDimensions2D){w, h};
-    dd.enableSharpening = true; dd.sharpness = 0.3f;
+    // FSR's sharpening (0.3) flattened the picture against the game's own (contrast -9 %, a little less red: measured on the co-op route), so it is off;
+    // NXRT_VK_FSR_SHARP=<0..100> gives it back at that percentage
+    { const char *sh = getenv("NXRT_VK_FSR_SHARP"); dd.enableSharpening = sh && atoi(sh) > 0; dd.sharpness = sh ? (float)atoi(sh) / 100.0f : 0.0f; }
     dd.frameTimeDelta = u->last_ns ? (float)((now - u->last_ns) / 1e6) : 16.7f;
     if (dd.frameTimeDelta <= 0 || dd.frameTimeDelta > 200) dd.frameTimeDelta = 16.7f;
     dd.preExposure = 1.0f;
@@ -419,6 +433,8 @@ static int fsr_view_upscale(int v, vkt_image *source, int32_t sx0, int32_t sy0, 
     xfer_out(cb, target, ld);
     vk_image_barrier(cb, u->img[UP_OUT], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
                      VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_WRITE_BIT);
+    // frame generation: the target as it is now (the views, not yet the HUD) for the interpolation to tell the HUD from the picture
+    if (vkfg_active()) { VkImageLayout lh = xfer_in(cb, target, 0); vkfg_frame_hudless(cb, target->img, lh, target->w, target->h, target->fi->vk); xfer_out(cb, target, lh); }
     g_last_pipe = VK_NULL_HANDLE; ds_forget();   // FSR / DLSS bound pipelines and sets of their own
     return 1;
 }
