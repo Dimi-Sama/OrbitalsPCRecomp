@@ -14,6 +14,7 @@ from unittest.mock import patch
 from launcher import VERSION, core, recomplauncher as managed
 from launcher.tests.test_nup import package_archive
 from test_launcher import build_fixture
+os.environ.setdefault("LIFTOFF_NO_UPSCALER_FILES", "1")   # no test downloads the vendors' files
 
 
 class RecompLauncherTest(unittest.TestCase):

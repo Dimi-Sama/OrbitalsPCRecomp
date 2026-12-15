@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from . import VERSION, code_update, core, nup
-from .core import (DATA, DEFAULT_SETTINGS, EXE, LOG, MODULE, WINDOWS, InstallFinalizationError, InstallationLinksMissing,
+from .core import (DATA, DEFAULT_SETTINGS, EXE, LOG, MODULE, REPO, WINDOWS, InstallFinalizationError, InstallationLinksMissing,
                    LauncherError, Profiles, atomic_output, build_ids,
                    carry_saves, detect_installation, finish_session, install_fraction, installation, instance_lock,
                    install_workspace, json_bytes, launch, prepare_shaders, read_local,
@@ -90,6 +90,17 @@ def setup_tail(games):
         return
     for line in [line for line in lines if line.strip()][-6:]:
         say(line[:200])
+
+
+def upscaler_files(game_dir):
+    """The FSR / DLSS files next to the game (a no-op when they are there; a failure is only said)."""
+    try:
+        from . import upscalers
+        result = upscalers.fetch(game_dir, lambda fraction, text: progress(0.99, text), kit=REPO)
+        for name, why in result["failed"]:
+            say(f"Upscaler file {name} not downloaded: {why}")
+    except Exception as error:
+        say(f"Upscaler files not downloaded: {error}")
 
 
 def shaders(game, profiles):
@@ -215,7 +226,7 @@ def prepare(args, game_dir, profiles):
             else:
                 staged = stage_install(source, destination, install_dir=games, local=profiles.root, on_progress=step,
                                        from_nup=from_nup, on_extract=extracting, reuse_game=current if from_nup else None,
-                                       clang=bool(clang))
+                                       clang=bool(clang), upscaler_files=True)
             if from_nup and nup.game_fingerprint(source) != source_info["nup_base"]:
                 raise LauncherError("The NUP changed during installation. Choose it again and retry.")
             if resuming and current and current.saves.is_dir():
@@ -237,6 +248,7 @@ def prepare(args, game_dir, profiles):
             if isinstance(error, LauncherError):
                 setup_tail(games)
             raise
+    upscaler_files(game_dir)
     progress(1, "Ready to play")
     return 0
 

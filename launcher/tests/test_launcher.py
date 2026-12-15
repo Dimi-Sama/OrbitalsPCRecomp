@@ -14,6 +14,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from launcher import core, lan, reports
+os.environ.setdefault("LIFTOFF_NO_UPSCALER_FILES", "1")   # no test downloads the vendors' files
 
 
 def build_fixture(path, build_byte=b"n"):

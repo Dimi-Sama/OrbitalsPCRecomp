@@ -72,6 +72,9 @@ class ToolsPage(RowsPage):
                     "are kept, and a copy of the list before. Adding it again replaces it."
                     + (f"\n\n{self.steam_said}" if self.steam_said else ""), enabled=lambda: not app.job)
         rows.group("Performance")
+        rows.action("Upscaler files", "Download", app.fetch_upscaler_files, "Downloads AMD's FSR and NVIDIA's DLSS files (about 150 MB on Windows) from their "
+                    "own GitHub repositories, next to the game, for FSR temporal, DLSS and frame generation. Setup does it already; this repeats it.",
+                    enabled=lambda: app.game is not None and not (app.process or app.job))
         rows.action("Recompile game code", "Recompile", app.optimize_game,
                     lambda: app.optimize_text() + "\n\nThe title screen offers this by itself when there is something to add; here you can also change the processor level or the compiler.",
                     enabled=lambda: not (app.process or app.job) and app.optimize_available())

@@ -1773,8 +1773,9 @@ def copy_compatible_module(game, game_data, stage):
 
 
 def stage_install(source, destination=None, *, from_nup=False, install_dir=None, local=None, task=None,
-                  on_extract=lambda event: None, on_progress=lambda step, total, text: None, reuse_game=None, clang=False):
-    """Run the existing installer in a temporary directory on the final installation volume."""
+                  on_extract=lambda event: None, on_progress=lambda step, total, text: None, reuse_game=None, clang=False, upscaler_files=False):
+    """Run the existing installer in a temporary directory on the final installation volume.
+    upscaler_files: also download the FSR / DLSS files next to the game (launcher/upscalers.py; a failure only leaves them out)."""
     source = Path(source).resolve()
     install_dir = Path(install_dir or REPO / "games").resolve()
     default = install_dir / "Orbitals"
@@ -1842,6 +1843,12 @@ def stage_install(source, destination=None, *, from_nup=False, install_dir=None,
                     for name, target in (("toolchain", install_dir / "toolchain"), ("python", REPO / "python")):
                         if target.is_dir() and not (stage / name).exists():
                             link_directory(stage / name, target)
+                if upscaler_files:
+                    try:
+                        from . import upscalers
+                        upscalers.fetch(stage, lambda fraction, text: on_progress(SETUP_STEPS, SETUP_STEPS, text), kit=REPO)
+                    except Exception:   # optional files: never a reason to fail an installation
+                        LOG.warning("event=upscaler_files_failed", exc_info=True)
                 publish_installation(stage, destination, empty_directory)
             except (OSError, LauncherError) as error:
                 if WINDOWS and (staged_game is not None or (stage / "Orbitals_code.build.json").is_file()

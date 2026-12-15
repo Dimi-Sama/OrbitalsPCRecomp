@@ -1,3 +1,5 @@
+import os
+os.environ.setdefault("LIFTOFF_NO_UPSCALER_FILES", "1")   # no test downloads the vendors' files
 # Orbitals PC Recomp, a work based on SwitchRecomp by MZ Labs. GNU AGPL v3.0 with the additional terms of NOTICE.txt (LICENSE.txt).
 """The launcher window itself: every page is built once, with no game installed and with a fixture installation.
 
@@ -259,7 +261,7 @@ class LauncherWindowTest(LauncherWindow):
 
         go_on = threading.Event()
 
-        def setup(source, destination, *, from_nup, local, task, on_extract, on_progress, clang, reuse_game=None):
+        def setup(source, destination, *, from_nup, local, task, on_extract, on_progress, clang, reuse_game=None, upscaler_files=False):
             self.assertEqual(source, holder / "game")
             self.assertEqual(destination, app.install_target.resolve())
             self.assertFalse(from_nup)
@@ -306,7 +308,7 @@ class LauncherWindowTest(LauncherWindow):
         self.assertEqual(app.source(), archive)
         self.assertTrue(app.source_is_nup())
 
-        def setup(source, destination, *, from_nup, local, task, on_extract, on_progress, clang, reuse_game=None):
+        def setup(source, destination, *, from_nup, local, task, on_extract, on_progress, clang, reuse_game=None, upscaler_files=False):
             self.assertTrue(from_nup)
             self.assertTrue(clang)   # the default (#62)
             on_extract(core.NupProgress("Extracting and verifying game data", 1, 2))

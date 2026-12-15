@@ -762,7 +762,7 @@ class Launcher:
         clang = self.install_compiler.get() == "Clang"
         self.install_step = 0 if from_nup else 1
         self.background("Checking the NUP archive…" if from_nup else "Installing…",
-                        lambda: stage_install(source, destination, from_nup=from_nup, local=self.local, clang=clang,
+                        lambda: stage_install(source, destination, from_nup=from_nup, local=self.local, clang=clang, upscaler_files=True,
                                               task=self.task if from_nup else None,
                                               reuse_game=self.game if from_nup else None,
                                               on_extract=lambda event: self.events.put(("progress", event)),
@@ -1039,6 +1039,23 @@ class Launcher:
         if not url or not re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/issues", url):
             raise LauncherError("Set the issues URL in Settings.")
         webbrowser.open(url)
+
+    def fetch_upscaler_files(self):
+        """Tools > Upscaler files: the FSR / DLSS files from AMD's and NVIDIA's repositories, next to the game (launcher/upscalers.py)."""
+        self.guard()
+        game = self.game
+        if game is None:
+            raise LauncherError("Locate an installation.")
+
+        def work():
+            from . import upscalers
+            result = upscalers.fetch(game.root, lambda fraction, text: self.events.put(("progress", (1, 1, text))), kit=core.REPO)
+            if result["failed"]:
+                raise LauncherError("Some files could not be downloaded:\n" + "\n".join(f"{name}: {why}" for name, why in result["failed"]))
+            return result
+        self.background("Downloading the upscaler files…", work,
+                        lambda result: show_text(self.root, "Upscaler files", "Ready beside the game: " + (", ".join(result["got"]) or "nothing to download")
+                                                 + "\n\nChoose FSR temporal or DLSS in Settings > Graphics > Upscaling filter."))
 
     def inspect_system(self):
         self.background("Reading the system information…",
