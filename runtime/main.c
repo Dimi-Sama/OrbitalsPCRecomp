@@ -364,11 +364,12 @@ static const IniOpt INI_DISPLAY[]={
   {NULL,NULL,NULL}};
 
 static const IniOpt INI_INPUT[]={
-  {"button_layout","nintendo","Orbitals prompts (restart required): nintendo, xbox, playstation"},
-  {"button_accept_bottom","0","With xbox/playstation: 1 = bottom accept, right back; jump stays on the bottom button"},
+  {"button_layout","auto","Orbitals prompts (restart required): auto (follows the controller), nintendo, xbox, playstation"},
+  {"button_accept_bottom","auto","1 = bottom accept (X on a PlayStation pad), right back, jump stays on the bottom button; auto = on when the first controller at start is not a Nintendo one; 0 = off"},
   {"mouse_right_stick","0","Mouse controls the right stick. F2 toggles mouse capture. IJKL also controls the right stick."},
   {"mouse_sensitivity","1.00","Mouse sensitivity: F1 10%..500% goes from 5x to 1250x speed, on a curve so 100% stays close to before"},
   {"mouse_invert","0","Mouse inversion: 0 = normal, 1 = horizontal, 2 = vertical, 3 = both"},
+  {"keyboard_layout","natural","Keyboard keys: natural = Space jump, Shift dash, E interact, F, R, Tab; classic = the older X Z C V / Q E layout"},
   {"keyboard_player","1","Keyboard and mouse: 1 = player 1, 2 = player 2 when player 1 has a gamepad"},
   {"gyro","off","Orbitals gyro aiming (motion sensors of a DualSense or other SDL pad): off, always, aim = while the left trigger is held"},
   {"gyro_sensitivity_x","1.5","Gyro horizontal sensitivity: camera degrees per degree the controller turns"},

@@ -21,7 +21,12 @@
      "Comenzar") and Slate navigation use the platform's accept / back keys: those two EKeys globals are swapped at start (ekeys_init).
    nintendo (default) changes nothing. */
 static int g_layout;   /* 0 nintendo, 1 xbox, 2 playstation */
+static int g_layout_auto;   /* button_layout=auto: the prompts follow the controller (orbitals_buttons_pad) */
+static int g_pad_present[2];   /* a pad is connected in that player slot */
+static int g_pad_kind[2];   /* per player slot: 0 none or Nintendo, 1 PlayStation, 2 Xbox (and every other pad, the Steam Deck's included) */
 static int g_layout_overlay_mounted;
+static int g_accept_auto;   /* button_accept_bottom=auto: on when the first controller found at start is not a Nintendo one */
+static int accept_resolve(void);
 static int g_accept_bottom;   /* button_accept_bottom=1: Enhanced Input's Switch redirects taken out (experimental) */
 
 static int write_text(const char* path, const char* text){
@@ -33,6 +38,7 @@ static int write_text(const char* path, const char* text){
 }
 
 const char* orbitals_layout_overlay(void){
+  accept_resolve();
   if(!g_layout || !g_accept_bottom) return NULL;
   static char root[1200];
   const char* name= g_layout==1? "xbox" : "playstation";
@@ -163,8 +169,9 @@ static void ekeys_install(const SwrModInfo* mod){
   g_main_base=mod->base; ekeys_init_orig=*e; *e=ekeys_init;
 }
 static void ei_install(const SwrModInfo* mod){
+  accept_resolve();
   if(!g_layout) return;
-  g_icon_want= g_layout==1? 2 : 1; g_icon_base=mod->base;
+  g_icon_want= g_layout_auto? (g_pad_present[0]? g_pad_kind[0] : g_pad_kind[1]) : g_layout==1? 2 : 1; g_icon_base=mod->base;
   icon_install(mod);
   icon_prompt_install(mod);
   if(!g_accept_bottom) return;
@@ -188,10 +195,67 @@ static void ei_install(const SwrModInfo* mod){
 static const u8 orbitals_build[16] = {0xd6,0xef,0xcc,0x0a,0x51,0xc1,0xc7,0x92,0xe1,0xa8,0x3d,0x98,0x60,0x77,0xce,0x97};
 
 void orbitals_buttons_ini(const char* k, const char* v){
-  if(!strcmp(k,"button_layout")) g_layout= !strcmp(v,"xbox")? 1 : !strcmp(v,"playstation")? 2 : 0;
-  else if(!strcmp(k,"button_accept_bottom")) g_accept_bottom=atoi(v)==1;
+  if(!strcmp(k,"button_layout")){ g_layout_auto=!strcmp(v,"auto"); g_layout= g_layout_auto? 1 : !strcmp(v,"xbox")? 1 : !strcmp(v,"playstation")? 2 : 0; }
+  else if(!strcmp(k,"button_accept_bottom")){ g_accept_auto=!strcmp(v,"auto"); g_accept_bottom=atoi(v)==1; }
 }
 void orbitals_layout_overlay_mounted(int mounted){ g_layout_overlay_mounted=mounted; }
+
+static int pad_kind(const char* name, unsigned vendor){
+  if(vendor==0x054c) return 1;   /* Sony */
+  if(vendor==0x057e) return 0;   /* Nintendo */
+  if(name){
+    static const char* const sony[]={"PS3","PS4","PS5","DualShock","DualSense","PlayStation","Sony"};
+    static const char* const nin[]={"Nintendo","Joy-Con","Pro Controller","Switch"};
+    for(unsigned i=0;i<sizeof sony/sizeof *sony;i++) if(strstr(name,sony[i])) return 1;
+    for(unsigned i=0;i<sizeof nin/sizeof *nin;i++) if(strstr(name,nin[i])) return 0;
+  }
+  return 2;
+}
+/* button_accept_bottom=auto is decided at start, before the game reads its first controller (the UI contexts and the accept key are
+   built once): the first gamepad the system lists decides, by its USB vendor like pad_kind. -1 when there is none. */
+#ifdef _WIN32
+static int probe_first_pad(void){
+  UINT n=0; if(GetRawInputDeviceList(NULL,&n,sizeof(RAWINPUTDEVICELIST))!=0 || !n) return -1;
+  RAWINPUTDEVICELIST* l=(RAWINPUTDEVICELIST*)malloc(n*sizeof *l); if(!l) return -1;
+  int kind=-1;
+  if(GetRawInputDeviceList(l,&n,sizeof *l)!=(UINT)-1)
+    for(UINT i=0;i<n && kind<0;i++){
+      if(l[i].dwType!=RIM_TYPEHID) continue;
+      RID_DEVICE_INFO info; info.cbSize=sizeof info; UINT sz=sizeof info;
+      if(GetRawInputDeviceInfoA(l[i].hDevice,RIDI_DEVICEINFO,&info,&sz)==(UINT)-1) continue;
+      if(info.hid.usUsagePage!=1 || (info.hid.usUsage!=4 && info.hid.usUsage!=5)) continue;
+      kind=pad_kind(NULL,info.hid.dwVendorId);
+    }
+  free(l); return kind;
+}
+#else
+static int probe_first_pad(void){
+  FILE* f=fopen("/proc/bus/input/devices","r"); if(!f) return -1;
+  char line[512]; unsigned vendor=0; int kind=-1;
+  while(kind<0 && fgets(line,sizeof line,f)){
+    if(line[0]=='I' && line[1]==':'){ const char* v=strstr(line,"Vendor="); vendor= v? (unsigned)strtoul(v+7,NULL,16) : 0; }
+    else if(line[0]=='H' && strstr(line," js")) kind=pad_kind(NULL,vendor);
+  }
+  fclose(f); return kind;
+}
+#endif
+static int accept_resolve(void){
+  static int done;
+  if(!g_accept_auto || done) return g_accept_bottom;
+  done=1;
+  int k=probe_first_pad();
+  g_accept_bottom= g_layout && k>=1;
+  LOG("Orbitals: accept on the bottom button (auto): first controller %s -> %s\n",k<0? "none" : k==0? "Nintendo" : k==1? "PlayStation" : "Xbox / other",g_accept_bottom? "on" : "off");
+  return g_accept_bottom;
+}
+void orbitals_buttons_pad(int slot, const char* name, unsigned vendor){
+  if(!g_layout_auto || slot<0 || slot>1) return;
+  g_pad_present[slot]= name!=NULL;
+  g_pad_kind[slot]= name? pad_kind(name,vendor) : 0;
+  int want= g_pad_present[0]? g_pad_kind[0] : g_pad_kind[1];   /* player 1's pad decides (a Switch pad: the game's own prompts) */
+  if(want!=g_icon_want) LOG("Orbitals: button layout auto: %s prompts (P%d %s)\n",want==1?"PlayStation":want==2?"Xbox":"Nintendo",slot+1,name?name:"disconnected");
+  __atomic_store_n(&g_icon_want,want,__ATOMIC_RELAXED);
+}
 
 void orbitals_buttons_install(const SwrModInfo* mod){
   if(strcmp(mod->name,"main") || memcmp(mod->build_id,orbitals_build,sizeof orbitals_build)) return;

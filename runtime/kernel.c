@@ -664,6 +664,11 @@ static void controller_support(CPU* c, u64 info, u64 arg){
   }
   int first=__atomic_load_n(&g_pad1_connected,__ATOMIC_ACQUIRE);
   int second=__atomic_load_n(&g_pad2_connected,__ATOMIC_ACQUIRE);
+  if(min>=2 && first && !second){   /* co-op asked with one gamepad: the keyboard and mouse join as player 2 instead of the applet cancelling forever (idea from Starfall) */
+    backend_ini("keyboard_player","2");
+    second=1;
+    LOG("hid: %d players asked with one gamepad: keyboard and mouse are player 2 now (F10 > Keyboard player)\n",min);
+  }
   u32 selected=second && !first ? 1u : hid_primary_npad();
   int count=first && second && selected!=0x20u && max>=2 ? 2 : 1;
   int ok=count>=min;
