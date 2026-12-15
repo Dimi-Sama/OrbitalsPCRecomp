@@ -13,3 +13,7 @@ Local changes to AMD's code, all for the build only: `ffx_provider_fsr3only.cpp`
 D3D12 driver providers); `ffx_linux_compat.h` supplies MSVC spellings (`_countof`, `wcscpy_s`, `sprintf_s`, ...); `override/` holds
 AMD's `ffx_fsr3upscaler.h` with a context twice as large (wchar_t is 4 bytes on Linux); `ui64` literal suffixes become `ull`.
 FSR 4 is not available this way: AMD ships it only as signed Windows binaries.
+
+The cross compiler is looked for in `tools/linux-cross`, or in the folder `ORBITALS_LINUX_CROSS` names (it holds `zig-x86_64-windows-0.15.2` and `sysroot`).
+
+`gen_permutations_fg.py` and `build_fg_linux.py` build `libliftoff_fg.so` (FSR 3.1 frame interpolation with its optical flow, SDK 1.1.4) the same way; `fg_wrapper.cpp` is its C interface. Experimental: see `docs/UPSCALING_AND_FRAME_GENERATION.md`.

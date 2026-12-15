@@ -39,7 +39,9 @@ FORBIDDEN_TEXT = [
     (re.compile(rb'DESKTOP-[A-Z0-9]{7}'), 'a machine name'),
 ]
 # Third-party files with an author's address in their own header: kept as their licenses require
-TEXT_ALLOW = ['runtime/edenvk/*', 'tool/audio_decode/*', 'runtime/oh264/*', 'runtime/opus/*', 'runtime/spvc/*', 'runtime/vp9/*', 'runtime/bcn/*']
+TEXT_ALLOW = ['runtime/edenvk/*', 'tool/audio_decode/*', 'runtime/oh264/*', 'runtime/opus/*', 'runtime/spvc/*', 'runtime/vp9/*', 'runtime/bcn/*',
+              # LAN play: the private address ranges the lobby broadcasts to and a test's example adapters, not a development machine
+              'tools/native_lan/orbitals_lobby.py', 'tests/native_lan/test_lobby.py']
 MAX_FILE = 16 << 20   # bigger files are listed for a human decision
 
 

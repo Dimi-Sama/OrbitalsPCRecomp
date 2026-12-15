@@ -1,6 +1,7 @@
 """build_fg_linux.py SDK PERMUTATIONS OUT: libliftoff_fg.so (FSR 3.1 frame interpolation with its optical flow; derived from build_linux.py, which builds libamd_fidelityfx_vk.so for Linux (FSR 3.1 upscaling only) from the FidelityFX SDK 1.1.4 (MIT),
 with the project's zig cross compiler and the Linux sysroot (tools/linux-cross). AMD's sources are compiled from copies made portable
 (fix(): MSVC-only spellings); the logic is unchanged."""
+import os
 import re
 import subprocess
 import sys
@@ -9,7 +10,7 @@ from pathlib import Path
 sdk, perms, out = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
 here = Path(__file__).resolve().parent
 tree = here.parent.parent
-cross = next(p for p in (tree / "tools/linux-cross", Path(r"D:\Recomp\Orbital\Orbitals-Dev\build\linux-cross")) if (p / "zig-x86_64-windows-0.15.2").is_dir())
+cross = next(p for p in (Path(os.environ["ORBITALS_LINUX_CROSS"]) if os.environ.get("ORBITALS_LINUX_CROSS") else tree / "tools/linux-cross", tree / "tools/linux-cross") if (p / "zig-x86_64-windows-0.15.2").is_dir())
 zig = cross / "zig-x86_64-windows-0.15.2/zig.exe"
 sysroot = cross / "sysroot/usr"
 api, s = sdk / "ffx-api/src", sdk / "sdk/src"
