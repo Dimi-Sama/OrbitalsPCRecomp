@@ -4,7 +4,7 @@
 import re
 
 from . import dialogs, graphics, navigation
-from .core import (BUTTON_LAYOUTS, DEFAULT_SETTINGS, FRAME_GENERATION_ENV, UPSCALE_ENV, FOV_CHOICES, FPS_COUNTER_CORNERS, GYRO_BUTTONS, GYRO_BUTTON_MODES, GYRO_MODES, GYRO_SENSITIVITIES,
+from .core import (BUTTON_LAYOUTS, DEFAULT_SETTINGS, FRAME_GENERATION_ENV, UPSCALE_ENV, UPSCALE_QUALITY, FOV_CHOICES, FPS_COUNTER_CORNERS, GYRO_BUTTONS, GYRO_BUTTON_MODES, GYRO_MODES, GYRO_SENSITIVITIES,
                    LOG, WINDOWS, LauncherError, gamepad_inventory, gpu_writeback_mode, graphics_settings)
 from .look import native_size
 from .neo import motion_allowed
@@ -12,7 +12,7 @@ from .rows import Rows
 
 PRESET_OF_MODE_LABELS = {"TV": "1920×1080 (TV)", "Portable": "1600×900 (handheld)"}
 REMOVED = object()   # a setting taken out of the profile: its default again
-DISPLAY_KEYS = ("fps", "mode", "display", "size", "upscale", "frame_generation", "vsync", "tv_resolution", "stretch_wide", "fps_counter",
+DISPLAY_KEYS = ("fps", "mode", "display", "size", "upscale", "upscale_quality", "frame_generation", "vsync", "tv_resolution", "stretch_wide", "fps_counter",
                 "fps_counter_corner", "fov")
 
 
@@ -107,6 +107,9 @@ class GraphicsPage(SettingsPage):
                     "FSR1 is AMD's edge-aware filter, used when the window is larger than the picture. FSR temporal (AMD) and DLSS (NVIDIA RTX) "
                     "are experimental: they rebuild the picture from the game's motion and need AMD's or NVIDIA's files next to the game "
                     "(docs/UPSCALING_AND_FRAME_GENERATION.md); without them the game's own picture is kept.", enabled=free, **setting("upscale"))
+        rows.choice("Upscaler quality", tuple(UPSCALE_QUALITY), describe="The 3D size FSR temporal and DLSS start from, and rebuild to the final picture. "
+                    "Quality 1.5x (720p for 1080p), Balanced 1.7x, Performance 2x (540p): the lower, the faster and the softer.",
+                    indent=True, enabled=lambda: free() and self.app.settings()["upscale"] in FRAME_GENERATION_ENV, **setting("upscale_quality"))
         rows.switch("Frame generation", describe="Experimental. Shows an extra picture between two drawn ones (about twice the frame rate "
                     "shown, a little more delay). Needs FSR temporal or DLSS above and a GPU that can already hold 40 FPS or more.",
                     enabled=lambda: free() and self.app.settings()["upscale"] in FRAME_GENERATION_ENV, **setting("frame_generation"))

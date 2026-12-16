@@ -45,7 +45,7 @@ ISSUES_URL = "https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues"
 FOV_CHOICES = tuple(range(70, 151, 5))   # camera field of view in percent of the game's own (runtime key fov)
 DEFAULT_SETTINGS = {
     "mode": "Portable", "display": "Windowed", "size": "1280x720",
-    "upscale": "Standard", "frame_generation": False, "stretch_wide": False, "vsync": True, "volume": 100, "keyboard": 1, "wb_gpu": None,
+    "upscale": "Standard", "upscale_quality": "Quality", "frame_generation": False, "stretch_wide": False, "vsync": True, "volume": 100, "keyboard": 1, "wb_gpu": None,
     "mouse_camera": None, "mouse_sensitivity": None, "vibration": True, "fps_counter": False, "fps_counter_corner": "Top left",
     "fps": "30 (reference)", "gfx_preset": "High", "tv_resolution": "1080p (console)", "fov": 100,
     "button_layout": "Automatic", "gyro": "Off", "gyro_sensitivity_x": 1.5, "gyro_sensitivity_y": 1.5,
@@ -58,6 +58,9 @@ DEFAULT_SETTINGS = {
 # motion (temporal upscalers, experimental) and need AMD's or NVIDIA's libraries next to the executable (docs/UPSCALING_AND_FRAME_GENERATION.md)
 UPSCALE_ENV = {"Standard": "standard", "Sharp": "sharp", "FSR1": "fsr1", "FSR temporal": "fsr", "DLSS": "dlss"}
 FRAME_GENERATION_ENV = {"FSR temporal": "fsr", "DLSS": "dlss"}
+# the temporal upscalers rebuild a bigger picture from a smaller one: the 3D size they start from, as Unreal's percentage of the game's own 3D size
+# (Quality 1.5x, Balanced 1.7x, Performance 2x: the factors of AMD's and NVIDIA's own modes)
+UPSCALE_QUALITY = {"Quality": "66.6667", "Balanced": "58.8235", "Performance": "50"}
 FPS_COUNTER_CORNERS = ("Top left", "Top right", "Bottom left", "Bottom right")
 # Orbitals.ini values of the controls settings; Nintendo is the game as it is.
 # Automatic: the runtime's own default (the prompts follow the controller in use); the others are written to Orbitals.ini
@@ -1219,7 +1222,7 @@ def validate_settings(settings):
             not (320 <= int(width) <= 8192 and 240 <= int(height) <= 8192)):
         raise LauncherError("Enter a valid window size, for example 1280x720.")
     if (settings["mode"] not in graphics.RENDER_MODES or settings["display"] not in {"Windowed", "Borderless"}
-            or settings["upscale"] not in UPSCALE_ENV
+            or settings["upscale"] not in UPSCALE_ENV or settings.get("upscale_quality", "Quality") not in UPSCALE_QUALITY
             or not isinstance(settings.get("frame_generation", False), bool)
             or not isinstance(settings["stretch_wide"], bool)
             or settings["keyboard"] not in (1, 2) or not 0 <= settings["volume"] <= 100
@@ -1888,6 +1891,9 @@ def apply_graphics(run, text, settings):
     """Writes the session's Unreal user config layer (RomFS overlay) and returns Orbitals.ini with the graphics keys."""
     options = graphics_settings(settings)
     _, ini, files = graphics.launch_changes(options)
+    if settings["upscale"] in FRAME_GENERATION_ENV:   # FSR temporal / DLSS: their quality mode sets the 3D size they start from
+        files = dict(files)
+        files[graphics.ENGINE] = f"[SystemSettings]\nr.SecondaryScreenPercentage.GameViewport={UPSCALE_QUALITY[settings.get('upscale_quality', 'Quality')]}\n"
     if settings.get("fps_unlocked"):   # the benchmark mode: Unreal's own frame limits off too (the runtime lifts its 60 Hz display)
         files = dict(files)
         files[graphics.ENGINE] = files.get(graphics.ENGINE, "") + UNLOCKED_ENGINE

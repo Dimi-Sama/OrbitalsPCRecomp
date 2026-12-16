@@ -150,6 +150,13 @@ static void up_mul(const float *a, const float *b, float *out) {   // row-major 
 // Laid out row by row it reads, in GLSL's column-major mat4, as the transposed matrix, so the shader multiplies m * v. 0: no history.
 static int up_reprojection(const up_camera *c, float *out) {
     if (!c->have || !c->phave || c->pframe + 1 != c->frame) return 0;
+    {   // a camera cut (the cutscene's end, a second player's view): the picture before it is of another place, its history would flash over the new one
+        float fa[3] = {c->m[3], c->m[7], c->m[11]}, fb[3] = {c->pm[3], c->pm[7], c->pm[11]};
+        float la = sqrtf(fa[0]*fa[0] + fa[1]*fa[1] + fa[2]*fa[2]), lb = sqrtf(fb[0]*fb[0] + fb[1]*fb[1] + fb[2]*fb[2]);
+        float dx = c->camera[0] - c->pcamera[0], dy = c->camera[1] - c->pcamera[1], dz = c->camera[2] - c->pcamera[2];
+        if (la > 0 && lb > 0 && (fa[0]*fb[0] + fa[1]*fb[1] + fa[2]*fb[2]) / (la * lb) < 0.9f) return 0;   // turned more than ~25 degrees in one frame
+        if (dx*dx + dy*dy + dz*dz > 1000.0f * 1000.0f) return 0;                                           // moved more than 10 m (Unreal's units are cm) in one frame
+    }
     float inv[16], t[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, c->camera[0] - c->pcamera[0], c->camera[1] - c->pcamera[1], c->camera[2] - c->pcamera[2], 1}, a[16];
     if (!up_invert(c->m, inv)) return 0;
     up_mul(inv, t, a); up_mul(a, c->pm, out);
@@ -348,6 +355,11 @@ static int fsr_view_upscale(int v, vkt_image *source, int32_t sx0, int32_t sy0, 
     VkImageView dview = fsr_depth_view(u, c->depth);
     if (!dview) return 0;
     float k[16]; int history = up_reprojection(c, k);
+    {   // the view changed size or place (split screen starting or ending, a new camera's resolution): start the history again
+        static uint32_t last[2][5];
+        uint32_t now[5] = {sw, sh, w, h, (uint32_t)x0};
+        if (memcmp(last[v & 1], now, sizeof now)) { memcpy(last[v & 1], now, sizeof now); history = 0; }
+    }
     if (!history) { static const float id[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}; memcpy(k, id, sizeof k); }
     VkCommandBuffer cb = vks_cb();
     barrier_all(cb);
