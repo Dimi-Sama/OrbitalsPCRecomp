@@ -2,6 +2,26 @@
 
 The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
+## v0.2.0 — (not released yet)
+
+The big update after v0.1.7: LAN co-op, a faster translation of the game's graphics, recompiled game code that builds quicker, controllers that follow the pad you hold, and experimental temporal upscaling and frame generation. **The game code has to be recompiled once** (Liftoff offers it; saves, settings and shader caches are kept). It supports game update 1.0.5 only. The release candidates that led here are listed below it.
+
+**Performance.** On an RTX 5070 Laptop (540p, unlocked) the same two-player scene runs at 55 FPS on 0.1.7.5 and 63 FPS now (p99 32.7 to 21.0 ms). The Steam Deck gains about 3 to 7 % in co-op. Textures are read straight into the staging buffer, shaders are prepared in larger batches, the Clang (Zig) compiler is the default for the game code, and game code optimization no longer needs a manual step (the kit ships the functions the interpreter reached on a co-op route; **Optimize now** is offered on the title screen).
+
+**Controllers.** Automatic button layout (default): the prompts follow player 1's pad (PlayStation, Xbox, Nintendo; the Steam Deck counts as Xbox) and a PlayStation or Xbox pad confirms with the bottom button. A more natural keyboard and mouse layout, the keyboard joins as player 2 when only one pad is connected, and hold L + R + Plus + Minus for 3 seconds to quit with a controller only.
+
+**Upscaling and frame generation (experimental).** FSR temporal (AMD FSR 3.1 / 4.1.2) and DLSS rebuild the picture from the game's depth and motion, with a Quality / Balanced / Performance setting; frame generation shows an extra picture between two drawn ones (AMD or NVIDIA on Windows, Liftoff's own interpolation on any GPU). They work when the game's depth buffer is larger than the view, restart their history on a camera cut, and leave the game's own enlargement alone while a split screen is opening. The F10 menu switches the temporal upscaler live (DLSS only when it was loaded at start) and the FPS counter counts the pictures Liftoff interpolates. AMD's and NVIDIA's files are not shipped: setup downloads them from the vendors' repositories and checks each against a pinned SHA-256, the launcher offers to download them when you choose FSR temporal or DLSS without them, and **FSR 4 on Linux is built on your PC** from AMD's own DLL with the Zig compiler (fsr4up-vk, MIT). See [docs/UPSCALING_AND_FRAME_GENERATION.md](docs/UPSCALING_AND_FRAME_GENERATION.md).
+
+**F10 menu on Linux** now has the same rows as Windows (frame rate, keyboard player, right stick, mouse sensitivity, vibration).
+
+**LAN co-op (experimental, Windows and Linux/SteamOS)**: lobby discovery, loading and story cutscene synchronisation, Smooth frame pacing, 16:10 output ([#67](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/67), PRs #70, #71, #72; thanks to MoHazemZ).
+
+**Fixes.** A skipped movie (Hold B) shows the full width again as soon as its frames stop ([#8](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/8)); on Intel's Windows driver pipeline cache saves wait for pipeline creation ([#65](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/65)); `scene_resolution` takes any height from 270 to 1080; the Linux crash report names the library and offset.
+
+[Release notes](docs/RELEASE_NOTES_v0.2.0.md) · [Known issues](KNOWN_ISSUES.md)
+
+## Release candidates of v0.2.0
+
 ## v0.2.0-rc4 — Release Candidate
 
 Same as rc3 (below), plus:

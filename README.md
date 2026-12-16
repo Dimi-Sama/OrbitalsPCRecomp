@@ -16,7 +16,7 @@ Co-op space adventure, split screen, controllers, the game's own rendering — r
 
 Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
 
-**Release candidate v0.2.0-rc4 (test build).** LAN co-op (experimental), faster graphics translation and recompiled game code, controllers (automatic prompts), and experimental upscalers and frame generation (FSR, DLSS, Liftoff's own). The game code has to be recompiled once. [Changelog](CHANGELOG.md#v020-rc4--release-candidate)
+**v0.2.0 (in preparation).** LAN co-op (experimental), faster graphics translation and recompiled game code, automatic controller prompts, and experimental FSR / DLSS upscaling with frame generation. The game code has to be recompiled once. [What's new](#whats-new-in-020) · [Release notes](docs/RELEASE_NOTES_v0.2.0.md) · [Changelog](CHANGELOG.md#v020--not-released-yet)
 
 **Hotfix v0.1.7.5.** The game no longer closes itself after its window stays minimized for a few minutes (#64). Esc no longer closes the game. Quick Update is enough from v0.1.7. [Changelog](CHANGELOG.md#v0175)
 
@@ -52,6 +52,17 @@ retry with the same source, destination and compiler to reuse the compiled game.
 > trademarks of their respective owners, used here only to say what this software is compatible with. The screenshots below show the
 > game running with this project; the game's art belongs to its owners.
 
+## What's new in 0.2.0
+
+- **Faster.** The same two-player scene runs at 55 FPS on 0.1.7.5 and 63 FPS now on an RTX 5070 Laptop at 540p. Clang (Zig) is the default compiler for the game code, and **Optimize now** on the title screen replaces a manual step.
+- **Controllers follow your pad.** The prompts follow player 1's controller (PlayStation, Xbox, Nintendo). A more natural keyboard and mouse layout. Hold L + R + Plus + Minus for 3 seconds to quit with a controller.
+- **FSR temporal and DLSS (experimental).** Rebuild the picture from the game's depth and motion, with Quality / Balanced / Performance. Switch them live in F10. Setup downloads AMD's and NVIDIA's files from their own repositories, offers them when you pick FSR or DLSS without them, and builds FSR 4 for Linux on your PC. [Upscaling guide](docs/UPSCALING_AND_FRAME_GENERATION.md)
+- **Frame generation (experimental).** AMD or NVIDIA on Windows, Liftoff's own interpolation on any GPU. The FPS counter counts the pictures it shows.
+- **LAN co-op (experimental).** [Build, connect two PCs and test the Smooth profile](docs/NATIVE_LAN.md).
+- **Linux F10 menu** has the same rows as on Windows.
+
+[Release notes](docs/RELEASE_NOTES_v0.2.0.md) · [Known issues](KNOWN_ISSUES.md)
+
 ## What's new in 0.1.7
 
 - **The Deep Matter Caves door opens.** The laser now draws the cut trail around the door. The fix was checked on the reported checkpoint.
@@ -71,8 +82,6 @@ retry with the same source, destination and compiler to reuse the compiled game.
   [External launcher setup](#recomplauncher-and-quiver)
 - **Installation and saves.** Liftoff previews NUP contents, accepts metadata between the contents table and the file data, and shows the real save date.
   [Release notes and credits](docs/RELEASE_NOTES_v0.1.7.md)
-
-Temporal FSR, DLSS and frame generation are planned for a future version.
 
 ## What was new in 0.1.6
 
