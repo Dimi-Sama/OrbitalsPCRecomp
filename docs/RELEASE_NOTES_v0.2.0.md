@@ -26,3 +26,15 @@ v0.2.0 adds LAN co-op, a faster graphics translation, automatic controller promp
 ## Known issues
 
 See [KNOWN_ISSUES.md](../KNOWN_ISSUES.md#open-in-v020). Upscaling and frame generation are experimental, DLSS on Linux has not been run on an NVIDIA card by us, and heavy co-op scenes can still run below 60 FPS on fast CPUs.
+
+## Credits
+
+- **`MoHazemZ`** built the experimental LAN co-op: the Windows two-PC mode with Smooth frame pacing, the lobby discovery and the synchronised loading and story cutscenes.
+  [Issue #67](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/67) · [PR #70](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/70) · [PR #71](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/71)
+- **`pherrymason`** proposed the compilation speed-ups that became the largest-files-first recompilation and the parallel NUP extraction.
+  [Issue #62](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/62) · [Issue #63](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/63)
+- **`lynxsenpai`** reported the Intel crash that led to the pipeline cache fix. [Issue #65](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/65)
+- **`auz466`** wrote [fsr4up-vk](https://github.com/auz466/fsr4up-vk) (MIT), the native Linux Vulkan port of FSR 4 that Liftoff builds on your PC from AMD's own DLL. **AMD** (FidelityFX SDK, MIT) and **NVIDIA** (Streamline, DLSS, NGX) make the upscalers and frame generation that Liftoff downloads from their repositories.
+- The testers who ran the release candidates and sent bug reports and frame-rate data on AMD, NVIDIA and Steam Deck made the performance and upscaler fixes of 0.2.0 possible.
+
+The earlier community credits are in the [README](../README.md#community-credits).

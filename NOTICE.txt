@@ -56,6 +56,10 @@ offset and words from Lichii's built-in patch list. fix37's geometry stage handl
 handler) follows the same notes. The ARMv8.2/8.3 instructions follow the ARM Architecture Reference Manual; qemu was
 only used as a test oracle, none of its code is included.
 
+FSR 4 for Linux (launcher/fsr4_linux.py, tools/fsr4up-vk): fsr4up-vk by auz466 (https://github.com/auz466/fsr4up-vk, MIT) with AMD's FidelityFX API headers (MIT,
+(c) Advanced Micro Devices, Inc.). The library is built on the player's PC from AMD's own amd_fidelityfx_upscaler_vk.dll, which is downloaded from AMD's
+repository and not distributed here. NVIDIA's Streamline, DLSS and NGX libraries are downloaded from NVIDIA's repositories and not distributed here either.
+
 Vulkan renderer (renderer=vulkan): runtime/nvn draws the game's NVN calls with Vulkan, on Windows and Linux. It is based
 on nxnative (https://github.com/seedds/nxnative, MIT, (c) seedds) and pokopia-native
 (https://github.com/xFractals/pokopia-native, MIT, (c) the pokopia-native contributors), by way of a Switch2Recomp fork
