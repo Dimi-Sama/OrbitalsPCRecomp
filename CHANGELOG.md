@@ -2,6 +2,15 @@
 
 The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
+## v0.2.0-rc2 — Release Candidate
+
+Same as rc1 (below), plus:
+
+- Controllers: **Automatic** is now the real default even without a line in `Orbitals.ini` (a DualSense kept the Switch prompts). The game code has to be recompiled once more.
+- Graphics: **Upscaler quality** (Quality 1.5x, Balanced 1.7x, Performance 2x) sets the 3D size FSR temporal and DLSS start from. The upscalers' history restarts on a camera cut or when a view changes size (the flash when player 2 gets a camera after a cutscene).
+- F10 menu: Temporal upscaler row (FSR / the game's own, DLSS when loaded at start), and on Linux the same rows as on Windows (frame rate, keyboard player, right stick, mouse sensitivity, vibration).
+- The FPS counter counts the pictures Liftoff interpolates itself. The log says why a view is not upscaled (`upscale dlss: view N not upscaled: ...`).
+
 ## v0.2.0-rc1 — Release Candidate
 
 A test build for testers. **The game code has to be recompiled once** (Liftoff offers it; saves, settings and shader caches are kept). Frame generation, FSR temporal, DLSS and the Linux libraries are experimental.
