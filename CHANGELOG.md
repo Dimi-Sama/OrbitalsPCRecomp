@@ -2,6 +2,13 @@
 
 The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
+## v0.2.0-rc4 — Release Candidate
+
+Same as rc3 (below), plus:
+
+- **FSR 4 on Linux is made on the player's PC**: setup (and Tools > Performance > Upscaler files) downloads AMD's `amd_fidelityfx_upscaler_vk.dll` from AMD's repository, pins it by SHA-256, reads AMD's shaders out of it and builds `amd_fidelityfx_upscaler_vk.so` with the Zig compiler the launcher already uses for the game code (about a minute; [fsr4up-vk](https://github.com/auz466/fsr4up-vk), MIT, in `tools/fsr4up-vk`). Nothing of AMD's is shipped.
+- Choosing `FSR temporal` or `DLSS` in the launcher when their files are not beside the game yet offers to download them right away.
+
 ## v0.2.0-rc3 — Release Candidate
 
 Same as rc2 (below), plus:

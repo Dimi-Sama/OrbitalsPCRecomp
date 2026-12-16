@@ -1089,6 +1089,30 @@ def linux_dependencies(local, components, env, on_progress=lambda event: None, t
     return ready
 
 
+def upscaler_files_missing(game_root):
+    """True when FSR / DLSS files that setup fetches (launcher/upscalers.py) or makes (FSR 4 on Linux, launcher/fsr4_linux.py) are not beside the game yet."""
+    from . import fsr4_linux, upscalers
+    if os.environ.get("LIFTOFF_NO_UPSCALER_FILES") == "1":
+        return False
+    return bool(upscalers.plan(game_root, WINDOWS)) or (not WINDOWS and fsr4_linux.wanted(game_root))
+
+
+def build_fsr4_linux(game_root, local, progress=lambda text: None):
+    """FSR 4 for Linux, made on this PC with the Zig compiler (launcher/fsr4_linux.py). Returns an error text, or None when it is there."""
+    from . import fsr4_linux
+    if WINDOWS or not fsr4_linux.wanted(game_root):
+        return None
+    try:
+        zig = linux_kit_zig()
+        if zig is None:
+            zig = linux_dependencies(local or data_home(), ("zig",), dict(os.environ), lambda event: None)["cxx"]
+        fsr4_linux.build(game_root, zig, Path(local or data_home()) / "tools/fsr4up", progress)
+    except (fsr4_linux.BuildError, LauncherError, OSError, KeyError) as error:
+        LOG.warning("event=fsr4_linux_failed error=%s", error)
+        return str(error)
+    return None
+
+
 def linux_kit_zig():
     zig = REPO / "tools/linux-cross/zig-x86_64-linux-0.15.2/zig"
     return zig if os.access(zig, os.X_OK) else None
@@ -1850,6 +1874,7 @@ def stage_install(source, destination=None, *, from_nup=False, install_dir=None,
                     try:
                         from . import upscalers
                         upscalers.fetch(stage, lambda fraction, text: on_progress(SETUP_STEPS, SETUP_STEPS, text), kit=REPO)
+                        build_fsr4_linux(stage, local, lambda text: on_progress(SETUP_STEPS, SETUP_STEPS, text))
                     except Exception:   # optional files: never a reason to fail an installation
                         LOG.warning("event=upscaler_files_failed", exc_info=True)
                 publish_installation(stage, destination, empty_directory)

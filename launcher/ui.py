@@ -1050,6 +1050,11 @@ class Launcher:
         def work():
             from . import upscalers
             result = upscalers.fetch(game.root, lambda fraction, text: self.events.put(("progress", (1, 1, text))), kit=core.REPO)
+            built = core.build_fsr4_linux(game.root, self.local, lambda text: self.events.put(("progress", (1, 1, text))))
+            if built:
+                result["failed"].append(("FSR 4 for Linux", built))
+            elif not core.WINDOWS and (game.root / "amd_fidelityfx_upscaler_vk.so").is_file():
+                result["got"].append("amd_fidelityfx_upscaler_vk.so")
             if result["failed"]:
                 raise LauncherError("Some files could not be downloaded:\n" + "\n".join(f"{name}: {why}" for name, why in result["failed"]))
             return result

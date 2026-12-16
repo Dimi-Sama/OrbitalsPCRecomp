@@ -5,7 +5,7 @@ import re
 
 from . import dialogs, graphics, navigation
 from .core import (BUTTON_LAYOUTS, DEFAULT_SETTINGS, FRAME_GENERATION_ENV, UPSCALE_ENV, UPSCALE_QUALITY, FOV_CHOICES, FPS_COUNTER_CORNERS, GYRO_BUTTONS, GYRO_BUTTON_MODES, GYRO_MODES, GYRO_SENSITIVITIES,
-                   LOG, WINDOWS, LauncherError, gamepad_inventory, gpu_writeback_mode, graphics_settings)
+                   LOG, WINDOWS, LauncherError, gamepad_inventory, gpu_writeback_mode, graphics_settings, upscaler_files_missing)
 from .look import native_size
 from .neo import motion_allowed
 from .rows import Rows
@@ -106,7 +106,7 @@ class GraphicsPage(SettingsPage):
         rows.choice("Upscaling filter", tuple(UPSCALE_ENV), describe="How the picture is scaled to the window or the monitor. "
                     "FSR1 is AMD's edge-aware filter, used when the window is larger than the picture. FSR temporal (AMD) and DLSS (NVIDIA RTX) "
                     "are experimental: they rebuild the picture from the game's motion and need AMD's or NVIDIA's files next to the game "
-                    "(docs/UPSCALING_AND_FRAME_GENERATION.md); without them the game's own picture is kept.", enabled=free, **setting("upscale"))
+                    "(docs/UPSCALING_AND_FRAME_GENERATION.md); without them the game's own picture is kept.", enabled=free, **{**setting("upscale"), "set_": self.set_upscale})
         rows.choice("Upscaler quality", tuple(UPSCALE_QUALITY), describe="The 3D size FSR temporal and DLSS start from, and rebuild to the final picture. "
                     "Quality 1.5x (720p for 1080p), Balanced 1.7x, Performance 2x (540p): the lower, the faster and the softer.",
                     indent=True, enabled=lambda: free() and self.app.settings()["upscale"] in FRAME_GENERATION_ENV, **setting("upscale_quality"))
@@ -117,6 +117,16 @@ class GraphicsPage(SettingsPage):
         rows.action("All of this page", lambda: "Undo reset" if self.undo is not None else "Reset", self.reset,
                     "Reset puts every row of this page back to its default: High, 30 FPS, a 1280×720 window. It can be undone until you "
                     "leave the page.", enabled=free)
+
+    def set_upscale(self, value):
+        """FSR temporal / DLSS: when their files are not beside the game yet, the player is offered to get them now."""
+        self.app.keep(upscale=value)
+        game = self.app.game
+        if value in FRAME_GENERATION_ENV and game is not None and upscaler_files_missing(game.root):
+            if dialogs.confirm(self.app.root, f"Get the {value} files?",
+                               "They come from AMD's and NVIDIA's own repositories (about 150 MB on Windows) and are checked before use. "
+                               "Without them the game keeps its own picture.", yes="Download now", no="Later"):
+                self.app.fetch_upscaler_files()
 
     def options(self):
         return graphics_settings(self.app.settings())
