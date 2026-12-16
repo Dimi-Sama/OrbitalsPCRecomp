@@ -346,6 +346,7 @@ static int fsr_view_upscale(int v, vkt_image *source, int32_t sx0, int32_t sy0, 
     up_camera *c = &g_up_cam[v];
     {   // why a view is not upscaled is said once per reason (a player's log shows it)
         const char *why = !(dlss ? up_prep_init() && vk_dlss_ready() : fsr_load()) ? (dlss ? "the DLSS module or the depth/motion pass is not ready" : "the FSR library is not loaded")
+                        : (sw < 128 || sh < 128) ? "the view is too small yet (a split screen opening): the game's own enlargement is used"
                         : !c->have ? "no camera for this view yet" : !c->depth ? "no depth image for this view"
                         : source->fi->vk != VK_FORMAT_R16G16B16A16_SFLOAT ? "the game's colour is not RGBA16F"
                         : (c->depth->w < source->w || c->depth->h < source->h) ? "the depth is smaller than the colour"

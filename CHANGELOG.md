@@ -2,6 +2,12 @@
 
 The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
+## v0.2.0-rc3 — Release Candidate
+
+Same as rc2 (below), plus:
+
+- FSR temporal and DLSS (and so frame generation) now work when the game's depth buffer is larger than the view, which is the usual case: before, such a view was never upscaled and no picture was generated. A view that is still tiny (a split screen opening) keeps the game's own enlargement instead of making DLSS fail every frame.
+
 ## v0.2.0-rc2 — Release Candidate
 
 Same as rc1 (below), plus:
