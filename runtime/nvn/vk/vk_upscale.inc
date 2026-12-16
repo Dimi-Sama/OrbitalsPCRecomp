@@ -68,6 +68,7 @@ typedef struct {
     float pm[16], pcamera[3];          // the previous frame's
     uint64_t frame, pframe;            // the frames they come from
     vkt_image *depth;                  // the depth buffer the view was drawn with
+    int32_t vx, vy;                    // the view's top-left pixel in it (the depth buffer can be larger than the view)
     int have, phave;
 } up_camera;
 static up_camera g_up_cam[2];
@@ -90,7 +91,7 @@ static void upscale_jitter_viewport(VkViewport *vp, vkt_image *depth) {
     const up_camera *c = &g_up_cam[vp->x > 0.5f];
     if (!c->have || c->depth != depth) return;
     float w = vp->width, h = vp->height < 0 ? -vp->height : vp->height;
-    if (w * 2 > (float)depth->w + 0.5f || w < (float)depth->w / 4 || h < (float)depth->h / 2) return;
+    if (w * 2 > (float)depth->w + 0.5f || w < (float)depth->w / 4 || h < (float)depth->h / 4) return;
     vp->x += g_up_jitter[0]; vp->y += g_up_jitter[1];
 }
 
@@ -113,6 +114,7 @@ static void upscale_note_camera(const vks_shader *vs, VkViewport vp, vkt_image *
         if (!ok) continue;
         if (c->have && c->frame != g_up_frame) { memcpy(c->pm, c->m, sizeof c->pm); memcpy(c->pcamera, c->camera, sizeof c->pcamera); c->pframe = c->frame; c->phave = 1; }
         memcpy(c->m, m, sizeof m); memcpy(c->camera, cam, sizeof cam); c->y_scale = ys; c->frame = g_up_frame; c->have = 1; c->depth = depth;
+        c->vx = (int32_t)lroundf(vp.x); c->vy = (int32_t)lroundf(vp.height < 0 ? vp.y + vp.height : vp.y);
         return;
     }
 }
@@ -346,7 +348,8 @@ static int fsr_view_upscale(int v, vkt_image *source, int32_t sx0, int32_t sy0, 
         const char *why = !(dlss ? up_prep_init() && vk_dlss_ready() : fsr_load()) ? (dlss ? "the DLSS module or the depth/motion pass is not ready" : "the FSR library is not loaded")
                         : !c->have ? "no camera for this view yet" : !c->depth ? "no depth image for this view"
                         : source->fi->vk != VK_FORMAT_R16G16B16A16_SFLOAT ? "the game's colour is not RGBA16F"
-                        : (c->depth->w != source->w || c->depth->h != source->h) ? "the depth size differs from the colour's" : NULL;
+                        : (c->depth->w < source->w || c->depth->h < source->h) ? "the depth is smaller than the colour"
+                        : ((c->depth->w != source->w || c->depth->h != source->h) && (c->vx < 0 || c->vy < 0 || c->vx + (int32_t)sw > (int32_t)c->depth->w || c->vy + (int32_t)sh > (int32_t)c->depth->h)) ? "the view lies outside the larger depth buffer" : NULL;
         static const char *last[2]; static int count[2];
         if (why) { if (last[v & 1] != why && count[v & 1]++ < 6) VKLOG("upscale %s: view %d not upscaled: %s (colour %ux%u, depth %ux%u)", dlss ? "dlss" : "fsr", v, why, source->w, source->h, c->depth ? c->depth->w : 0, c->depth ? c->depth->h : 0); last[v & 1] = why; return 0; }
     }
@@ -388,7 +391,8 @@ static int fsr_view_upscale(int v, vkt_image *source, int32_t sx0, int32_t sy0, 
     for (uint32_t i = 0; i < 3; i++) wr[i] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, VK_NULL_HANDLE, i, 0, 1,
                                                                     i ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &ii[i], NULL, NULL};
     vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_fsr.layout, 0, 3, wr);
-    struct { float k[16]; int32_t origin[2], extent[2]; float jitter[4]; } pc = {{0}, {sx0, sy0}, {(int32_t)sw, (int32_t)sh}, {g_up_jitter[0], g_up_jitter[1], 0, 0}};
+    int same_depth = d->w == source->w && d->h == source->h;   // else the depth buffer is shared and larger: the view's place in it is where its scene was drawn
+    struct { float k[16]; int32_t origin[2], extent[2]; float jitter[4]; } pc = {{0}, {same_depth ? sx0 : c->vx, same_depth ? sy0 : c->vy}, {(int32_t)sw, (int32_t)sh}, {g_up_jitter[0], g_up_jitter[1], 0, 0}};
     memcpy(pc.k, k, sizeof pc.k);
     vkCmdPushConstants(cb, g_fsr.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cb, (sw + 7) / 8, (sh + 7) / 8, 1);
