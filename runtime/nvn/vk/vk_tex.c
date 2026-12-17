@@ -285,7 +285,7 @@ static vkt_image *image_create_(const tex_t *t, int cls, int no_bc1) {
     // the game was uncompressed. A list of the image's format and its UNORM / sRGB twins (the views format sharing makes) keeps DCC where those formats allow it.
     // A view in another format is counted (s_fl_miss): with the list it would be outside what the image was made for
     VkImageFormatListCreateInfo fli = {VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, NULL, 0, im->fl};
-    { static int on = -1; if (on < 0) on = vkc_int("dcc_list", 0);
+    { static int on = -1; if (on < 0) on = vkc_int("dcc_list", 1);   // on by default (0.2); NXRT_VK_DCC_LIST=0 turns it off
       // only the plain colour formats render targets use: integer and 32-bit single-channel ones get reinterpreted (a 20x20 R32_UINT image viewed as
       // R32_SFLOAT in co-op), and those keep no list (no DCC, as before)
       int plain = 0;

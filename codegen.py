@@ -410,7 +410,7 @@ _FUSE_OFF = bool(__import__('os').environ.get('SWR_NO_FUSED_FLAGS'))
 # Our C writes registers only as `c->x[N]=...` (no address taken, no compound assignment), so the rewrite is textual.
 # SWR_REG_LOCALS=<n> sets how many (default 10, 0 turns it off), SWR_REG_LOCALS_TRUST=0 reloads every register after a call.
 _OS = __import__('os')
-REG_LOCALS = int(_OS.environ.get('SWR_REG_LOCALS', '10'))   # measured: 10 with flag locals (RAPPORT-EXTREME-PERFORMANCE.md)
+REG_LOCALS = int(_OS.environ.get('SWR_REG_LOCALS', '10'))   # measured: 10 with flag locals (extreme-performance research, 2026-12)
 _REG_TRUST = _OS.environ.get('SWR_REG_LOCALS_TRUST', '1') != '0'
 _RL_REF = re.compile(r'c->x\[(\d+)\]')
 _RL_WRITE = re.compile(r'c->x\[(\d+)\]\s*=(?!=)')

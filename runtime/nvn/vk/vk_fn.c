@@ -92,6 +92,6 @@ int vkf_load_device(VkDevice dev) {
 #define O(n) n = (PFN_##n)vkGetDeviceProcAddr(dev, #n);
     VKF_DEVICE_OPT(O)
 #undef O
-    { const char *e = getenv("NXRT_VK_PASS_BARRIER"); if (!missing && e && atoi(e) == 2) vkf_wrap_work(); }
+    { const char *e = getenv("NXRT_VK_PASS_BARRIER"); if (!missing && (!e || atoi(e) == 2)) vkf_wrap_work(); }   // pass_barrier=2 is the default
     return missing ? -1 : 0;
 }

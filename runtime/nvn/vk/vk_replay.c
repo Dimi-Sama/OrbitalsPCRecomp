@@ -534,7 +534,8 @@ static int pass_begin(void) {
     VkCommandBuffer cb = vks_cb();
     // NXRT_VK_PASS_BARRIER=0: measurement only (the cost of the barrier at each pass; wrong pictures possible). 2 (research/xperf-phase4): the barrier only
     // when something other than passes was recorded since the last one (vk_fn.c vkf_worked), the command buffer changed, or the game's barrier came
-    { int pb = vkc_int("pass_barrier", 1); extern _Thread_local int vkf_worked; static _Thread_local VkCommandBuffer last_cb;
+    // pass_barrier 2 by default (0.2); NXRT_VK_PASS_BARRIER=1: a barrier at every pass as before
+    { int pb = vkc_int("pass_barrier", 2); extern _Thread_local int vkf_worked; static _Thread_local VkCommandBuffer last_cb;
       if (pb == 2 && !vkf_worked && !g_game_barrier && cb == last_cb) g_pb_skipped++;
       else if (pb) { barrier_all(cb); vkf_worked = 0; g_game_barrier = 0; }
       last_cb = cb; }
