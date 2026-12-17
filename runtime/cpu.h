@@ -561,4 +561,5 @@ SWR_INLINE u32 vfp_imm32(u32 i){ u32 b6=(i>>6)&1; u32 e=((b6^1)<<7)|((b6?0x1Fu:0
 SWR_INLINE u64 vfp_imm64(u32 i){ u64 b6=(i>>6)&1; u64 e=((b6^1)<<10)|((b6?0xFFull:0)<<2)|((i>>4)&3); return ((u64)(i>>7)<<63)|(e<<52)|((u64)(i&15)<<48); }
 
 int swr_simd(CPU* c, u8* M, u32 w);
+#include "cpu_fpinl.h"   /* FRINT / FCVT inline (research/extreme-performance) */
 #endif

@@ -399,81 +399,217 @@ def fused_flags(prog, s, i, L, sset):
 _FUSE_OFF = bool(__import__('os').environ.get('SWR_NO_FUSED_FLAGS'))
 
 
+# ======================================================================= register locals
+# Guest registers in C locals (idea from LAS Recomp / TotK / MKW recomp `recomp/regs.py`, MIT, written again for our C):
+# a function copies the REG_LOCALS registers it names most into locals at entry and works on those; it syncs with the
+# CPU only where something else may read or write them. Before a call, a supervisor call, an opaque helper (one that is
+# handed the CPU and may read or write x[n], such as swr_simd) and every exit it stores the registers changed since the
+# last sync (dirty, forward data flow); after a call it reloads X0-X18 and X30 (AAPCS64: the callee keeps X19-X29 and SP),
+# after a supervisor call or opaque helper all of them. A call that comes back elsewhere (c->pc != the return address:
+# longjmp, exceptions, fibers) makes the caller return at once without storing, so c stays the truth there.
+# Our C writes registers only as `c->x[N]=...` (no address taken, no compound assignment), so the rewrite is textual.
+# SWR_REG_LOCALS=<n> sets how many (default 10, 0 turns it off), SWR_REG_LOCALS_TRUST=0 reloads every register after a call.
+_OS = __import__('os')
+REG_LOCALS = int(_OS.environ.get('SWR_REG_LOCALS', '10'))   # measured: 10 with flag locals (RAPPORT-EXTREME-PERFORMANCE.md)
+_REG_TRUST = _OS.environ.get('SWR_REG_LOCALS_TRUST', '1') != '0'
+_RL_REF = re.compile(r'c->x\[(\d+)\]')
+_RL_WRITE = re.compile(r'c->x\[(\d+)\]\s*=(?!=)')
+_RL_CALLEE = frozenset(range(19, 30)) | {31}
+# helpers that take the CPU but never touch x[n] (runtime/cpu.h, cpu_helpers.c: checked by hand)
+_RL_SAFE = frozenset('subs64 subs32 adds64 adds32 sbcs64 sbcs32 logic64 logic32 fcmp_ set_nzcv get_nzcv cond_ok v_fmla32 '
+                     'v_qdmulh16 ldx stx ldxp stxp fp_cmp32 fp_cmp64 v_tbl v_sha1 v_sha256 swr_mrs swr_msr'.split())
+_RL_HELPER = re.compile(r'\b([A-Za-z_]\w*)\s*\(\s*c\s*[,)]')
+_RL_GOTO = re.compile(r'goto L_([0-9A-F]+);')
+SPILL, RELOAD, RELOAD_CALL = '\x00S', '\x00R', '\x00C'
+
+
+def rl_opaque(text):
+    """whether the C hands the CPU to something that may read or write x[n] (so the CPU must be current around it)"""
+    if 'c->rt->' in text: return True
+    return any(name not in _RL_SAFE for name in _RL_HELPER.findall(text))
+
+
+# Flags too (SWR_FLAG_LOCALS=1, the default; 0 turns it off): N, Z, C and V live in a local SwrFlags F_ for the whole function, the setters write it
+# (subs32_f(&F_, ...), as fused_flags does over a few instructions), so the compiler drops every flag no one reads.
+# AAPCS64 passes no flags to a callee and keeps none for the caller, so they go back to c only before tail exits,
+# indirect branches, supervisor calls and helpers that read or write them in c (FLAG_OPAQUE), not before calls or returns;
+# after a call they are reloaded (a reader there sees the callee's flags, as in the plain translation).
+FLAG_LOCALS = _OS.environ.get('SWR_FLAG_LOCALS', '1') == '1'
+_FL = 64   # the flags' pseudo register in the dirty sets
+_FL_NAMES = re.compile(r'c->(n|z|cf|vf)\b')
+_FL_WRITE = re.compile(r'c->(?:n|z|cf|vf)\s*=(?!=)')
+_FL_OPAQUE = re.compile(r'\b(sbcs64|sbcs32|get_nzcv|cond_ok|fp_cmp32|fp_cmp64|swr_mrs|swr_msr)\(c\b')
+FSPILL, FRELOAD = '\x00f', '\x00g'
+_FL_STORE = 'c->n=F_.n; c->z=F_.z; c->cf=F_.cf; c->vf=F_.vf; '
+_FL_LOAD = ' F_.n=c->n; F_.z=c->z; F_.cf=c->cf; F_.vf=c->vf;'
+
+
+def rl_apply(items, header, pre, footer_d, leaders, n_locals, start, flags=False):
+    """items: [text, kind, falls]; kind 'plain', 'label', 'sync' (spill before, reload caller-saved after: calls),
+    'svc' (spill, reload all), 'opaque' (spill, reload all, the text keeps c->x), 'exit' (spill, does not continue),
+    'ret' (an exit by return). Returns the function lines, or None when the function is better left alone."""
+    n = len(items)
+    uses = {}
+    for text, kind, falls in items:
+        if kind == 'opaque': continue
+        for m in _RL_REF.finditer(text):
+            r = int(m.group(1)); uses[r] = uses.get(r, 0) + 1
+    if not uses and not flags: return None
+    regs = sorted(r for r, _ in sorted(uses.items(), key=lambda kv: (-kv[1], kv[0]))[:n_locals])
+    local = set(regs)
+    items = list(items)
+    if flags:   # instructions that hand the flags in c to a helper: flags stored before, loaded after, names left alone
+        items = [(FSPILL + t + FRELOAD, 'flagop', f) if k not in ('opaque', 'label') and _FL_OPAQUE.search(t) else (t, k, f)
+                 for t, k, f in items]
+    label_at = {}
+    for i, (text, kind, falls) in enumerate(items):
+        if kind == 'label': label_at[int(text[2:-1], 16)] = i
+    lead_idx = [label_at[a] for a in leaders if a in label_at]
+    writes = []
+    for text, kind, falls in items:
+        w = set() if kind == 'opaque' else {int(m.group(1)) for m in _RL_WRITE.finditer(text)} & local
+        if flags and kind not in ('opaque', 'flagop') and (_FLAG_SETTER.search(text) or _FL_WRITE.search(text)): w.add(_FL)
+        writes.append(w)
+    succ = []
+    for i, (text, kind, falls) in enumerate(items):
+        s = [label_at[int(t, 16)] for t in _RL_GOTO.findall(text) if int(t, 16) in label_at]
+        if 'goto D_;' in text: s += lead_idx
+        if falls and i + 1 < n: s.append(i + 1)
+        succ.append(s)
+    everything = set(regs) | ({_FL} if flags else set())
+    cleans = [everything if k in ('sync', 'svc', 'opaque') else {_FL} if k == 'flagop' else set() for t, k, f in items]
+    dirty = [set() for _ in range(n)]
+    seen = [False] * n
+    work = []
+    for e in [0] + lead_idx + ([label_at[start]] if start in label_at else []):
+        if e < n and not seen[e]: seen[e] = True; work.append(e)
+    while work:
+        i = work.pop()
+        out = (dirty[i] | writes[i]) - cleans[i]
+        for s in succ[i]:
+            if not seen[s] or not out <= dirty[s]:
+                seen[s] = True; dirty[s] |= out; work.append(s)
+    every = set().union(*writes) if writes else set()
+    for i in range(n):
+        if not seen[i]: dirty[i] = set(every)
+    name = lambda r: 'x%d_' % r
+    fl_load = _FL_LOAD if flags else ''
+    reload_all = ''.join(' %s=c->x[%d];' % (name(r), r) for r in regs) + fl_load
+    keep = _RL_CALLEE if _REG_TRUST else frozenset()
+    reload_call = ''.join(' %s=c->x[%d];' % (name(r), r) for r in regs if r not in keep) + fl_load
+
+    def spill_of(rs, kind):
+        out = ''.join('c->x[%d]=%s; ' % (r, name(r)) for r in sorted(rs) if r != _FL)
+        if _FL in rs and kind not in ('sync', 'ret'): out += _FL_STORE
+        return out
+
+    sub = lambda m: name(int(m.group(1))) if int(m.group(1)) in local else m.group(0)
+    body = []
+    for i, (text, kind, falls) in enumerate(items):
+        if kind != 'opaque':
+            text = _RL_REF.sub(sub, text)
+            if flags and kind != 'flagop':
+                text = _FL_NAMES.sub(r'F_.\1', _FLAG_SETTER.sub(lambda m: m.group(1) + '_f(&F_,', text))
+        if '\x00' in text:
+            d = dirty[i] | writes[i]
+            text = text.replace(SPILL, spill_of(d, kind)).replace(RELOAD, reload_all).replace(RELOAD_CALL, reload_call)
+            text = text.replace(FSPILL, _FL_STORE if _FL in dirty[i] else '').replace(FRELOAD, fl_load)
+        body.append(text)
+    spill_every = spill_of(every, 'exit')
+    decl = []
+    if regs: decl.append(' u64 ' + ', '.join('%s=c->x[%d]' % (name(r), r) for r in regs) + ';')
+    if flags: decl.append(' SwrFlags F_={c->n,c->z,c->cf,c->vf};')
+    return header + decl + pre + body + [l.replace(SPILL, spill_every) for l in footer_d]
+
+
 def emit_function(prog, f, funcs):
     s = f.addrs; sset = set(s)
     L = f.leaders
-    out = ['void %s(CPU* RESTRICT c, u64 e){' % f.name, ' u8* const M=c->mem;']
+    S, R, C = SPILL, RELOAD, RELOAD_CALL
+    header = ['void %s(CPU* RESTRICT c, u64 e){' % f.name, ' u8* const M=c->mem;']
+    pre = []
     need_d = len(L) > 1
     if need_d:
-        out.append(' if(UNLIKELY(e!=%s)){ c->pc=e; goto D_; }' % lit(f.start))
+        pre.append(' if(UNLIKELY(e!=%s)){ c->pc=e; goto D_; }' % lit(f.start))
     else:
-        out.append(' if(UNLIKELY(e!=%s)){ CALLDYN(e); return; }' % lit(f.start))
+        pre.append(' if(UNLIKELY(e!=%s)){ CALLDYN(e); return; }' % lit(f.start))
     host = getattr(prog, 'host_routines', {}).get(f.start)
     if host:
-        out.append(' %s c->pc=c->x[30]; return;' % HOST_ROUTINE_C[host])
+        pre.append(' %s c->pc=c->x[30]; return;' % HOST_ROUTINE_C[host])
     if s and s[0] != f.start:
-        out.append(' goto L_%X;' % f.start)
+        pre.append(' goto L_%X;' % f.start)
 
     dyn = getattr(prog, 'dyn_calls', ())
 
     def tail(t):
-        if t in funcs and t not in dyn: return '{ %s(c,%s); return; }' % (funcs[t].name, lit(t))
-        return '{ CALLDYN(%s); return; }' % lit(t)
+        if t in funcs and t not in dyn: return '{ %s%s(c,%s); return; }' % (S, funcs[t].name, lit(t))
+        return '{ %sCALLDYN(%s); return; }' % (S, lit(t))
 
     def call(t):
         if t in funcs and t not in dyn: return '%s(c,%s);' % (funcs[t].name, lit(t))
         return 'CALLDYN(%s);' % lit(t)
 
+    items = []   # [C, kind, falls through] (rl_apply)
+    add = lambda text, kind='plain', falls=True: items.append((text, kind, falls))
     skip = 0
     for i, x in enumerate(s):
         if i < skip: continue
-        if x in L: out.append('L_%X:' % x)
+        if x in L: add('L_%X:' % x, 'label')
         fused = fused_flags(prog, s, i, L, sset)
         if fused:   # its instructions are contiguous and the one after them follows in s (flags_dead found it there)
-            out.append(fused[0]); skip = i + fused[1]; continue
+            add(fused[0]); skip = i + fused[1]; continue
         w, r = prog.decode(x)
         nxt = x + 4
         if w is None or r is None:
-            out.append(' c->pc=%s; c->rt->undef(c,%s,%s); return;' % (lit(x), lit(x), lit(w or 0)))
+            add(' c->pc=%s; %sc->rt->undef(c,%s,%s); return;' % (lit(x), S, lit(x), lit(w or 0)), 'exit', False)
             continue
         if isinstance(r, str):
-            if r: out.append(' ' + fix_undef(r, x, w))
+            if r:
+                code = ' ' + fix_undef(r, x, w)
+                if rl_opaque(code): add(S + code + R, 'opaque')
+                else: add(code)
         else:
             k = r[0]
             if k == 'b':
                 t = r[1]
-                out.append(' goto L_%X;' % t if t in sset else ' ' + tail(t))
+                add(' goto L_%X;' % t if t in sset else ' ' + tail(t), 'plain' if t in sset else 'exit', False)
                 continue
             if k == 'bc':
                 cnd, t = r[1], r[2]
                 if cnd == '1':
-                    out.append(' goto L_%X;' % t if t in sset else ' ' + tail(t)); continue
-                out.append(' if(%s) %s' % (cnd, 'goto L_%X;' % t if t in sset else tail(t)))
+                    add(' goto L_%X;' % t if t in sset else ' ' + tail(t), 'plain' if t in sset else 'exit', False); continue
+                add(' if(%s) %s' % (cnd, 'goto L_%X;' % t if t in sset else tail(t)))
             elif k == 'bl':
                 t = r[1]
-                out.append(' c->x[30]=%s; %s if(UNLIKELY(c->pc!=%s)) return;' % (lit(nxt), call(t), lit(nxt)))
+                add(' c->x[30]=%s; %s%s if(UNLIKELY(c->pc!=%s)) return;%s' % (lit(nxt), S, call(t), lit(nxt), C), 'sync')
             elif k == 'blr':
-                out.append(' { u64 t_=%s; c->x[30]=%s; CALLDYN(t_); if(UNLIKELY(c->pc!=%s)) return; }' % (r[1], lit(nxt), lit(nxt)))
+                add(' { u64 t_=%s; c->x[30]=%s; %sCALLDYN(t_); if(UNLIKELY(c->pc!=%s)) return;%s }' % (r[1], lit(nxt), S, lit(nxt), C), 'sync')
             elif k == 'br':
-                if need_d: out.append(' c->pc=%s; goto D_;' % r[1])
-                else: out.append(' { u64 t_=%s; CALLDYN(t_); return; }' % r[1])
+                if need_d: add(' c->pc=%s; goto D_;' % r[1], 'plain', False)
+                else: add(' { u64 t_=%s; %sCALLDYN(t_); return; }' % (r[1], S), 'exit', False)
                 continue
             elif k == 'ret':
-                out.append(' c->pc=%s; return;' % r[1]); continue
+                add(' c->pc=%s; %sreturn;' % (r[1], S), 'ret', False); continue
             elif k == 'svc':
-                out.append(' c->pc=%s; c->rt->svc(c,%s);' % (lit(nxt), r[1]))
+                add(' c->pc=%s; %sc->rt->svc(c,%s);%s' % (lit(nxt), S, r[1], R), 'svc')
             elif k == 'brk':
-                out.append(' c->pc=%s; c->rt->brk(c,%s,%s); return;' % (lit(x), lit(x), r[1])); continue
+                add(' c->pc=%s; %sc->rt->brk(c,%s,%s); return;' % (lit(x), S, lit(x), r[1]), 'exit', False); continue
         # fell off the end
         if nxt not in sset or (i + 1 < len(s) and s[i + 1] != nxt):
-            out.append(' ' + tail(nxt))
+            add(' ' + tail(nxt), 'exit', False)
+    footer = []
     if need_d:
-        out.append('D_: switch(c->pc){')
+        footer.append('D_: switch(c->pc){')
         for x in sorted(L):
-            out.append('  case %s: goto L_%X;' % (lit(x), x))
-        out.append('  default: CALLDYN(c->pc); return; }')
-    out.append('}')
-    return '\n'.join(out)
+            footer.append('  case %s: goto L_%X;' % (lit(x), x))
+        footer.append('  default: %sCALLDYN(c->pc); return; }' % S)
+    lines = None
+    if (REG_LOCALS or FLAG_LOCALS) and not host and not any(k == 'opaque' and 'goto' in t for t, k, _ in items):
+        lines = rl_apply(items, header, pre, footer, L, REG_LOCALS, f.start, FLAG_LOCALS)
+    if lines is None:
+        lines = header + pre + [t for t, _, _ in items] + footer
+    lines.append('}')
+    return '\n'.join(lines).replace(S, '').replace(R, '').replace(C, '').replace(FSPILL, '').replace(FRELOAD, '')
 
 
 # ======================================================================= interpreter

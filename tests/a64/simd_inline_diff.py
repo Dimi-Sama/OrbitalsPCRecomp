@@ -201,7 +201,21 @@ def fam_misc4():
 
 
 FZ = len(sys.argv) > 4 and sys.argv[4] == 'fz'   # flush to zero, as the game sets FPCR.FZ in gameplay (MXCSR FTZ+DAZ)
-fams = [fam_perm, fam_ext, fam_2misc, fam_3same, fam_ld1, fam_shimm, fam_3diff, fam_narrow, fam_3int, fam_f3same, fam_felem, fam_ld1lane, fam_movi, fam_ielem, fam_addlp, fam_bsel, fam_misc3, fam_f2misc, fam_sc2misc, fam_sc3same, fam_faddp, fam_misc4]
+
+def fam_ldn():   # LD2/LD3/LD4 and ST2/ST3/ST4 (multiple structures), research/extreme-performance
+    Q = random.randrange(2); L = random.randrange(2); post = random.randrange(2); op = random.choice([0, 4, 8])
+    size = random.randrange(4 if Q else 3)
+    rn = random.randrange(31); rm = random.choice([31, random.randrange(31)]) if post else 0
+    if post and rm == rn: rm = 31
+    return (Q << 30) | 0x0C000000 | (post << 23) | (L << 22) | (rm << 16) | (op << 12) | (size << 10) | (rn << 5) | r5()
+
+
+def fam_vshl():   # SSHL / USHL (vector)
+    Q = random.randrange(2); U = random.randrange(2); size = random.randrange(4)
+    if size == 3: Q = 1
+    return (Q << 30) | (U << 29) | 0x0E200400 | (size << 22) | (r5() << 16) | (0x08 << 11) | (r5() << 5) | r5()
+
+fams = [fam_ldn, fam_vshl, fam_perm, fam_ext, fam_2misc, fam_3same, fam_ld1, fam_shimm, fam_3diff, fam_narrow, fam_3int, fam_f3same, fam_felem, fam_ld1lane, fam_movi, fam_ielem, fam_addlp, fam_bsel, fam_misc3, fam_f2misc, fam_sc2misc, fam_sc3same, fam_faddp, fam_misc4]
 cases = []
 # Cover both widths and both signs of the packed float accumulate, including accumulator/source aliasing.
 for q in range(2):

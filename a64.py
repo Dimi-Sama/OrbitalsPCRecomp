@@ -24,6 +24,14 @@ FIELDS = {
 }
 
 
+import os as _os_fpi
+# research/extreme-performance: the FRINT / FCVT inline (cpu_fpinl.h) and the LD2-4 / ST2-4 / SSHL / USHL templates measured
+# neutral to slightly negative (laptop -1 to -1.5 %, Deck within noise): off unless SWR_SIMD_X=1
+_SIMD_X = _os_fpi.environ.get('SWR_SIMD_X') == '1'
+_NO_FPI = not _SIMD_X or _os_fpi.environ.get('SWR_NO_FPI') == '1'
+_FPI = 'fp_' if _NO_FPI else 'fpi_'
+_FPC = '' if _NO_FPI else 'fpi_'
+
 def field(w, name):
     f = FIELDS[name]
     v = (w >> f[0]) & ((1 << f[1]) - 1)
@@ -803,8 +811,8 @@ def _(g):
     if op == 7: return 'SETH(%s,%s(%s));' % (d, 'f64_to_f16' if sz else 'f32_to_f16', a)
     if 8 <= op <= 15 and op != 13:
         rm = {8: '0', 9: '1', 10: '2', 11: '3', 12: '4', 14: 'FPRM', 15: 'FPRM'}[op]
-        if sz: return fset(g, 'rd', 1, 'fp_round(%s,%s)' % (a, rm))
-        return fset(g, 'rd', 0, 'fp_round32(%s,%s)' % (a, rm))
+        if sz: return fset(g, 'rd', 1, _FPI + 'round(%s,%s)' % (a, rm))
+        return fset(g, 'rd', 0, _FPI + 'round32(%s,%s)' % (a, rm))
     return None
 
 
@@ -898,7 +906,7 @@ def _(g):
             fn = ('fcvtzu64' if uns else 'fcvtzs64') if sf else ('fcvtzu32' if uns else 'fcvtzs32')
             e = '%s(%s)' % (fn, a)
         else:
-            fn = ('fcvt_u64' if uns else 'fcvt_s64') if sf else ('fcvt_u32' if uns else 'fcvt_s32')
+            fn = ('fcvt_u64' if uns else 'fcvt_s64') if sf else ((_FPC + 'fcvt_u32') if uns else (_FPC + 'fcvt_s32'))
             e = '%s(%s,%s)' % (fn, a, mode)
         return (g.setX if sf else g.setW)('rd', '(u64)%s' % e if sf else '(u32)%s' % e)
     return None
@@ -949,8 +957,26 @@ def fast_ld1(g):
     w = g.w
     Q = (w >> 30) & 1; L = (w >> 22) & 1; post = (w >> 23) & 1
     rm, rn, rt = (w >> 16) & 31, (w >> 5) & 31, w & 31
+    if (w >> 24) & 1: return None
+    sel = {0: 4, 4: 3, 8: 2}.get((w >> 12) & 15) if _SIMD_X else None
+    if sel:   # LD2/LD3/LD4, ST2/ST3/ST4: elements interleaved over sel registers, as swr_simd's simd_ldst (research/extreme-performance)
+        size = (w >> 10) & 3
+        if size == 3 and not Q: return None
+        eb = 8 << size; n = (128 if Q else 64) // eb; T = _UT[eb]; a_ = 0
+        s = '{ u64 a_=c->x[%d]; ' % rn
+        for e in range(n):
+            for k in range(sel):
+                t = (rt + k) & 31
+                if L: s += 'c->v[%d].%s[%d]=RD%d(a_+%d); ' % (t, T, e, eb, a_)
+                else: s += 'WR%d(a_+%d,c->v[%d].%s[%d]); ' % (eb, a_, t, T, e)
+                a_ += eb // 8
+        if L and not Q:
+            for k in range(sel): s += 'c->v[%d].d[1]=0; ' % ((rt + k) & 31)
+        if post:
+            s += 'c->x[%d]=a_+%s; ' % (rn, str(a_) if rm == 31 else 'c->x[%d]' % rm)
+        return s + '}'
     rpt = {7: 1, 10: 2, 6: 3, 2: 4}.get((w >> 12) & 15)
-    if rpt is None or (w >> 24) & 1: return None
+    if rpt is None: return None
     nb = 16 if Q else 8
     s = '{ u64 a_=c->x[%d]; ' % rn
     for r in range(rpt):
@@ -1274,7 +1300,7 @@ def fp_2misc(w, Q, U, size, op, rn, rd):
     s = '{ V128 a=c->v[%d], r; ' % rn
     if k in (0x1A, 0x3A, 0x1B, 0x3B, 0x1C, 0x5A, 0x7A, 0x5B, 0x7B, 0x5C):
         rm = 4 if op == 0x1C else ((1 if hi else 0) if op == 0x1A else (3 if hi else 2))
-        for i in range(lanes): s += 'r.%s[%d]=swr_fcvt_%s(a.%s[%d],%d,%d); ' % (I, i, W, T, i, rm, U)
+        for i in range(lanes): s += ('r.%s[%d]=fpi_fcvt_32(a.%s[%d],%d,%d); ' % (I, i, T, i, rm, U)) if W == '32' and not _NO_FPI else ('r.%s[%d]=swr_fcvt_%s(a.%s[%d],%d,%d); ' % (I, i, W, T, i, rm, U))
     elif k == 0x1D:   # SCVTF
         for i in range(lanes): s += ('r.df[%d]=(f64)(i64)a.d[%d]; ' if sz else 'r.f[%d]=(f32)(i32)a.s[%d]; ') % (i, i)
     elif k == 0x5D:   # UCVTF
@@ -1349,7 +1375,7 @@ def fast_simd(g):
                 s = '{ V128 a=c->v[%d], r; ' % rn
                 for i in range(lanes):
                     if k == 0x7F: e = ('fp_sqrt64(a.df[%d])' if sz else 'fp_sqrt32(a.f[%d])') % i     # FSQRT
-                    else: e = ('fp_round(a.df[%d],%d)' if sz else 'fp_round32(a.f[%d],%d)') % (i, rmode)
+                    else: e = ((_FPI + 'round(a.df[%d],%d)') if sz else (_FPI + 'round32(a.f[%d],%d)')) % (i, rmode)
                     s += 'r.%s[%d]=%s; ' % (T, i, e)
                 if not Q: s += 'r.d[1]=0; '
                 return s + 'c->v[%d]=r; }' % rd
@@ -1359,6 +1385,14 @@ def fast_simd(g):
     # three same, vector
     if (w & 0x9F200400) == 0x0E200400:
         op = (w >> 11) & 31
+        if _SIMD_X and op == 0x08 and not (size == 3 and not Q):   # SSHL / USHL (vector), as cpu_helpers.c vshl without rounding or saturation (research/extreme-performance)
+            eb = 8 << size; n = (128 if Q else 64) // eb; T = LT[eb]; nb = eb // 8; ut = {8: 'u8', 16: 'u16', 32: 'u32', 64: 'u64'}[eb]
+            st = {8: 'i8', 16: 'i16', 32: 'i32', 64: 'i64'}[eb]
+            s = '{ V128 a=c->v[%d], b=c->v[%d], r; r.d[1]=0; ' % (rn, rm)
+            for i in range(n):
+                if U: s += '{ u64 x_=a.%s[%d]; int s_=(i8)b.b[%d]; r.%s[%d]=(%s)(s_>=0? (s_>=%d? 0 : x_<<s_) : (-s_>=64? 0 : x_>>-s_)); } ' % (T, i, i * nb, T, i, ut, eb)
+                else: s += '{ i64 x_=(%s)a.%s[%d]; int s_=(i8)b.b[%d]; r.%s[%d]=(%s)(s_>=0? (s_>=%d? 0 : (u64)x_<<s_) : (-s_>=64? (u64)(x_<0? -1 : 0) : (u64)(x_>>-s_))); } ' % (st, T, i, i * nb, T, i, ut, eb)
+            return s + 'c->v[%d]=r; }' % rd
         if op == 0x13 and not U and size < 3:   # MUL (vector)
             eb = 8 << size; n = (128 if Q else 64) // eb; T = LT[eb]; ct = {8: 'u8', 16: 'u16', 32: 'u32'}[eb]
             s = '{ V128 a=c->v[%d], b=c->v[%d], r; r.d[1]=0; ' % (rn, rm)
@@ -1513,7 +1547,7 @@ def fast_simd_scalar(g):
         k = (U << 6) | (hi << 5) | op
         if k in (0x1A, 0x3A, 0x1B, 0x3B, 0x1C, 0x5A, 0x7A, 0x5B, 0x7B, 0x5C):
             rmode = 4 if op == 0x1C else ((1 if hi else 0) if op == 0x1A else (3 if hi else 2))
-            e = 'r.%s[0]=swr_fcvt_%s(a.%s[0],%d,%d);' % (I, W, T, rmode, U)
+            e = ('r.%s[0]=fpi_fcvt_32(a.%s[0],%d,%d);' % (I, T, rmode, U)) if W == '32' and not _NO_FPI else ('r.%s[0]=swr_fcvt_%s(a.%s[0],%d,%d);' % (I, W, T, rmode, U))
         elif k == 0x1D: e = 'r.df[0]=(f64)(i64)a.d[0];' if sz else 'r.f[0]=(f32)(i32)a.s[0];'      # SCVTF
         elif k == 0x5D: e = 'r.df[0]=(f64)a.d[0];' if sz else 'r.f[0]=(f32)a.s[0];'                # UCVTF
         elif k == 0x3D: e = 'r.df[0]=fp_recpe64(a.df[0]);' if sz else 'r.f[0]=swr_frecpe_32(a.f[0]);'
