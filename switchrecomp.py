@@ -443,6 +443,54 @@ def module_compiler_environment(cc, opt, target_win, flags, compiler):
     return module_build.digest([objects, inputs])
 
 
+def available_memory():
+    """bytes of RAM the system can give without paging (Windows: ullAvailPhys, Linux: MemAvailable), None when unknown"""
+    try:
+        if os.name == 'nt':
+            import ctypes
+
+            class MemoryStatus(ctypes.Structure):
+                _fields_ = [('length', ctypes.c_uint32), ('load', ctypes.c_uint32)] + [(n, ctypes.c_uint64) for n in
+                            ('total', 'available', 'pt', 'pa', 'vt', 'va', 'ex')]
+            m = MemoryStatus(); m.length = ctypes.sizeof(m)
+            return m.available if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)) else None
+        with open('/proc/meminfo', encoding='ascii') as f:
+            for line in f:
+                if line.startswith('MemAvailable:'):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+class MemoryGate:
+    """Starts a compiler only while the system still has `floor` bytes of RAM available, or when none is running (so the
+    build always moves on). The job count is chosen once, from the RAM free at the start (launcher/core.install_jobs);
+    this covers what changes later: a browser or the game's own shader preparation taking RAM during a long build.
+    A Clang job holds about 0.5 GB resident, 1-1.5 GB committed (i7-14650HX, 16 jobs, game 1.0.5).
+    SWR_COMPILE_MEM_FLOOR_MB=0 turns it off."""
+    def __init__(self, say, floor=None):
+        import threading
+        mb = os.environ.get('SWR_COMPILE_MEM_FLOOR_MB', '')
+        self.floor = (int(mb) if mb.isdigit() else 1536) * 2**20 if floor is None else floor
+        self.cond = threading.Condition(); self.running = 0; self.waits = 0; self.say = say
+
+    def __enter__(self):
+        with self.cond:
+            while self.floor and self.running:
+                avail = available_memory()
+                if avail is None or avail >= self.floor: break
+                if not self.waits:
+                    self.say('  low memory (%.1f GB available): fewer compilers at once until it frees up' % (avail / 2**30))
+                self.waits += 1
+                self.cond.wait(timeout=1.0)
+            self.running += 1
+
+    def __exit__(self, *exc):
+        with self.cond:
+            self.running -= 1; self.cond.notify_all()
+
+
 def compile_all(files, cc, opt, outdir, target_win, jobs, say, extra_flags=(), *, object_cache=None, compiler=None):
     flags = module_cflags(cc, opt, target_win, extra_flags)
     # Custom switches can inject inputs outside the standard header set (e.g.
@@ -453,6 +501,7 @@ def compile_all(files, cc, opt, outdir, target_win, jobs, say, extra_flags=(), *
         cache.mkdir(parents=True, exist_ok=True)
     context = object_cache_context(cc, flags, compiler) if cache else None
     t0 = time.time()
+    gate = MemoryGate(say)
 
     def one(src):
         path = Path(src).resolve()
@@ -467,7 +516,8 @@ def compile_all(files, cc, opt, outdir, target_win, jobs, say, extra_flags=(), *
         os.close(fd)
         try:
             stable_path = [] if is_tcc(cc) else ['-ffile-prefix-map=%s=.' % path.parent]
-            err = run_cc([cc, *flags, *stable_path, '-c', str(path), '-o', tmp], cc)
+            with gate:
+                err = run_cc([cc, *flags, *stable_path, '-c', str(path), '-o', tmp], cc)
             if err is None:
                 replace_retry(tmp, obj)
             return obj, err, False
@@ -488,6 +538,8 @@ def compile_all(files, cc, opt, outdir, target_win, jobs, say, extra_flags=(), *
             hits += reused
             if n % 10 == 0 or n == len(files):
                 say('  compiled %d/%d (%.0fs, %d reused)' % (n, len(files), time.time() - t0, hits))
+    if gate.waits:
+        say('  waited for memory %d times' % gate.waits)
     say('Object cache: %d reused, %d compiled (%.2fs)' % (hits, len(files) - hits, time.time() - t0))
     return objs
 

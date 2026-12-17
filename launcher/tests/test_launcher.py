@@ -113,6 +113,13 @@ class InstallJobsTest(unittest.TestCase):
         with patch.dict(os.environ, {"ORBITALS_COMPILE_JOBS": "0"}):
             self.assertTrue(1 <= core.install_jobs() <= 16)
 
+    def test_jobs_leave_room_for_the_system_and_the_recompiler(self):
+        GB = 2**30
+        self.assertEqual(core.memory_jobs(16 * GB), 21)     # a 32 GB PC with a browser open: still capped at 16 by install_jobs
+        self.assertEqual(core.memory_jobs(11 * GB), 11)     # a 16 GB PC: 5.5 GB + 11 jobs x 0.5 GB fit in 11 GB
+        self.assertEqual(core.memory_jobs(7 * GB), 3)
+        self.assertEqual(core.memory_jobs(4 * GB), 1)       # never below one job
+
 
 class LocalStateTest(unittest.TestCase):
     def setUp(self):

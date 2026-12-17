@@ -1466,7 +1466,8 @@ def install_fraction(step, total, text):
 
 def install_jobs():
     """Compiler jobs for the game's recompilation: one per logical processor the process may use, as many as the free RAM holds
-    (about 0.5 GB a job, 3 GB left to the system), at most 16.
+    (about 0.5 GB a job, 3 GB left to the system and 2.5 GB to the recompiler), at most 16. switchrecomp's MemoryGate also
+    holds back new compilers while less than 1.5 GB is available.
 
     Measured 2026-12-01 on 48 of the 1.0.5 module's files (i7-14650HX held to some of its P-cores by affinity): 4 cores / 4 threads
     258 s with 2 jobs (the old half-the-threads rule) -> 162 s with 4; 4c/8t 161 -> 107 s; 6c/6t 195 -> 125 s; 6c/12t 125 -> 94 s;
@@ -1495,11 +1496,18 @@ def install_jobs():
         except (OSError, KeyError, ValueError):
             pass
     if available is not None:
-        jobs = max(1, min(jobs, int((available / 2**30 - 3) / 0.5)))
+        jobs = min(jobs, memory_jobs(available))
     override = os.environ.get("ORBITALS_COMPILE_JOBS", "")   # advanced: a fixed job count (1-64) for the recompilation
     if override.isdigit() and 1 <= int(override) <= 64:
         jobs = int(override)
     return jobs
+
+
+def memory_jobs(available):
+    """Compiler jobs that `available` bytes of RAM hold: 3 GB left to the system and 2.5 GB to the recompiler itself (its
+    Python holds the analysed game while the jobs run), then 0.5 GB a job. Measured 2026-12-17 with Clang and 16 jobs on
+    game 1.0.5: 0.5 GB resident a job, the parent 2.5 GB. A 32 GB PC (16 GB or more available) keeps 16 jobs."""
+    return max(1, int((available / 2**30 - 5.5) / 0.5))
 
 
 def linux_install_command(game_data, install_dir, game_dir=None):
