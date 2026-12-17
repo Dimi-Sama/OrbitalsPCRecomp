@@ -115,9 +115,13 @@ void orbitals_movie_tick(void){
   }
 }
 
+/* research/extreme-performance: SWR_DISPLAY_HANDHELD=1 applies display_resolution in handheld mode too (the Deck composes at
+   its own 1280x800 instead of 1080p) */
+static int orbitals_display_mode_ok(void){ const char* e=getenv("SWR_DISPLAY_HANDHELD"); return g_opt_docked || (e && *e=='1'); }
+
 /* SWR_MODULE_INTERFACE_BEGIN */
 static void orbitals_parse_res_install(const SwrModInfo* mod){
-  if(!g_opt_display_h || !g_opt_docked || PARSE_RES<mod->text_off ||
+  if(!g_opt_display_h || !orbitals_display_mode_ok() || PARSE_RES<mod->text_off ||
      PARSE_RES-mod->text_off+8>mod->text_size) return;
   u64 pc=mod->base+PARSE_RES;
   if(pc<g_code_lo || pc>=g_code_hi || !guest_span_readable(pc,8,4)) return;
@@ -134,7 +138,7 @@ static void orbitals_parse_res_install(const SwrModInfo* mod){
 /* Without display_resolution at launch, the same binding (outside the module interface, which the AOT contract
    covers), so the TV resolution can change while playing; orbitals_parse_res passes 1920x1080 through until then */
 static void orbitals_parse_res_live(const SwrModInfo* mod){
-  if(g_opt_display_h || !g_opt_docked || parse_res_orig || PARSE_RES<mod->text_off || PARSE_RES-mod->text_off+8>mod->text_size) return;
+  if(g_opt_display_h || !orbitals_display_mode_ok() || parse_res_orig || PARSE_RES<mod->text_off || PARSE_RES-mod->text_off+8>mod->text_size) return;
   u64 pc=mod->base+PARSE_RES;
   if(pc<g_code_lo || pc>=g_code_hi || !guest_span_readable(pc,8,4)) return;
   if(gr32(pc)!=SWR_ORBITALS_PARSE_RES_INSN1 || gr32(pc+4)!=SWR_ORBITALS_PARSE_RES_INSN2) return;
@@ -190,7 +194,7 @@ static void orbitals_setres_sink(CPU* c,u64 pc){
 }
 
 static void orbitals_setres_install(const SwrModInfo* mod){
-  if(!g_opt_docked || parse_res_orig || setres_sink_orig) return;
+  if(!orbitals_display_mode_ok() || parse_res_orig || setres_sink_orig) return;
   for(unsigned j=0;j<sizeof setres_layouts/sizeof setres_layouts[0];j++){
     const OrbitalsSetResLayout* l=&setres_layouts[j];
     if(memcmp(mod->build_id,l->build_id,sizeof l->build_id)) continue;
@@ -235,7 +239,7 @@ void orbitals_scene_init(void){
 #endif
       orbitals_parse_res_install(mod);
       orbitals_parse_res_live(mod);
-      if(g_opt_docked && g_opt_display_h && !parse_res_orig)
+      if(orbitals_display_mode_ok() && g_opt_display_h && !parse_res_orig)
         WARN("Orbitals: the requested TV resolution could not be bound to this module. Rebuild code if it came from an older kit.\n");
       { extern void orbitals_input_install(const SwrModInfo*); orbitals_input_install(mod); }
     }
@@ -248,7 +252,9 @@ void orbitals_scene_init(void){
     }
     break;
   }
-  if(g_opt_docked && !base_build){
+  /* research/xperf-phase5: the 1.0.5 sink path followed g_opt_docked only, so SWR_DISPLAY_HANDHELD=1 never reached it; orbitals_display_mode_ok() is
+     docked, or handheld with SWR_DISPLAY_HANDHELD=1 (the Deck composing at its own 1280x800). Unchanged without the variable */
+  if(orbitals_display_mode_ok() && !base_build){
     for(u32 i=0;i<g_mod->nmods;i++) if(!strcmp(g_mod->mods[i].name,"main")) orbitals_setres_install(&g_mod->mods[i]);
     if(setres_sink_orig && g_opt_display_h){ g_display_w=g_opt_display_w; g_display_h=g_opt_display_h; }
     else if(g_opt_display_h) WARN("Orbitals: native TV resolution changes are unavailable for this game build. The game uses its original TV resolution.\n");

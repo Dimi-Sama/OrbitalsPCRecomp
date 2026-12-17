@@ -19,10 +19,14 @@ od() { awk -v k="$1" '/^OD_SCLK:/{s=1;next} /^[A-Z_]+:/{s=0} s && $1==k":" {gsub
 range() { awk '/^SCLK:/{gsub("Mhz","",$2); gsub("Mhz","",$3); print $2, $3}' $D/pp_od_clk_voltage; }
 measured() { [[ -n "$H" && -f $H/freq1_input ]] && echo $(( $(cat $H/freq1_input) / 1000000 )) || echo "?"; }
 show() { echo "device $D: policy $(cat $D/power_dpm_force_performance_level), OD_SCLK $(od 0)-$(od 1) MHz, range $(range), measured $(measured) MHz, busy $(cat $D/gpu_busy_percent)%"; }
-save() { [[ -f "$STATE" ]] && return 0; mkdir -p "$(dirname "$STATE")"; printf '%s %s %s\n' "$(cat $D/power_dpm_force_performance_level)" "$(od 0)" "$(od 1)" > "$STATE"; }
+save() { [[ -s "$STATE" ]] && return 0; mkdir -p "$(dirname "$STATE")"
+    # a full disk leaves an empty file: then nothing is pinned (restore could not undo it)
+    printf '%s %s %s\n' "$(cat $D/power_dpm_force_performance_level)" "$(od 0)" "$(od 1)" > "$STATE" && [[ -s "$STATE" ]] || { rm -f "$STATE"; echo "gpu-clock: cannot save the current state, nothing changed" >&2; return 1; }; }
 restore() {
     [[ -f "$STATE" ]] || return 0
     read -r lvl lo hi < "$STATE"
+    # an empty or damaged save (full disk): back to the driver's automatic policy over the firmware's whole range
+    if [[ -z "$lvl" || -z "$lo" || -z "$hi" ]]; then read -r lo hi <<< "$(range)"; lvl=auto; fi
     if [[ "$lvl" == manual ]]; then w $D/power_dpm_force_performance_level manual && w $D/pp_od_clk_voltage "s 0 $lo" && w $D/pp_od_clk_voltage "s 1 $hi" && w $D/pp_od_clk_voltage c
     else   # the OD clocks back to what they were (the full range by default), then the policy
         w $D/power_dpm_force_performance_level manual && w $D/pp_od_clk_voltage "s 0 $lo" && w $D/pp_od_clk_voltage "s 1 $hi" && w $D/pp_od_clk_voltage c
