@@ -311,8 +311,12 @@ _FLAG_SETTER = re.compile(r'\b(subs64|subs32|adds64|adds32|logic64|logic32|fcmp_
 _FLAG_NEUTRAL = re.compile(r'\b(v_fmla32|v_qdmulh16)\(c,')   # runtime/cpu.h helpers that take the CPU but never touch n/z/cf/vf
 _CPU_ARG = re.compile(r'[(,]\s*c\s*[,)]')
 FLAG_SCAN = 64
+_lru = __import__('functools').lru_cache
 
 
+# flag_use, local_flags and flags_dead run for every instruction (fused_flags): memoized, byte-identical C (game 1.0.5,
+# i7-14650HX: "Translating ARM64 to C" 594 -> 435 s with register and flag locals, the 1,029 units unchanged)
+@_lru(maxsize=1 << 18)
 def flag_use(code):
     """'set' (sets all four flags, reads none), 'none' (leaves them alone) or 'read' (may read them)"""
     if any(name in code for name in _FLAG_FIELDS): return 'read'
@@ -321,8 +325,12 @@ def flag_use(code):
     return 'set' if setters else 'none'
 
 
-def flags_dead(prog, start, sset):
-    """whether the flags at start are written before anything could read them, on every path"""
+def flags_dead(prog, start, sset, memo=None):
+    """whether the flags at start are written before anything could read them, on every path (memo: one dict per function)"""
+    if memo is not None:
+        hit = memo.get(start)
+        if hit is None: hit = memo[start] = flags_dead(prog, start, sset)
+        return hit
     todo = [start]; seen = set()
     while todo:
         a = todo.pop()
@@ -349,15 +357,17 @@ FLAG_REGION = 16
 _FLAG_STORE = 'c->n=f_.n; c->z=f_.z; c->cf=f_.cf; c->vf=f_.vf;'
 
 
+_FLAG_NAME = re.compile(r'c->(n|z|cf|vf)\b')
+
+
+@_lru(maxsize=1 << 18)
 def local_flags(code):
     """the C of one instruction with the flags in f_: setters write it (subs32_f, fcmp_f, ...), names read it"""
     code = _FLAG_SETTER.sub(lambda m: m.group(1) + '_f(&f_,', code)
-    for name in ('n', 'z', 'cf', 'vf'):
-        code = re.sub(r'c->%s\b' % name, 'f_.' + name, code)
-    return code
+    return _FLAG_NAME.sub(lambda m: 'f_.' + m.group(1), code)
 
 
-def fused_flags(prog, s, i, L, sset):
+def fused_flags(prog, s, i, L, sset, memo=None):
     """(C, instructions taken) for the setter at s[i] and what follows it in straight line, with no label between them, with
     the flags in f_ throughout: readers (CSEL, CCMP, B.cond, ...) read it, later setters write it. Where control leaves (a
     conditional branch's target, the instruction after the last one taken) f_ goes back to c->n/z/cf/vf unless the flags are
@@ -380,7 +390,7 @@ def fused_flags(prog, s, i, L, sset):
             parts.append(code)
             if code == r: j += 1; continue   # leaves the flags alone
         elif r[0] == 'bc' and r[1] != '1' and r[2] in sset and not _CPU_ARG.search(r[1]):
-            if flags_dead(prog, r[2], sset):
+            if flags_dead(prog, r[2], sset, memo):
                 parts.append('if(%s) goto L_%X;' % (local_flags(r[1]), r[2])); dead += 1
             else:
                 parts.append('if(%s){ %s goto L_%X; }' % (local_flags(r[1]), _FLAG_STORE, r[2]))
@@ -390,7 +400,7 @@ def fused_flags(prog, s, i, L, sset):
     j, n, dead = last
     if s[j] + 4 not in sset: return None
     parts = parts[:n]
-    if flags_dead(prog, s[j] + 4, sset): dead += 1
+    if flags_dead(prog, s[j] + 4, sset, memo): dead += 1
     else: parts.append(_FLAG_STORE)
     if not dead: return None
     return ' { SwrFlags f_; %s }' % ' '.join(parts), j - i + 1
@@ -444,6 +454,17 @@ _FL_STORE = 'c->n=F_.n; c->z=F_.z; c->cf=F_.cf; c->vf=F_.vf; '
 _FL_LOAD = ' F_.n=c->n; F_.z=c->z; F_.cf=c->cf; F_.vf=c->vf;'
 
 
+@_lru(maxsize=1 << 18)
+def _rl_scan(text):
+    """what rl_apply reads in the C of one item, once per distinct text: registers named (in order), registers written,
+    whether it writes the flags (setter or name), whether it hands the flags in c to a helper, goto targets"""
+    return (tuple(int(m.group(1)) for m in _RL_REF.finditer(text)) if 'c->x[' in text else (),
+            frozenset(int(m.group(1)) for m in _RL_WRITE.finditer(text)) if 'c->x[' in text else frozenset(),
+            bool(_FLAG_SETTER.search(text) or _FL_WRITE.search(text)),
+            bool(_FL_OPAQUE.search(text)),
+            tuple(int(t, 16) for t in _RL_GOTO.findall(text)) if 'goto L_' in text else ())
+
+
 def rl_apply(items, header, pre, footer_d, leaders, n_locals, start, flags=False):
     """items: [text, kind, falls]; kind 'plain', 'label', 'sync' (spill before, reload caller-saved after: calls),
     'svc' (spill, reload all), 'opaque' (spill, reload all, the text keeps c->x), 'exit' (spill, does not continue),
@@ -452,14 +473,14 @@ def rl_apply(items, header, pre, footer_d, leaders, n_locals, start, flags=False
     uses = {}
     for text, kind, falls in items:
         if kind == 'opaque': continue
-        for m in _RL_REF.finditer(text):
-            r = int(m.group(1)); uses[r] = uses.get(r, 0) + 1
+        for r in _rl_scan(text)[0]:
+            uses[r] = uses.get(r, 0) + 1
     if not uses and not flags: return None
     regs = sorted(r for r, _ in sorted(uses.items(), key=lambda kv: (-kv[1], kv[0]))[:n_locals])
     local = set(regs)
     items = list(items)
     if flags:   # instructions that hand the flags in c to a helper: flags stored before, loaded after, names left alone
-        items = [(FSPILL + t + FRELOAD, 'flagop', f) if k not in ('opaque', 'label') and _FL_OPAQUE.search(t) else (t, k, f)
+        items = [(FSPILL + t + FRELOAD, 'flagop', f) if k not in ('opaque', 'label') and _rl_scan(t)[3] else (t, k, f)
                  for t, k, f in items]
     label_at = {}
     for i, (text, kind, falls) in enumerate(items):
@@ -467,12 +488,13 @@ def rl_apply(items, header, pre, footer_d, leaders, n_locals, start, flags=False
     lead_idx = [label_at[a] for a in leaders if a in label_at]
     writes = []
     for text, kind, falls in items:
-        w = set() if kind == 'opaque' else {int(m.group(1)) for m in _RL_WRITE.finditer(text)} & local
-        if flags and kind not in ('opaque', 'flagop') and (_FLAG_SETTER.search(text) or _FL_WRITE.search(text)): w.add(_FL)
+        scan = _rl_scan(text)
+        w = set() if kind == 'opaque' else set(scan[1] & local)
+        if flags and kind not in ('opaque', 'flagop') and scan[2]: w.add(_FL)
         writes.append(w)
     succ = []
     for i, (text, kind, falls) in enumerate(items):
-        s = [label_at[int(t, 16)] for t in _RL_GOTO.findall(text) if int(t, 16) in label_at]
+        s = [label_at[t] for t in _rl_scan(text)[4] if t in label_at]
         if 'goto D_;' in text: s += lead_idx
         if falls and i + 1 < n: s.append(i + 1)
         succ.append(s)
@@ -507,9 +529,10 @@ def rl_apply(items, header, pre, footer_d, leaders, n_locals, start, flags=False
     body = []
     for i, (text, kind, falls) in enumerate(items):
         if kind != 'opaque':
-            text = _RL_REF.sub(sub, text)
+            if 'c->x[' in text: text = _RL_REF.sub(sub, text)
             if flags and kind != 'flagop':
-                text = _FL_NAMES.sub(r'F_.\1', _FLAG_SETTER.sub(lambda m: m.group(1) + '_f(&F_,', text))
+                if '(c,' in text: text = _FLAG_SETTER.sub(lambda m: m.group(1) + '_f(&F_,', text)
+                if 'c->' in text: text = _FL_NAMES.sub(r'F_.\1', text)
         if '\x00' in text:
             d = dirty[i] | writes[i]
             text = text.replace(SPILL, spill_of(d, kind)).replace(RELOAD, reload_all).replace(RELOAD_CALL, reload_call)
@@ -525,6 +548,7 @@ def rl_apply(items, header, pre, footer_d, leaders, n_locals, start, flags=False
 def emit_function(prog, f, funcs):
     s = f.addrs; sset = set(s)
     L = f.leaders
+    dead_memo = {}   # flags_dead per address, for this function
     S, R, C = SPILL, RELOAD, RELOAD_CALL
     header = ['void %s(CPU* RESTRICT c, u64 e){' % f.name, ' u8* const M=c->mem;']
     pre = []
@@ -555,7 +579,7 @@ def emit_function(prog, f, funcs):
     for i, x in enumerate(s):
         if i < skip: continue
         if x in L: add('L_%X:' % x, 'label')
-        fused = fused_flags(prog, s, i, L, sset)
+        fused = fused_flags(prog, s, i, L, sset, dead_memo)
         if fused:   # its instructions are contiguous and the one after them follows in s (flags_dead found it there)
             add(fused[0]); skip = i + fused[1]; continue
         w, r = prog.decode(x)
