@@ -29,7 +29,7 @@ enum {
     D_BIND_PIPE, D_SET_VP, D_SET_SC, D_DRAW, D_PUSH, D_BIND_SETS, D_BIND_VB2, D_BIND_IB, D_DRAW_IDX, D_DRAW_IND, D_DRAW_IDX_IND, D_DRAW_IND_CNT, D_DRAW_IDX_IND_CNT,
     D_DISPATCH, D_DISPATCH_IND, D_CLEAR_ATT, D_RESOLVE, D_BEGIN_Q, D_END_Q, D_RESET_QP, D_VP_CNT, D_SC_CNT, D_LINE_W, D_DEPTH_BIAS, D_BLEND_CONST,
     D_ST_CMASK, D_ST_WMASK, D_ST_REF, D_CULL, D_FRONT, D_TOPO, D_DT, D_DW, D_DCMP, D_DBT, D_ST_TEST, D_ST_OP, D_RD, D_BIAS_EN, D_RESTART, D_TS2, D_MESH,
-    D_VERTEX_INPUT, D_BLEND_EN, D_BLEND_EQ, D_WMASK, D_LOGIC_EN, D_LOGIC, D_A2C, D_POLY, D_DCLAMP, D_PATCH, D_CHECKPOINT, D_PUSH_SET,
+    D_VERTEX_INPUT, D_BLEND_EN, D_BLEND_EQ, D_WMASK, D_LOGIC_EN, D_LOGIC, D_A2C, D_POLY, D_DCLAMP, D_PATCH, D_CHECKPOINT, D_PUSH_SET, D_HOSTCOPY,
 };
 
 // ---------- The real entry points (the recorder calls these; the globals point at the thunks below while deferral is on) ----------
@@ -113,6 +113,11 @@ static inline void d_publish(void) {
 #define SZ(T) ((sizeof(T) + 7) & ~(size_t)7)
 #define SZN(T, n) (((size_t)(n) * sizeof(T) + 7) & ~(size_t)7)
 
+// research/xperf-phase5 host_copy: a copy from guest memory into a staging buffer the deferred command buffer cb reads, done by the recorder thread in
+// the command order (before the vkCmdCopyBuffer that follows it, and before the submission reaches the queue: the slot is handed over once the recorder
+// has ended it). 1: queued; 0: not deferred (the caller copies now). The translation thread no longer spends its time in the bytes themselves
+typedef void (*vkd_copy_fn)(void *dst, const void *src, size_t n);
+int vkd_host_copy(VkCommandBuffer cb, void *dst, const void *src, size_t n, vkd_copy_fn fn);
 // ---------- Thunks: deferred buffers into the ring, everything else to the driver ----------
 // Scalar commands: up to 6 arguments, each stored in an 8-byte word
 #define TH0(name, ID) static VKAPI_ATTR void VKAPI_CALL t_##name(VkCommandBuffer cb) { if (!deferred(cb)) { R.name(cb); return; } \
@@ -351,6 +356,7 @@ static void run(uint32_t id, uint8_t *p) {
         ri.pColorAttachments = ri.colorAttachmentCount ? ca : NULL; ri.pDepthAttachment = ri.pDepthAttachment ? d : NULL; ri.pStencilAttachment = ri.pStencilAttachment ? s : NULL;
         R.vkCmdBeginRendering(cb, &ri); break; }
     case D_END_RENDERING: R.vkCmdEndRendering(cb); break;
+    case D_HOSTCOPY: { GET(p, void *, dst); GET(p, const void *, src); GET(p, size_t, n); GET(p, vkd_copy_fn, fn); fn(dst, src, n); break; }
     case D_BIND_PIPE: { GET(p, VkPipelineBindPoint, bp); GET(p, VkPipeline, pl); R.vkCmdBindPipeline(cb, bp, pl); break; }
     case D_SET_VP: { GET(p, uint32_t, f); GET(p, uint32_t, n); R.vkCmdSetViewport(cb, f, n, (const VkViewport *)p); break; }
     case D_SET_SC: { GET(p, uint32_t, f); GET(p, uint32_t, n); R.vkCmdSetScissor(cb, f, n, (const VkRect2D *)p); break; }
@@ -485,3 +491,9 @@ int vkd_deferred(VkCommandBuffer cb) { return g_on && deferred(cb); }
 // from the recording thread while the recorder is idle. Only the thread recording the submission may call this.
 void vkd_drain(void) { if (g_on) drain(); }
 void vkd_stats(uint64_t *calls, uint64_t *bytes_waits, uint64_t *rec_ns, uint64_t *rec_cyc) { *calls = s_calls; *bytes_waits = atomic_load(&s_waits); *rec_ns = atomic_load(&s_rec_ns); *rec_cyc = atomic_load(&s_rec_cyc); }
+int vkd_host_copy(VkCommandBuffer cb, void *dst, const void *src, size_t n, vkd_copy_fn fn) {
+    static int on = -1; if (on < 0) on = vkc_int("host_copy", 0);
+    if (!on || !g_on || !deferred(cb)) return 0;
+    uint8_t *p = d_alloc(D_HOSTCOPY, 40); PUT(p, cb); PUT(p, dst); PUT(p, src); PUT(p, n); PUT(p, fn); d_publish();
+    return 1;
+}

@@ -37,6 +37,7 @@ const vkf_info *vkf_get(int nvn_format);              // NULL for NONE, unknown 
 // conversion cannot be honoured: it gets the image's format (logged once per pair)
 VkFormat vkf_view_format(int image_nvn_format, int view_nvn_format);
 VkImageAspectFlags vkf_aspect(VkFormat f);
+VkFormat vkf_srgb_of(VkFormat f);                     // the sRGB twin of a UNORM colour format; f itself otherwise
 VkFormat vkf_unorm_of(VkFormat f);                    // the UNORM twin of an sRGB format (presentation of sRGB content); f itself otherwise
 int vkf_is_compressed(int nvn_format);
 void vkf_log_table(void);                             // one line per NVN format with its mapping on this device

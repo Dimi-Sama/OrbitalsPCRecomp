@@ -54,29 +54,34 @@ static VkPipeline g_last_pipe;   // the graphics pipeline bound last in this sub
 // ---------- Resources that live with a submission: arena chunks, descriptor pools, buffer views (returned at completion) ----------
 typedef struct rchunk { VkBuffer buf; vk_alloc mem; VkDeviceSize size, used; struct rchunk *next; } rchunk;
 typedef struct rdpool { VkDescriptorPool pool; struct rdpool *next; } rdpool;
-typedef struct { rchunk *chunks; rdpool *pools; VkBufferView *views; int nviews, cviews; int tq; } subres;   // tq: timestamp pair + 1
+typedef struct { rchunk *chunks, *rbchunks; rdpool *pools; VkBufferView *views; int nviews, cviews; int tq; uint64_t c0[6], wall; } subres;   // c0: draws, dispatches, passes, copies, tex copies, clears at its start (research: long GPU submissions)   // tq: timestamp pair + 1
 static subres g_sub;
 // GPU time: a timestamp before and after each submission's replay, read at its completion
 enum { NTQ = 256 };
 static VkQueryPool g_tqp; static uint32_t g_tq_next; static _Atomic uint64_t g_gpu_ns, g_gpu_subs;
-static rchunk *g_free_chunks; static rdpool *g_free_pools; static SRWLOCK g_free_lk = SRWLOCK_INIT;
+static rchunk *g_free_chunks, *g_free_rbchunks; static rdpool *g_free_pools; static SRWLOCK g_free_lk = SRWLOCK_INIT;
 
 static void subres_done(void *arg) {
     subres *r = arg;
     uint64_t t[2];
     if (r->tq && vkGetQueryPoolResults(g_vk.dev, g_tqp, 2 * (uint32_t)(r->tq - 1), 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && t[1] >= t[0]) {
-        atomic_fetch_add(&g_gpu_ns, (uint64_t)((double)(t[1] - t[0]) * g_vk.props.limits.timestampPeriod)); atomic_fetch_add(&g_gpu_subs, 1);
+        uint64_t ns = (uint64_t)((double)(t[1] - t[0]) * g_vk.props.limits.timestampPeriod);
+        atomic_fetch_add(&g_gpu_ns, ns); atomic_fetch_add(&g_gpu_subs, 1);
+        static int lim = -1; if (lim < 0) lim = vkc_int("long_sub_ms", 100);   // research/extreme-performance: what a long GPU submission held
+        static int nl; if (lim && ns > (uint64_t)lim * 1000000 && nl++ < 2000) VKLOG("long GPU submission: %.1f ms on the GPU: %llu draws, %llu dispatches, %llu passes, %llu buffer copies, %llu texture copies, %llu clears (recorded over %.1f ms)",
+            ns / 1e6, (unsigned long long)r->c0[0], (unsigned long long)r->c0[1], (unsigned long long)r->c0[2], (unsigned long long)r->c0[3], (unsigned long long)r->c0[4], (unsigned long long)r->c0[5], r->wall / 1e6);
     }
     AcquireSRWLockExclusive(&g_free_lk);
     while (r->chunks) { rchunk *c = r->chunks; r->chunks = c->next; c->next = g_free_chunks; g_free_chunks = c; }
+    while (r->rbchunks) { rchunk *c = r->rbchunks; r->rbchunks = c->next; c->next = g_free_rbchunks; g_free_rbchunks = c; }
     while (r->pools) { rdpool *p = r->pools; r->pools = p->next; p->next = g_free_pools; g_free_pools = p; }
     ReleaseSRWLockExclusive(&g_free_lk);
     for (int i = 0; i < r->nviews; i++) vkDestroyBufferView(g_vk.dev, r->views[i], NULL);
     free(r->views); free(r);
 }
-static rchunk *chunk_take(VkDeviceSize need) {
+static rchunk *chunk_take_(VkDeviceSize need, int rb) {
     AcquireSRWLockExclusive(&g_free_lk);
-    rchunk **pp = &g_free_chunks; while (*pp && (*pp)->size < need) pp = &(*pp)->next;
+    rchunk **pp = rb ? &g_free_rbchunks : &g_free_chunks; while (*pp && (*pp)->size < need) pp = &(*pp)->next;
     rchunk *c = *pp; if (c) *pp = c->next;
     ReleaseSRWLockExclusive(&g_free_lk);
     if (c) { c->used = 0; return c; }
@@ -85,11 +90,14 @@ static rchunk *chunk_take(VkDeviceSize need) {
                               VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL};
     if (vkCreateBuffer(g_vk.dev, &bci, NULL, &c->buf) != VK_SUCCESS) { free(c); return NULL; }
     VkMemoryRequirements mr; vkGetBufferMemoryRequirements(g_vk.dev, c->buf, &mr);
-    if (vk_alloc_mem(&mr, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0, &c->mem)) { vkDestroyBuffer(g_vk.dev, c->buf, NULL); free(c); return NULL; }
+    // rb: the CPU reads it back (texture mirrors): cached memory first. Without HOST_CACHED (write-combined on RADV) the mirror's 16-byte reads ran at ~22 MB/s
+    if ((!rb || vk_alloc_mem(&mr, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0, &c->mem)) &&
+        vk_alloc_mem(&mr, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0, &c->mem)) { vkDestroyBuffer(g_vk.dev, c->buf, NULL); free(c); return NULL; }
     vkBindBufferMemory(g_vk.dev, c->buf, c->mem.mem, c->mem.off);
-    vk_name((uint64_t)c->buf, VK_OBJECT_TYPE_BUFFER, "replay arena");
+    vk_name((uint64_t)c->buf, VK_OBJECT_TYPE_BUFFER, rb ? "replay readback arena" : "replay arena");
     return c;
 }
+static rchunk *chunk_take(VkDeviceSize need) { return chunk_take_(need, 0); }
 // Host-visible memory the GPU reads in this submission (driver segments, expanded indices, copies of unaligned ranges)
 static void *arena(VkDeviceSize n, VkDeviceSize align, VkBuffer *buf, VkDeviceSize *off) {
     if (!align) align = 16;
@@ -97,6 +105,20 @@ static void *arena(VkDeviceSize n, VkDeviceSize align, VkBuffer *buf, VkDeviceSi
     if (!c || (c->used + align - 1) / align * align + n > c->size) {
         if (!(c = chunk_take(n))) { RED_ONCE(1, "replay arena: no host memory"); return NULL; }
         c->next = g_sub.chunks; g_sub.chunks = c;
+    }
+    VkDeviceSize o = (c->used + align - 1) / align * align;
+    c->used = o + n; *buf = c->buf; *off = o;
+    return (uint8_t *)c->mem.map + o;
+}
+// research/extreme-performance: host memory the GPU writes and the CPU reads back in this submission's completion (texture mirrors), cached
+static void *arena_rb(VkDeviceSize n, VkDeviceSize align, VkBuffer *buf, VkDeviceSize *off) {
+    static int on = -1; if (on < 0) on = vkc_int("rb_cached", 1);
+    if (!on) return arena(n, align, buf, off);
+    if (!align) align = 16;
+    rchunk *c = g_sub.rbchunks;
+    if (!c || (c->used + align - 1) / align * align + n > c->size) {
+        if (!(c = chunk_take_(n, 1))) { RED_ONCE(131, "replay readback arena: no host memory"); return NULL; }
+        c->next = g_sub.rbchunks; g_sub.rbchunks = c;
     }
     VkDeviceSize o = (c->used + align - 1) / align * align;
     c->used = o + n; *buf = c->buf; *off = o;
@@ -217,6 +239,7 @@ static void pass_end_at(int line);
 #define PASS_END() pass_end_at(__LINE__)
 static int g_rt_unbound, g_rt_applying; static void rt_unbind_apply(void);   // rt_unbind_keep (set_rt): an unbind waiting for the next bind
 static void ubk_flush(VkCommandBuffer cb);   // ub_keep (below): the uniform updates kept inside a pass, written at its end
+static _Thread_local int g_game_barrier; static _Atomic uint64_t g_pb_skipped;   // pass_barrier=2: nvnCommandBufferBarrier seen since the last pass barrier; barriers left out
 static void barrier_all(VkCommandBuffer cb) {
     vk_mem_barrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
     g_st.barriers++;
@@ -509,7 +532,12 @@ static int pass_begin(void) {
         RED_ONCE(12, "attachment-less pass at the viewport's size %ux%u (nvn_mtl.m bare_dims)", w, h);
     }
     VkCommandBuffer cb = vks_cb();
-    if (vkc_int("pass_barrier", 1)) barrier_all(cb);   // NXRT_VK_PASS_BARRIER=0: measurement only (the cost of the barrier at each pass; wrong pictures possible)
+    // NXRT_VK_PASS_BARRIER=0: measurement only (the cost of the barrier at each pass; wrong pictures possible). 2 (research/xperf-phase4): the barrier only
+    // when something other than passes was recorded since the last one (vk_fn.c vkf_worked), the command buffer changed, or the game's barrier came
+    { int pb = vkc_int("pass_barrier", 1); extern _Thread_local int vkf_worked; static _Thread_local VkCommandBuffer last_cb;
+      if (pb == 2 && !vkf_worked && !g_game_barrier && cb == last_cb) g_pb_skipped++;
+      else if (pb) { barrier_all(cb); vkf_worked = 0; g_game_barrier = 0; }
+      last_cb = cb; }
     VkRenderingAttachmentInfo ca[8], da = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO}, sa;
     for (int i = 0; i < P.ncolor; i++)
         ca[i] = (VkRenderingAttachmentInfo){VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, P.cv[i], VK_IMAGE_LAYOUT_GENERAL, 0, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED,
@@ -2199,7 +2227,7 @@ static void mirror_readback(VkCommandBuffer cb, vkt_image *im, const tex_t *t, u
     }
     int volume = im->vtype == VK_IMAGE_VIEW_TYPE_3D;
     size_t row = (size_t)((r->width + fi->bw - 1) / fi->bw) * fi->bpb, img = row * (size_t)((r->height + fi->bh - 1) / fi->bh);
-    VkBuffer b; VkDeviceSize o; uint8_t *p = arena(img * nz, 16, &b, &o);
+    VkBuffer b; VkDeviceSize o; uint8_t *p = arena_rb(img * nz, 16, &b, &o);
     if (!p) return;
     barrier_all(cb);   // the copy's writes first
     VkImageLayout l = xfer_in(cb, im, 0);
@@ -2613,7 +2641,7 @@ static int walk(const uint8_t *p, int depth, uint64_t *budget, const uint8_t **s
         case OP_DRAW: { rt_unbind_apply(); PH0(); p_draw t; draw(draw_rec(a, h.size, &t), NULL); PH1(PH_DRAW); break; }
         case OP_DRAW_IDX: { rt_unbind_apply(); PH0(); p_draw_idx t; draw(NULL, draw_idx_rec(a, h.size, &t)); PH1(PH_DRAW); break; }
         case OP_DISPATCH: { PH0(); dispatch((const p_dispatch *)a); PH1(PH_DISP); } maybe_split(); break;
-        case OP_BARRIER: PASS_END(); g_st.barriers++; break;
+        case OP_BARRIER: PASS_END(); g_st.barriers++; g_game_barrier = 1; break;
         case OP_COPY_B2T: copy_b2t((const p_copy_b2t *)a); break;
         case OP_COPY_T2B: copy_t2b((const p_copy_b2t *)a); break;
         case OP_COPY_T2T: copy_t2t((const p_copy_t2t *)a); break;
@@ -2726,12 +2754,17 @@ static void sub_open_rest(void) {
     ballast_touch(vks_cb());
     gt_mark(vks_cb(), 's', 0, 0, 0, "start");
     if (g_tqp) { uint32_t q = g_tq_next++ % NTQ; vkCmdResetQueryPool(vks_cb(), g_tqp, 2 * q, 2); vkCmdWriteTimestamp2(vks_cb(), VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, g_tqp, 2 * q); g_sub.tq = (int)q + 1; }
+    g_sub.c0[0] = g_st.draws; g_sub.c0[1] = g_st.dispatches; g_sub.c0[2] = g_st.passes; g_sub.c0[3] = g_st.copies; g_sub.c0[4] = g_st.tex_copies; g_sub.c0[5] = g_st.clears; g_sub.wall = now_ns();
 }
 static void split_now(void);
 static void maybe_split(void) {
-    if (!g_split_ms || (P.open && !g_rt_unbound)) return;
+    // research/xperf-phase4 split_in_pass=1: an open pass no longer holds the split back. With rt_unbind_keep the ~270 per-light passes are one, and the
+    // GPU got that whole run of lights only at its end (later start, the game waiting on its fence): the pass now ends at the split and reopens after it
+    static int sip = -1; if (sip < 0) sip = vkc_int("split_in_pass", 0);
+    if (!g_split_ms || (P.open && !g_rt_unbound && !sip)) return;
     uint64_t now = now_ns(); if (now - g_split_t < (uint64_t)g_split_ms * 1000000) return;
     if (g_rt_unbound) rt_unbind_apply();   // rt_unbind_keep: the GPU gets the work recorded so far as before; the merge goes on after the split
+    if (P.open) PASS_END();
     split_now();
 }
 static void split_now_(void);
@@ -2743,6 +2776,7 @@ static void split_now_(void) {   // what is recorded so far goes to the GPU, rec
     vkf_args_flush(vks_cb());
     gt_mark(vks_cb(), 'e', 0, 0, 0, "split");
     if (g_sub.tq) vkCmdWriteTimestamp2(vks_cb(), VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, g_tqp, 2 * (uint32_t)(g_sub.tq - 1) + 1);
+    { uint64_t c1[6] = {g_st.draws, g_st.dispatches, g_st.passes, g_st.copies, g_st.tex_copies, g_st.clears}; for (int i_ = 0; i_ < 6; i_++) g_sub.c0[i_] = c1[i_] - g_sub.c0[i_]; g_sub.wall = g_sub.wall ? now_ns() - g_sub.wall : 0; }
     subres *r = malloc(sizeof *r); *r = g_sub; memset(&g_sub, 0, sizeof g_sub); vks_post_fn(subres_done, r);
     vks_split();
     P.valid = 0; P.open = 0; P.query = (query_ref){0}; g_last_pipe = VK_NULL_HANDLE; g_nwb = 0; ds_forget();
@@ -2768,6 +2802,7 @@ void vkr_sub_end(void) {
     vkf_args_flush(vks_cb());
     gt_mark(vks_cb(), 'e', 0, 0, 0, "end");
     if (g_sub.tq) vkCmdWriteTimestamp2(vks_cb(), VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, g_tqp, 2 * (uint32_t)(g_sub.tq - 1) + 1);
+    { uint64_t c1[6] = {g_st.draws, g_st.dispatches, g_st.passes, g_st.copies, g_st.tex_copies, g_st.clears}; for (int i_ = 0; i_ < 6; i_++) g_sub.c0[i_] = c1[i_] - g_sub.c0[i_]; g_sub.wall = g_sub.wall ? now_ns() - g_sub.wall : 0; }
     subres *r = malloc(sizeof *r); *r = g_sub; memset(&g_sub, 0, sizeof g_sub);
     vks_post_fn(subres_done, r);
     P.valid = 0;
@@ -2817,10 +2852,18 @@ static void rawdump_frame(uint64_t frame) {
 // A frame over 120 ms says what took the time: a stop has one cause or a few, and an average hides them
 static void slow_frame(uint64_t frame) {
     extern _Atomic uint64_t g_t_bind, g_n_bind, g_t_gpuwait; uint64_t vkt_up_ns(void);
-    static uint64_t t0, pb, pn, pw, pu, pp, pd; static int nlog; uint64_t now = now_ns(), b = atomic_load(&g_t_bind), n = atomic_load(&g_n_bind), w = atomic_load(&g_t_gpuwait), u = vkt_up_ns();
+    static uint64_t t0, pb, pn, pw, pu, pp, pd, pg; static int nlog; uint64_t now = now_ns(), b = atomic_load(&g_t_bind), n = atomic_load(&g_n_bind), w = atomic_load(&g_t_gpuwait), u = vkt_up_ns();
     vkp_stats_t ps; vkp_stats(&ps); struct { uint64_t up_ns; } ms = {vkm_up_ns()};   // not vkm_stats: it walks every pool under the lock, every frame
     static int slow_ms = -1; if (slow_ms < 0) slow_ms = vkc_int("slow_ms", 50);   // NXRT_VK_SLOW_MS: frames longer than this get a line (tools/stutter.py reads them)
     if (t0 && now - t0 > (uint64_t)slow_ms * 1000000 && nlog++ < 20000) VKLOG("slow frame %llu: %.0f ms: sparse binds %.0f ms (%llu), GPU waits %.0f ms, texture uploads %.0f ms, pipelines %.0f ms, pool copies %.0f ms", (unsigned long long)frame, (now - t0) / 1e6, (b - pb) / 1e6, (unsigned long long)(n - pn), (w - pw) / 1e6, (u - pu) / 1e6, (ps.create_ns - pp) / 1e6, (ms.up_ns - pd) / 1e6);
+    {   // research/extreme-performance: what the staging ring went through in that frame (bytes taken, full-ring waits, overflow buffers, pool bytes uploaded)
+        void vkm_slow_counters(uint64_t *, uint64_t *, uint64_t *, uint64_t *); static uint64_t qb, qw, qo, qu; uint64_t sb, sw, so, su; vkm_slow_counters(&sb, &sw, &so, &su); void vkm_lock_wait(uint64_t *, uint64_t *); static uint64_t qlw, qln; uint64_t lw_, ln_; vkm_lock_wait(&lw_, &ln_); void vkm_ps_split(uint64_t *, uint64_t *, uint64_t *, uint64_t *, uint64_t *); static uint64_t qp1, qp2, qp3, qp4, qp5; uint64_t p1_, p2_, p3_, p4_, p5_; vkm_ps_split(&p1_, &p2_, &p3_, &p4_, &p5_);
+        if (t0 && now - t0 > (uint64_t)slow_ms * 1000000 && nlog < 20000) VKLOG("slow frame %llu staging: %.1f MB taken, %llu full-ring waits, %llu overflow buffers, %.1f MB of pool pages uploaded, %llu graphics pipelines made; pool lock blocked %.1f ms in %llu waits (all threads)",
+            (unsigned long long)frame, (sb - qb) / 1048576.0, (unsigned long long)(sw - qw), (unsigned long long)(so - qo), (su - qu) / 1048576.0, (unsigned long long)(ps.graphics - pg), (lw_ - qlw) / 1e6, (unsigned long long)(ln_ - qln));
+        if (t0 && now - t0 > (uint64_t)slow_ms * 1000000 && nlog < 20000) VKLOG("slow frame %llu pool sync: protections %.1f ms (%llu calls), staging %.1f ms, guest reads %.1f ms, VirtualQuery %.1f ms",
+            (unsigned long long)frame, (p1_ - qp1) / 1e6, (unsigned long long)(p2_ - qp2), (p3_ - qp3) / 1e6, (p4_ - qp4) / 1e6, (p5_ - qp5) / 1e6);
+        qp1 = p1_; qp2 = p2_; qp3 = p3_; qp4 = p4_; qp5 = p5_;
+        qb = sb; qw = sw; qo = so; qu = su; pg = ps.graphics; qlw = lw_; qln = ln_; }
     t0 = now; pb = b; pn = n; pw = w; pu = u; pp = ps.create_ns; pd = ms.up_ns;
 }
 void vkr_frame(uint64_t frame) {
@@ -2921,8 +2964,16 @@ void vkr_frame(uint64_t frame) {
       VKLOG("replay calls per frame: dynamic state groups set %.1f, already set %.1f (dyn_dedupe); buffer views made %.1f; descriptor sets reused %.1f (set_reuse); write-backs into CPU_NO_ACCESS pools %.0f KB; memory uses %.0f (fast %.0f, synced %.0f); redundant descriptor binds skipped %.1f",
           (double)(g_n_ds_set - pset) / df, (double)(g_n_ds_skip - pskip) / df, (double)(g_n_bview - pv) / df, (double)(g_n_set_reused - preu) / df, (double)(na - pna) / 1024.0 / df, (double)(uc_ - puc) / df, (double)(uh_ - puh) / df, (double)(us_ - pus) / df, (double)(g_n_dup_set_binds - pbind) / df); puc = uc_; puh = uh_; pus = us_; pv = g_n_bview; pset = g_n_ds_set; pskip = g_n_ds_skip; preu = g_n_set_reused; pna = na; pbind = g_n_dup_set_binds; }
     { static uint64_t pc_; VKLOG("descriptor sets served again with other offsets per frame: %.1f (set_cache)", (double)(g_n_set_cached - pc_) / df); pc_ = g_n_set_cached; }
+    { extern uint64_t g_pk_n[4], g_pk_cyc; static uint64_t q[4], qc; if (vkc_int("pk_stats", 0)) { uint64_t tot = g_pk_n[0] + g_pk_n[1] + g_pk_n[2] - q[0] - q[1] - q[2];
+        VKLOG("pipeline lookups per frame (pk_stats): %.0f same as the last, %.0f recent, %.0f from the map; %.1f Mcycles in vkp_graphics", (double)(g_pk_n[0] - q[0]) / df, (double)(g_pk_n[1] - q[1]) / df, (double)(g_pk_n[2] - q[2]) / df, (double)(g_pk_cyc - qc) / df / 1e6); (void)tot;
+        memcpy(q, g_pk_n, sizeof q); qc = g_pk_cyc; } }
+    { void vkm_lock_wait(uint64_t *, uint64_t *); static uint64_t pw, pn; uint64_t w_, n_; vkm_lock_wait(&w_, &n_);
+      VKLOG("pool lock per frame: %.3f ms blocked in %.1f waits, all threads (pool_rwlock)", (double)(w_ - pw) / df / 1e6, (double)(n_ - pn) / df); pw = w_; pn = n_; }
+    { void vkt_lock_wait(uint64_t *, uint64_t *); static uint64_t pw, pn; uint64_t w_, n_; vkt_lock_wait(&w_, &n_);
+      VKLOG("texture lock per frame: %.3f ms blocked in %.1f waits, all threads (tex_rwlock)", (double)(w_ - pw) / df / 1e6, (double)(n_ - pn) / df); pw = w_; pn = n_; }
     { static uint64_t cy0, ns0; VKLOG("replay command walks per frame: %.2f M TSC cycles on the CPU, %.2f ms", (double)(g_exec_cyc - cy0) / 1e6 / df, (double)(g_exec_ns - ns0) / 1e6 / df);
       cy0 = g_exec_cyc; ns0 = g_exec_ns; }
+    { static uint64_t s0; uint64_t s = atomic_load(&g_pb_skipped); if (s - s0) VKLOG("pass barriers left out per frame: %.1f (pass_barrier=2: nothing but passes since the last one)", (double)(s - s0) / df); s0 = s; }
     { static uint64_t u0, u1; if (g_rt_unbind_kept - u0) VKLOG("target unbinds per frame: %.1f left the pass open (rt_unbind_keep), %.1f made real later", (double)(g_rt_unbind_kept - u0) / df, (double)(g_rt_unbind_real - u1) / df); u0 = g_rt_unbind_kept; u1 = g_rt_unbind_real; }
     if (g_rtw_on > 0) { static uint64_t rp[16]; char b[600]; int o = 0;
         for (int k = 1; k < 16; k++) if (g_rtw[k] - rp[k]) o += snprintf(b + o, sizeof b - o, " %s %.1f;", g_rtw_name[k], (double)(g_rtw[k] - rp[k]) / df);
@@ -2960,7 +3011,8 @@ void vkr_frame(uint64_t frame) {
                 (double)(l[0] - pl[0]) / df, (double)(l[1] - pl[1]) / df, (double)(l[2] - pl[2]) / df, (double)(l[3] - pl[3]) / df, (double)(l[4] - pl[4]) / df, (unsigned long long)l[5]);
           memcpy(pl, l, sizeof pl); }
         { uint64_t vkm_use_keymiss(void); static uint64_t pk; uint64_t km = vkm_use_keymiss();
-          VKLOG("memory uses per frame whose table slot held another range: %.0f", (double)(km - pk) / df); pk = km; }
+          uint64_t vkm_pm_hits(void); static uint64_t ppm; uint64_t pmh = vkm_pm_hits();
+          VKLOG("memory uses per frame whose table slot held another range: %.0f; answered by the page memo (page_memo): %.0f", (double)(km - pk) / df, (double)(pmh - ppm) / df); pk = km; ppm = pmh; }
         VKLOG("replay phases per frame: records %.2f ms (draws %.2f, of them descriptor sets %.2f; dispatches %.2f), commits inside submissions %.2f ms; "
               "sets: allocation %.2f, uniform buffers %.2f, storage buffers %.2f, textures and the rest %.2f, vkUpdateDescriptorSets %.2f",
               (g_ph_ns[PH_EXEC] - pp[PH_EXEC]) / k, (g_ph_ns[PH_DRAW] - pp[PH_DRAW]) / k, (g_ph_ns[PH_WSET] - pp[PH_WSET]) / k, (g_ph_ns[PH_DISP] - pp[PH_DISP]) / k, (g_ph_ns[PH_SPLIT] - pp[PH_SPLIT]) / k,

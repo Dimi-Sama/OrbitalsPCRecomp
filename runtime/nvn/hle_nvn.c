@@ -777,9 +777,12 @@ NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
     }
     return r;
 }
+// research/xperf-phase5: of the game's SyncWait time, how much waited for the translation thread (the fence's commands not yet translated)
+static _Atomic uint64_t g_sync_tr_ns, g_sync_tr_n;
 static NVNsyncWaitResult sync_wait_(const NVNsync *s, uint64_t timeout) {
     sync_t *o = (sync_t *)s;
     uint32_t kind = nvn_sync_kind(o);
+    uint64_t tr0_ = now_ns(), tr_ = 0;
     if (!kind && timeout) {
         TRS0();
         aq_translate_sync(o, timeout);   // a command buffer still queued for translation can own this fence
@@ -789,7 +792,9 @@ static NVNsyncWaitResult sync_wait_(const NVNsync *s, uint64_t timeout) {
     if (!kind) return NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
     int (*w)(uint64_t, uint64_t) = kind == 2 ? gfx_wait_acq : gfx_wait;
     uint64_t queued_value = nvn_sync_value(o), fv = queued_value;
-    if (!aq_resolve(&fv, timeout)) return NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;   // a queued submission's fence: its translation first
+    int res_ = aq_resolve(&fv, timeout);
+    tr_ = now_ns() - tr0_; if (tr_ > 50000) { atomic_fetch_add(&g_sync_tr_ns, tr_); atomic_fetch_add(&g_sync_tr_n, 1); }
+    if (!res_) return NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;   // a queued submission's fence: its translation first
     if (fv != queued_value)
         __atomic_compare_exchange_n(&o->fence, &queued_value, fv, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
     int ready;
@@ -849,7 +854,10 @@ NVN(nvnQueueGetError, NVNqueueGetErrorResult, NVNqueue *q, NVNqueueErrorInfo *in
     (void)q; if (info) memset(info, 0, sizeof *info); return NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR;
 }
 NVN(nvnQueueFlush, void, NVNqueue *q) { (void)q; }
-NVN(nvnQueueFinish, void, NVNqueue *q) { (void)q; TRS0(); aq_drain(); gfx_finish(); TRS1("nvnQueueFinish"); }
+// research: a QueueFinish over 20 ms says how long it waited for the translation and for the GPU (the loading hitches)
+NVN(nvnQueueFinish, void, NVNqueue *q) { (void)q; TRS0(); uint64_t t0 = now_ns(), qa = g_aq_tail_peek(), qd = g_aq_done_peek(); aq_drain(); uint64_t t1 = now_ns(); gfx_finish(); uint64_t t2 = now_ns(); TRS1("nvnQueueFinish");
+    if (t2 - t0 > 20000000ull) { static int n; if (n++ < 200) { char caller[160]; NxwGuestCpu *cpu = nxrt_cur_cpu(); nxrt_symbolize(cpu ? cpu->x[30] : 0, caller, sizeof caller);
+        LOG("[nvn] QueueFinish %.1f ms: translation drain %.1f ms (%llu submissions queued), GPU %.1f ms; frame %llu, caller %s", (t2 - t0) / 1e6, (t1 - t0) / 1e6, (unsigned long long)(qa - qd), (t2 - t1) / 1e6, (unsigned long long)nxrt_nvn_presents(), caller); } } }
 
 // ---------- Command buffer: record into the game's command memory, perform CPU-visible side effects at submit ----------
 #define CB(c) ((cmd_t *)(c))
@@ -1657,6 +1665,8 @@ static void frame_stats(uint64_t n, double interval_ms, uint64_t now, double que
     double r = thread_ticks_per_ns();
     if (r > 0) LOG("[nvn] submit CPU time up to frame %llu: %.2f ms a frame on the submitting thread (the rest of submit's time waited); game threads blocked in SyncWait %.2f ms a frame",
                    (unsigned long long)n, (atomic_load(&g_nvn_cyc) - g_st_cyc0) / r / 1e6 / STAT_N, (atomic_load(&g_sync_ns) - g_st_sync0) / 1e6 / STAT_N);
+    { static uint64_t p_, pn_; uint64_t a_ = atomic_load(&g_sync_tr_ns), n_ = atomic_load(&g_sync_tr_n);
+      LOG("[nvn] SyncWait on the translation (research): %.2f ms a frame in %.2f waits a frame (the fence's commands not translated yet)", (a_ - p_) / 1e6 / STAT_N, (double)(n_ - pn_) / STAT_N); p_ = a_; pn_ = n_; }
     if (aq_on()) { static uint64_t pns, pcyc; uint64_t a = atomic_load(&g_aq_ns), c = atomic_load(&g_aq_cyc);
         if (r > 0) LOG("[nvn] translation thread up to frame %llu: %.2f ms a frame translating (CPU %.2f ms)", (unsigned long long)n, (a - pns) / 1e6 / STAT_N, (c - pcyc) / r / 1e6 / STAT_N);
         pns = a; pcyc = c; }
@@ -2432,15 +2442,20 @@ static int mirror_prepare(const tex_t *t, unsigned level, unsigned layer) {   //
     dm_guest_write_prepare(t->mem + (uint64_t)layer * t->L.layer_size + lo, hi - lo);
     return 0;
 }
+_Atomic uint64_t g_mirror_prep_ns, g_mirror_write_ns, g_mirror_bytes;   // research: where mirror_land's time goes (unprotect vs block-linear write)
 int nvn_tex_mirror_b2t(const tex_t *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, const uint8_t *src, size_t row, size_t img) {
     if (!t->mem || level >= t->d.levels || r->zoffset < 0) return -1;
     // A volume mip stores all of its Z slices in a single block-linear subresource.
     int volume = t->d.target == NVN_TEXTURE_TARGET_3D;
     unsigned first = volume ? 0 : layer0 + (unsigned)r->zoffset;
     int layers = !volume && r->depth > 0 ? r->depth : 1;
+    extern uint64_t now_ns(void); uint64_t t0_ = now_ns();
     for (int i = 0; i < layers; i++) if (mirror_prepare(t, level, first + (unsigned)i)) return -1;
+    uint64_t t1_ = now_ns();
     if (volume) layer0 = 0;
-    return nvn_texio_write(t, level, layer0, r, src, row, img);
+    int rc_ = nvn_texio_write(t, level, layer0, r, src, row, img);
+    g_mirror_prep_ns += t1_ - t0_; g_mirror_write_ns += now_ns() - t1_; g_mirror_bytes += (uint64_t)img * (uint64_t)(r->depth > 0 ? r->depth : 1);
+    return rc_;
 }
 int nvn_tex_mirror_t2t(const tex_t *s, unsigned sl, unsigned ss, const NVNcopyRegion *sr, const tex_t *d, unsigned dl, unsigned ds, const NVNcopyRegion *dr) {
     int bw, bh, bpb = nvn_fmt_bpb(s->d.format, &bw, &bh), dbw, dbh, dbpb = nvn_fmt_bpb(d->d.format, &dbw, &dbh);
