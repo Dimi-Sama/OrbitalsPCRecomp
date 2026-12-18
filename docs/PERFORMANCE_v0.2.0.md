@@ -13,11 +13,11 @@ Measured on 17 and 18 December 2026, game update 1.0.5. Everything here is a mea
 | RTX 5070 Laptop, co-op, unlimited, 540p | 54.3 FPS | 63.7 FPS | **+17 %** |
 | Steam Deck, co-op, unlimited | 22.0 FPS | 28.5 FPS | **+30 %** |
 | Steam Deck, co-op, 30 FPS cap | 22.4 FPS | 27.5 FPS | **+23 %** |
-| Steam Deck, Deep Matter Caves (30 FPS cap) | 25.2 FPS | 29.5 FPS | **+17 %** |
+| Steam Deck, Deep Matter Caves (30 FPS cap) | 25.2 FPS | 29.2 FPS | **+16 %** |
 
-- **The slowest frames improve more than the average.** The laptop's 1 % low goes from 29.5 to 50.6 FPS (**+71 %**), and the Steam Deck's in the Deep Matter Caves from 9.7 to 20.9 FPS (**more than double**).
+- **The slowest frames improve more than the average.** The laptop's 1 % low goes from 29.5 to 50.6 FPS (**+71 %**), and the Steam Deck's in the Deep Matter Caves from 9.5 to 17.4 FPS (**+84 %**).
 - **The Steam Deck gains were measured at 15 W with automatic clocks.** No power limit or frequency was changed for any run.
-- **The Steam Deck does not hold 30 FPS everywhere.** Menus, cutscenes and lighter areas do. The Deep Matter Caves come close (29.5 FPS on average, but about a third of the frames are slower than 33 ms). Heavy co-op scenes, such as the hub route and the Secret Gardens, still run at 25 to 28 FPS.
+- **The Steam Deck does not hold 30 FPS everywhere.** Menus, cutscenes and lighter areas do. The Deep Matter Caves come close (29.2 FPS on average over three runs, but about 44 % of the frames are slower than 33 ms, and the share varies from 19 % to 61 % between runs). Heavy co-op scenes, such as the hub route and the Secret Gardens, still run at 25 to 28 FPS.
 - **Compiling with Clang is 40 % faster** (761 s against 1,276 s on the laptop), but the full installation takes **about the same time** as v0.1.7.5: 24 min 51 s against 24 min 48 s, because the new recompiled code takes longer to generate (see [Installation](#installation-and-recompilation)).
 
 ## How it was measured
@@ -63,12 +63,11 @@ Over a whole run, loading included, the pauses longer than one second go from 2 
 | Co-op, 30 FPS cap (2 pairs) | Average FPS | 22.4 | **27.5** | +23 % |
 | | 1 % low / 0.1 % low | 9.3 / 3.7 | **14.0 / 8.6** | +51 % / +133 % |
 | | p99 / p99.9 | 78 / 121 ms | 59 / 81 ms | |
-| Deep Matter Caves, 30 FPS cap (2 pairs) | Average FPS | 25.2 | **29.5** | +17 % |
-| | 1 % low / 0.1 % low | 9.7 / 4.7 | **20.9 / 14.9** | +115 % / +217 % |
-| | p99 / p99.9 | 69 / 155 ms | 42 / 56 ms | |
-| | Frames slower than 33.3 ms | 68 % | 36 % | |
+| Deep Matter Caves, 30 FPS cap (3 pairs, the #31 checkpoint) | Average FPS | 25.2 | **29.2** | +16 % |
+| | 1 % low / 0.1 % low | 9.5 / 4.4 | **17.4 / 11.2** | +84 % / +155 % |
+| | p99 / p99.9 | 71 / 157 ms | 45 / 109 ms | |
+| | Frames slower than 33.3 ms | 69 % | 44 % | |
 | Deep Matter Caves, unlimited (1 pair) | Average FPS | 27.9 | **37.3** | +34 % |
-| Deep Matter Caves checkpoint (#31), 30 FPS cap (1 pair) | Average FPS | 25.1 | 28.4 | +13 % |
 | Secret Gardens (#51 save), 30 FPS cap (1 pair) | Average FPS | 21.2 | 25.7 | +21 % |
 
 In the Secret Gardens both versions show pauses of 0.5 to 0.9 s in the measured window. The run used the caches built on the co-op route, so the shaders of this area were most likely translated while playing; the pauses are not specific to v0.2.0.
@@ -77,7 +76,7 @@ Over a whole co-op run (loading included) the pauses longer than 100 ms go from 
 
 **Cold caches** (no shader or pipeline cache at all, one pair, unlimited co-op): 16.5 FPS on v0.1.7.5 and 20.3 FPS on v0.2.0 in the measured window, with a similar number of long pauses on both (39 and 43 pauses over one second, about 135 s in all). Without a cache the first session is dominated by shader translation, on both versions: run **Prepare shaders** once.
 
-**Where the Steam Deck stands against 30 FPS.** The game's cap is 30 FPS. With v0.2.0 on this hardware: menus, cutscenes and light areas hold it; the Deep Matter Caves almost do; the heavy co-op hub and the Secret Gardens run at 25 to 28 FPS. In the hub route the translation thread (32 ms a frame) and the GPU (31 ms) are each near the limit of a 33 ms frame.
+**Where the Steam Deck stands against 30 FPS.** The game's cap is 30 FPS. With v0.2.0 on this hardware: menus, cutscenes and light areas hold it; the Deep Matter Caves almost do (29.2 FPS on average, with a wide spread between runs); the heavy co-op hub and the Secret Gardens run at 25 to 28 FPS. In the hub route the translation thread (32 ms a frame) and the GPU (31 ms) are each near the limit of a 33 ms frame.
 
 ## Memory and startup
 
@@ -128,7 +127,7 @@ To measure a machine, install both versions and prepare their shaders from their
 python -B tools/bench/compare_versions.py --install v0.1.7.5=<its games/Orbitals> --install v0.2.0=<its games/Orbitals> --rounds 3
 ```
 
-It prints the average FPS, the p95 and p99 frame times and the CPU and GPU times, and writes `results.json` and `results.csv`. Add the rows to `RESULTS` in `tools/release/make_benchmark_charts.py` and run it to redraw the two charts.
+It prints the average FPS, the 1 % and 0.1 % lows, the p95 and p99 frame times and the CPU and GPU times, and writes `results.json` and `results.csv`. Add the rows to `RESULTS` in `tools/release/make_benchmark_charts.py` and run it to redraw the two charts.
 
 ## Where the gains come from
 

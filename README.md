@@ -16,7 +16,7 @@ Co-op space adventure, split screen, controllers, the game's own rendering — r
 
 Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
 
-**v0.2.0 (in preparation, not released yet).** A faster game (+17 % average and +71 % on the 1 % lows on an RTX 5070 Laptop, +17 to +30 % on the Steam Deck), compiling with Clang 40 % faster, LAN co-op (experimental), automatic controller prompts, and experimental FSR / DLSS upscaling with frame generation. The game code has to be recompiled once. [What's new](#whats-new-in-020) · [Performance benchmarks](#performance-benchmarks) · [Release notes](docs/RELEASE_NOTES_v0.2.0.md) · [Changelog](CHANGELOG.md#v020--not-released-yet)
+**v0.2.0 (in preparation, not released yet).** A faster game (+17 % average and +71 % on the 1 % lows on an RTX 5070 Laptop, +16 to +30 % on the Steam Deck), compiling with Clang 40 % faster, LAN co-op (experimental), automatic controller prompts, and experimental FSR / DLSS upscaling with frame generation. The game code has to be recompiled once. [What's new](#whats-new-in-020) · [Performance benchmarks](#performance-benchmarks) · [Release notes](docs/RELEASE_NOTES_v0.2.0.md) · [Changelog](CHANGELOG.md#v020--not-released-yet)
 
 **Hotfix v0.1.7.5.** The game no longer closes itself after its window stays minimized for a few minutes (#64). Esc no longer closes the game. Quick Update is enough from v0.1.7. [Changelog](CHANGELOG.md#v0175)
 
@@ -54,7 +54,7 @@ retry with the same source, destination and compiler to reuse the compiled game.
 
 ## What's new in 0.2.0
 
-- **Faster.** The same two-player co-op scene runs at 54.3 FPS on 0.1.7.5 and 63.7 FPS on 0.2.0 on an RTX 5070 Laptop (+17 %, 540p, unlimited), with 71 % higher 1 % lows. On the Steam Deck at 15 W it gains 17 to 30 %, and the 1 % lows in the Deep Matter Caves double. The Steam Deck still dips below 30 FPS in heavy co-op scenes. [Benchmarks](#performance-benchmarks)
+- **Faster.** The same two-player co-op scene runs at 54.3 FPS on 0.1.7.5 and 63.7 FPS on 0.2.0 on an RTX 5070 Laptop (+17 %, 540p, unlimited), with 71 % higher 1 % lows. On the Steam Deck at 15 W it gains 16 to 30 %, and the 1 % lows in the Deep Matter Caves rise by 84 %. The Steam Deck still dips below 30 FPS in heavy co-op scenes. [Benchmarks](#performance-benchmarks)
 - **Recompiling is faster with Clang.** Clang (Zig) is the default compiler for the game code and compiles 40 % faster than GCC did; the complete installation takes about the same time as before (about 25 minutes on a recent laptop). **Optimize now** on the title screen replaces a manual step.
 - **Controllers follow your pad.** The prompts follow player 1's controller (PlayStation, Xbox, Nintendo). A more natural keyboard and mouse layout. Hold L + R + Plus + Minus for 3 seconds to quit with a controller.
 - **FSR temporal and DLSS (experimental).** Rebuild the picture from the game's depth and motion, with Quality / Balanced / Performance. Switch them live in F10. Setup downloads AMD's and NVIDIA's files from their own repositories, offers them when you pick FSR or DLSS without them, and builds FSR 4 for Linux on your PC. [Upscaling guide](docs/UPSCALING_AND_FRAME_GENERATION.md)
@@ -74,7 +74,7 @@ The same two-player co-op scenes on v0.1.7.5 and v0.2.0, each installed from scr
 | RTX 5070 Laptop — Co-op Unlimited | 54.3 FPS | 63.7 FPS | **+17 %** |
 | Steam Deck — Co-op Unlimited | 22.0 FPS | 28.5 FPS | **+30 %** |
 | Steam Deck — Co-op 30 FPS cap | 22.4 FPS | 27.5 FPS | **+23 %** |
-| Steam Deck — Deep Matter Caves (30 FPS cap) | 25.2 FPS | 29.5 FPS | **+17 %** |
+| Steam Deck — Deep Matter Caves (30 FPS cap) | 25.2 FPS | 29.2 FPS | **+16 %** |
 
 ![Average frame rate, v0.1.7.5 and v0.2.0](docs/images/benchmark-fps.svg)
 
@@ -83,14 +83,14 @@ The slowest frames improve even more, which is what you feel as hitches:
 ![1 % low frame rate, v0.1.7.5 and v0.2.0](docs/images/benchmark-lows.svg)
 
 - **+71 % on the 1 % lows of the laptop** (29.5 to 50.6 FPS). The 99th percentile frame time drops from 32.8 to 18.9 ms, and frames slower than 20 ms from 16.7 % to 0.3 %.
-- **The 1 % lows double in The Deep Matter Caves on the Steam Deck** (9.7 to 20.9 FPS), and the Deck's co-op 1 % lows rise by 51 to 54 %.
+- **The 1 % lows nearly double in The Deep Matter Caves on the Steam Deck** (9.5 to 17.4 FPS, +84 %, three runs of each version), and the Deck's co-op 1 % lows rise by 51 to 54 %.
 - **The Steam Deck gains were measured at 15 W with automatic clocks.** No power limit and no frequency was changed.
 - **Clang compiles the game code 40 % faster** (761 s against 1,276 s), and **the complete installation takes about the same time**: 24 min 51 s against 24 min 48 s on the same laptop, because the recompiled code that makes the game faster takes longer to generate.
 
 **Test conditions.** Game update 1.0.5. Laptop: i7-14650HX, RTX 5070 Laptop, 32 GB, Windows 11, **540p internal 3D resolution**, frame rate unlocked, three runs of each version. Steam Deck: OLED, SteamOS, handheld, 540p internal 3D resolution, **15 W with automatic clocks**, interleaved runs with the order swapped each round. *Unlimited* is the launcher's "Unlocked frame rate (benchmark)" mode; *30 FPS cap* is the game's own pacing. Shader caches were warm. FSR, DLSS, frame generation and LAN were off. The charts and every figure come from these measurements only.
 
 > [!NOTE]
-> **The Steam Deck does not hold 30 FPS everywhere.** Menus, cutscenes and lighter areas do, and the Deep Matter Caves come close (29.5 FPS on average, with about a third of the frames slower than 33 ms). Heavy co-op scenes such as the hub route and the Secret Gardens still run at 25 to 28 FPS.
+> **The Steam Deck does not hold 30 FPS everywhere.** Menus, cutscenes and lighter areas do, and the Deep Matter Caves come close (29.2 FPS on average over three runs, with about 44 % of the frames slower than 33 ms and a wide spread from run to run). Heavy co-op scenes such as the hub route and the Secret Gardens still run at 25 to 28 FPS.
 
 Measurements on an RTX 5080 and an RX 9070 XT will be added here once they have been made on both versions. Until then they are listed as "not measured" in [the full benchmark report](docs/PERFORMANCE_v0.2.0.md), which also gives the frame-time percentiles, memory use, startup, cold-cache runs and the installation times step by step.
 
@@ -333,7 +333,7 @@ After setup, **Play** starts the selected installation. Both frontends can pass 
 | Online play | no | no | no |
 
 Performance varies by scene, hardware and settings. In v0.2.0's scripted co-op scene an RTX 5070 Laptop runs at 63.7 FPS at 540p with the frame rate
-unlocked (54.3 FPS on v0.1.7.5), and a Steam Deck at 15 W reaches 27.5 to 29.5 FPS under the game's 30 FPS cap
+unlocked (54.3 FPS on v0.1.7.5), and a Steam Deck at 15 W reaches 27.5 to 29.2 FPS under the game's 30 FPS cap
 ([benchmarks](#performance-benchmarks)). Demanding co-op on the Steam Deck can still dip below 30 FPS and have audio gaps.
 
 [Rendering checks by GPU](GRAPHICS_ACCURACY.md)

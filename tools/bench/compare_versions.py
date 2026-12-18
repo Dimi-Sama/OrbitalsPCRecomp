@@ -147,7 +147,10 @@ def metrics(run, start, end):
     tr = samples(r"^\[\s*([\d.]+)\] \[nvn\] translation thread up to frame \d+: [\d.]+ ms a frame translating \(CPU ([\d.]+) ms\)")
     pc = statistics.quantiles(iv, n=100, method="inclusive")
     med = lambda v: round(statistics.median(v), 2) if v else None
-    return {"fps": round(1000 / statistics.mean(iv), 2), "p95_ms": round(pc[94], 2), "p99_ms": round(pc[98], 2),
+    slow = sorted(iv, reverse=True)
+    low = lambda frac: round(1000 / statistics.mean(slow[:max(1, int(len(slow) * frac))]), 2)   # FPS of the mean of the slowest share of intervals
+    return {"fps": round(1000 / statistics.mean(iv), 2), "low1_fps": low(.01), "low01_fps": low(.001),
+            "p95_ms": round(pc[94], 2), "p99_ms": round(pc[98], 2),
             "over_20ms_pct": round(100 * sum(x > 20 for x in iv) / len(iv), 2), "gpu_ms": med(gpu),
             "translation_cpu_ms": med(tr), "draws": med(draws)}
 
@@ -204,7 +207,7 @@ def main():
         except Exception as e:
             print(f"  failed: {e}", flush=True)
             continue
-        print(f"  {m['fps']} FPS, p99 {m['p99_ms']} ms, GPU {m['gpu_ms']} ms, translation {m['translation_cpu_ms']} ms, draws {m['draws']}", flush=True)
+        print(f"  {m['fps']} FPS (1% low {m['low1_fps']}), p99 {m['p99_ms']} ms, GPU {m['gpu_ms']} ms, translation {m['translation_cpu_ms']} ms, draws {m['draws']}", flush=True)
         if not warm:
             rows.append({"version": label, "round": i + 1, **m})
         safe_rmtree(run)
@@ -215,14 +218,14 @@ def main():
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader(); w.writerows(rows)
     base = None
-    print("\nversion              FPS    p95 ms  p99 ms  >20ms %  GPU ms  translate ms")
+    print("\nversion              FPS  1% low 0.1% low  p95 ms  p99 ms  >20ms %  GPU ms  translate ms")
     for label, _ in installs:
         r = [x for x in rows if x["version"] == label]
         if not r:
             continue
         mm = lambda k: statistics.median(x[k] for x in r if x[k] is not None) if any(x[k] is not None for x in r) else float("nan")
         fps = mm("fps"); base = base or fps
-        print(f"{label:<20} {fps:6.1f} {mm('p95_ms'):7.1f} {mm('p99_ms'):7.1f} {mm('over_20ms_pct'):8.1f} {mm('gpu_ms'):7.1f} {mm('translation_cpu_ms'):10.1f}   x{fps / base:.2f}  ({len(r)} runs)")
+        print(f"{label:<20} {fps:6.1f} {mm('low1_fps'):7.1f} {mm('low01_fps'):8.1f} {mm('p95_ms'):7.1f} {mm('p99_ms'):7.1f} {mm('over_20ms_pct'):8.1f} {mm('gpu_ms'):7.1f} {mm('translation_cpu_ms'):10.1f}   x{fps / base:.2f}  ({len(r)} runs)")
     print(f"\nresults in {a.out.resolve()}")
 
 

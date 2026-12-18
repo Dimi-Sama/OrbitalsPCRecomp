@@ -24,7 +24,7 @@ RESULTS = [
     ('RTX 5070 Laptop', 'co-op, unlimited, 540p', (54.3, 63.7, 17), (29.5, 50.6, 71)),
     ('Steam Deck', 'co-op, unlimited, 15 W', (22.0, 28.5, 30), (9.4, 14.6, 54)),
     ('Steam Deck', 'co-op, 30 FPS cap, 15 W', (22.4, 27.5, 23), (9.3, 14.0, 51)),
-    ('Steam Deck', 'Deep Matter Caves, 30 FPS cap, 15 W', (25.2, 29.5, 17), (9.7, 20.9, 115)),
+    ('Steam Deck', 'Deep Matter Caves, 30 FPS cap, 15 W, 3 runs', (25.2, 29.2, 16), (9.5, 17.4, 84)),
 ]
 
 

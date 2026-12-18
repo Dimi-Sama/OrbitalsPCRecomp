@@ -18,13 +18,13 @@ The same two-player co-op scenes on v0.1.7.5 and v0.2.0, each installed from scr
 | RTX 5070 Laptop — Co-op Unlimited | 54.3 FPS | 63.7 FPS | **+17 %** |
 | Steam Deck — Co-op Unlimited | 22.0 FPS | 28.5 FPS | **+30 %** |
 | Steam Deck — Co-op 30 FPS cap | 22.4 FPS | 27.5 FPS | **+23 %** |
-| Steam Deck — Deep Matter Caves (30 FPS cap) | 25.2 FPS | 29.5 FPS | **+17 %** |
+| Steam Deck — Deep Matter Caves (30 FPS cap) | 25.2 FPS | 29.2 FPS | **+16 %** |
 
 ![Average frame rate, v0.1.7.5 and v0.2.0](images/benchmark-fps.svg)
 
 ![1 % low frame rate, v0.1.7.5 and v0.2.0](images/benchmark-lows.svg)
 
-- **1 % lows: +71 % on the laptop** (29.5 to 50.6 FPS), and **doubled in the Deep Matter Caves on the Steam Deck** (9.7 to 20.9 FPS). On the laptop the 99th percentile frame time falls from 32.8 to 18.9 ms.
+- **1 % lows: +71 % on the laptop** (29.5 to 50.6 FPS), and **+84 % in the Deep Matter Caves on the Steam Deck** (9.5 to 17.4 FPS). On the laptop the 99th percentile frame time falls from 32.8 to 18.9 ms.
 - **The Steam Deck gains were measured at 15 W with automatic clocks.**
 - **Clang compiles the game code 40 % faster** (761 s against 1,276 s). **The complete installation takes about the same time as v0.1.7.5**: 24 min 51 s against 24 min 48 s on the laptop.
 - **Test conditions.** Laptop: i7-14650HX, RTX 5070 Laptop, Windows 11, **540p** internal 3D resolution, frame rate unlocked, three runs of each version. Steam Deck OLED: handheld, 540p, 15 W, automatic clocks, interleaved runs. Warm shader caches. FSR, DLSS, frame generation and LAN off.
