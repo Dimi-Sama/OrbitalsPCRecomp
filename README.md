@@ -3,7 +3,7 @@
 **Liftoff is a native PC port of *Orbitals* for Windows and Linux / Steam Deck, made by static recompilation.**
 Co-op space adventure, split screen, controllers, the game's own rendering — running natively on Vulkan, built on your PC from your own copy.
 
-**Experimental LAN co-op (Windows and Linux / SteamOS)** · [Build, connect two PCs and test the Smooth profile](docs/NATIVE_LAN.md). Each PC runs its own copy. Start it from Liftoff's **LAN CO-OP** page: RecompLauncher and Quiver do not offer LAN. Ordinary offline and local play keep LAN disabled.
+**Experimental LAN co-op (Windows and Linux / SteamOS)** · [Build, connect two PCs and test the Smooth profile](docs/NATIVE_LAN.md). Each PC runs its own copy. Liftoff's **LAN CO-OP** page links two PCs (host or join, the other PC's IPv4 address, a shared key); lobby discovery, synchronised loading and cutscenes and the Smooth profile are in the command-line LAN launcher. RecompLauncher and Quiver do not offer LAN. Ordinary offline and local play keep LAN disabled.
 
 **[v0.1.7.5 hotfix](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases/tag/v0.1.7.5)** · [Getting started](#getting-started) · [Release notes](docs/RELEASE_NOTES_v0.1.7.md) · [RecompLauncher and Quiver](#recomplauncher-and-quiver) · [Public releases](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases)
 
@@ -59,7 +59,7 @@ retry with the same source, destination and compiler to reuse the compiled game.
 - **Controllers follow your pad.** The prompts follow player 1's controller (PlayStation, Xbox, Nintendo). A more natural keyboard and mouse layout. Hold L + R + Plus + Minus for 3 seconds to quit with a controller.
 - **FSR temporal and DLSS (experimental).** Rebuild the picture from the game's depth and motion, with Quality / Balanced / Performance. Switch them live in F10. Setup downloads AMD's and NVIDIA's files from their own repositories, offers them when you pick FSR or DLSS without them, and builds FSR 4 for Linux on your PC. [Upscaling guide](docs/UPSCALING_AND_FRAME_GENERATION.md)
 - **Frame generation (experimental).** AMD or NVIDIA on Windows, Liftoff's own interpolation on any GPU. The FPS counter counts the pictures it shows.
-- **LAN co-op (experimental, Windows and Linux / SteamOS).** Lobby discovery, synchronised loading and story cutscenes, Smooth frame pacing. It starts from Liftoff only, not from RecompLauncher or Quiver. [Build, connect two PCs and test the Smooth profile](docs/NATIVE_LAN.md).
+- **LAN co-op (experimental, Windows and Linux / SteamOS).** Two PCs, one copy of the game each. **Liftoff's LAN CO-OP page** links them: Host or Join, the other PC's private IPv4 address and a shared session key, then Play Local on both title screens and the game's own lobby shows Play Online. **The command-line LAN launcher** (`tools/native_lan`) adds lobby discovery with a pairing code, synchronised loading and story cutscenes, the Smooth frame profile and 16:10 output. Neither starts from RecompLauncher or Quiver. [Build, connect two PCs and test the Smooth profile](docs/NATIVE_LAN.md).
 - **Linux and Steam Deck.** The F10 menu has the same rows as on Windows, FSR 4 is built on your PC from AMD's own library, Liftoff's own frame interpolation runs on any GPU, and the half-second freezes the Steam Deck had when a co-op area loaded are fixed.
 - **Two advanced switches.** **Settings → General → Diagnostics** can turn off the new colour compression formats (DCC) and the barrier-saving render passes, for a driver that dislikes them. Both are on by default.
 

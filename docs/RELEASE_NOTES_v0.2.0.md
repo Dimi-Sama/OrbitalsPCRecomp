@@ -47,7 +47,7 @@ Where it comes from:
 | Upscaling (experimental) | FSR temporal (AMD FSR 3.1 / 4.1.2) and DLSS, with Quality / Balanced / Performance, switchable in the F10 menu. |
 | Frame generation (experimental) | AMD or NVIDIA frame generation on Windows, and Liftoff's own interpolation on any GPU and on Linux. The FPS counter counts the generated pictures. |
 | Linux | FSR 4 is built on your PC from AMD's own DLL. The F10 menu has the same rows as on Windows. |
-| **LAN co-op (experimental)** | Two PCs on the same network, Windows or Linux/SteamOS: lobby discovery, synchronised loading and story cutscenes, Smooth frame pacing ([NATIVE_LAN.md](NATIVE_LAN.md)). Started from Liftoff's **LAN CO-OP** page only: RecompLauncher and Quiver don't offer it. It's experimental: expect rough edges and please report them. |
+| **LAN co-op (experimental)** | Two PCs on the same network, Windows or Linux/SteamOS ([NATIVE_LAN.md](NATIVE_LAN.md)). Liftoff's **LAN CO-OP** page links them (host or join, the other PC's IPv4 address, a shared key). The command-line LAN launcher adds lobby discovery, synchronised loading and story cutscenes and the Smooth frame profile. RecompLauncher and Quiver don't offer LAN. It's experimental: expect rough edges and please report them. |
 
 ## Fixed
 
@@ -64,7 +64,7 @@ Where it comes from:
 - **Steam Deck:** heavy co-op scenes still run below 30 FPS: 25 to 28 FPS in the hub route and the Secret Gardens at 15 W. Menus, cutscenes and lighter areas hold 30, and the Deep Matter Caves come close.
 - **Audio** can fall behind or crackle on the Steam Deck when the frame rate drops ([#36](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/36), [#75](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/75)).
 - **Upscaling and frame generation are experimental.** DLSS on Linux hasn't been run on an NVIDIA card by us, and AMD's frame interpolation on Linux crashes RADV on the Steam Deck (Liftoff's own interpolation works).
-- **LAN co-op is experimental, and it starts only from Liftoff** (the **LAN CO-OP** page). RecompLauncher and Quiver start the game without LAN.
+- **LAN co-op is experimental.** Liftoff's **LAN CO-OP** page only links the two PCs; the synchronised loading and cutscenes, the lobby discovery and the Smooth profile need the command-line LAN launcher. RecompLauncher and Quiver start the game without LAN.
 - **Ten of the game's shaders** can't be translated yet ("10 failed" in Prepare shaders), on every PC. The game runs without them.
 - Heavy co-op scenes can stay below 60 FPS on fast CPUs: the translation thread is the limit.
 
@@ -117,6 +117,6 @@ Your saves, profiles and settings carry over from v0.1.7.x.
 
 **Upscaling and frame generation (experimental):** FSR 3.1 / 4.1.2, DLSS, AMD / NVIDIA / Liftoff frame generation, upscaler quality setting, F10 row, vendor file download with SHA-256 pinning, and FSR 4 built on Linux.
 
-**LAN co-op (experimental):** Windows and Linux, lobby, loading and cutscene sync, Smooth pacing, 16:10 output, and the end-of-session fix for a second session.
+**LAN co-op (experimental):** Windows and Linux. Liftoff's LAN CO-OP page; the command-line launcher with lobby discovery, loading and cutscene sync, Smooth pacing and 16:10 output; and the end-of-session fix for a second session.
 
 **Fixes:** #65 Intel pipeline cache, #8 ultrawide movie end, `scene_resolution` from 270 to 1080, the Linux crash report names the library and offset.

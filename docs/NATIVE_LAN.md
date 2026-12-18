@@ -25,7 +25,7 @@ Liftoff uses **SwitchRecomp by MZ Labs**. Each PC runs its own game and exchange
 
 ## Start LAN co-op in Liftoff
 
-LAN co-op starts from Liftoff only. RecompLauncher and Quiver start the game without a LAN session (their manifest has no LAN setting).
+Liftoff's **LAN CO-OP** page only links the two PCs: it gives each game its role, the other PC's address and a shared key. It does not run the lobby discovery, and it does not turn on the synchronised loading and cutscenes (`SWR_LAN_SYNC`, `SWR_LAN_WAIT_WORLD`) or the Smooth frame profile: those belong to the command-line launcher described below (`launch.py menu --frames smooth --wait-world`, `Orbitals LAN.cmd`). RecompLauncher and Quiver start the game without a LAN session (their manifest has no LAN setting).
 
 Set up the full Orbitals 1.0.5 build in Liftoff on both PCs. If you have time, prepare shaders on each PC before starting the session.
 
