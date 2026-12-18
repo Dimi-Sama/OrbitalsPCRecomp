@@ -52,7 +52,7 @@ It needs `NXRT_VK_UPSCALE=fsr` or `dlss` too: the upscaler's step produces the d
   `build_fg_linux.py` into `libliftoff_fg.so`, next to the executable (or in `NXRT_VK_FSR_DIR`). The launcher picks it for `FSR temporal` + Frame generation when the file is in
   the game folder; otherwise `fsr` uses `native`. It uses the game's motion plus the optical flow, so it also moves what moves by itself. **State (2026-12-16)**: it builds and loads;
   on a Steam Deck (RADV) the game crashed inside the driver while the optical flow's compute pipelines were created (`vkCreateComputePipelines`, same address with and without the wave64 / 16-bit
-  permutations); not yet run on NVIDIA or on a desktop RADV.
+  permutations). **2026-12-18:** it did not work either on an RTX 5080 under Linux (reported, no log yet). Without the file in the game folder `fsr` uses `native` (Liftoff's own interpolation), which is the working choice on Linux for now.
 * **`dlss` on Linux**: NVIDIA DLSS-G through NGX (`libnvidia-ngx-dlssg.so.<version>` next to the executable, with the DLSS module above):
   NGX makes the interpolated picture and the same second swapchain image shows it; when NGX does not offer DLSS-G (an RTX 40 series
   or newer is needed) or fails, `native` is used. Not run on NVIDIA hardware yet.
