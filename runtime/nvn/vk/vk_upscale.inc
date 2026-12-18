@@ -354,6 +354,21 @@ static int fsr_view_upscale(int v, vkt_image *source, int32_t sx0, int32_t sy0, 
         static const char *last[2]; static int count[2];
         if (why) { if (last[v & 1] != why && count[v & 1]++ < 6) VKLOG("upscale %s: view %d not upscaled: %s (colour %ux%u, depth %ux%u)", dlss ? "dlss" : "fsr", v, why, source->w, source->h, c->depth ? c->depth->w : 0, c->depth ? c->depth->h : 0); last[v & 1] = why; return 0; }
     }
+    {   // A view whose size changes from one picture to the next (the split screen's divider sliding open: 128, 133, 140, 149 ... pixels wide)
+        // is left to the game's own enlargement until its size has stayed the same for UP_SETTLE pictures. The upscaler is made for one size:
+        // DLSS through NGX waits for the device to be idle, releases its feature and makes it again at each new size, and doing that every
+        // picture while the game's other threads submit work ended in a submission that never completed (bug report d7448f58, RTX 5080, Linux).
+        enum { UP_SETTLE = 10 };
+        static uint32_t seen[2][4]; static int stable[2]; static int said[2];
+        uint32_t now4[4] = {sw, sh, w, h};
+        int k2 = v & 1;
+        if (memcmp(seen[k2], now4, sizeof now4)) { memcpy(seen[k2], now4, sizeof now4); stable[k2] = 0; }
+        else if (stable[k2] < 1000000) stable[k2]++;
+        if (stable[k2] < UP_SETTLE) {
+            if (said[k2]++ < 3) VKLOG("upscale %s: view %d not upscaled: its size is still changing (%ux%u -> %ux%u): the game's own enlargement is used until it settles", dlss ? "dlss" : "fsr", v, sw, sh, w, h);
+            return 0;
+        }
+    }
     up_fsr_view *u = fsr_view(v, source->w, source->h, target->w, target->h, !dlss);
     if (!u) return 0;
     VkImageView dview = fsr_depth_view(u, c->depth);

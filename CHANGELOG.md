@@ -22,6 +22,13 @@ The big update after v0.1.7: LAN co-op, a faster translation of the game's graph
 
 ## Release candidates of v0.2.0
 
+## v0.2.0-rc6 — Release Candidate
+
+Same as rc5 (below), plus:
+
+- **DLSS and FSR temporal: a view whose size changes from one picture to the next is left to the game's own enlargement until its size has settled** (10 pictures). When the split screen's divider slides open, a view grows by a few pixels each picture; DLSS through NGX waits for the device to be idle and makes its feature again at every size. On Linux with an NVIDIA RTX 5080 that ended with a submission that never completed and a frozen picture (about 100 seconds into a co-op session with DLSS and frame generation). The upscaler is now made once, when the size is stable. Not verified on NVIDIA under Linux (no such card here); checked on Windows that nothing changes for steady views.
+- Documentation: Liftoff's LAN CO-OP page only links the two PCs (host or join, the other PC's address, a key); the lobby discovery, the synchronised loading and cutscenes and the Smooth profile are in the command-line LAN launcher.
+
 ## v0.2.0-rc5 — Release Candidate
 
 Same as rc4 (below), plus the work of the performance campaign. **The game code has to be recompiled once** (an rc4 module is not compatible).
