@@ -5,7 +5,7 @@ Co-op space adventure, split screen, controllers, the game's own rendering — r
 
 **Experimental LAN co-op (Windows and Linux / SteamOS)** · [Build, connect two PCs and test the Smooth profile](docs/NATIVE_LAN.md). Each PC runs its own copy. Liftoff's **LAN CO-OP** page links two PCs (host or join, the other PC's IPv4 address, a shared key); lobby discovery, synchronised loading and cutscenes and the Smooth profile are in the command-line LAN launcher. RecompLauncher and Quiver do not offer LAN. Ordinary offline and local play keep LAN disabled.
 
-**[v0.1.7.5 hotfix](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases/tag/v0.1.7.5)** · [Getting started](#getting-started) · [Release notes](docs/RELEASE_NOTES_v0.1.7.md) · [RecompLauncher and Quiver](#recomplauncher-and-quiver) · [Public releases](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases)
+**[Download v0.2.0](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases/tag/v0.2.0)** · [Getting started](#getting-started) · [Release notes](docs/RELEASE_NOTES_v0.2.0.md) · [RecompLauncher and Quiver](#recomplauncher-and-quiver) · [Public releases](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases)
 
 [![Get it on RecompLauncher](https://recomplauncher.com/assets/press/launcher/badge-dark.svg)](https://recomplauncher.com/game/orbitalspcrecomp)
 [![Verified developer on RecompStore](https://recompstore.com/assets/press/verified-dark.svg)](https://recompstore.com/dev/dimi-sama)
@@ -16,7 +16,7 @@ Co-op space adventure, split screen, controllers, the game's own rendering — r
 
 Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
 
-**v0.2.0 (in preparation, not released yet).** A faster game (+17 % average and +71 % on the 1 % lows on an RTX 5070 Laptop, +16 to +30 % on the Steam Deck), compiling with Clang 40 % faster, LAN co-op (experimental), automatic controller prompts, and experimental FSR / DLSS upscaling with frame generation. The game code has to be recompiled once. [What's new](#whats-new-in-020) · [Performance benchmarks](#performance-benchmarks) · [Release notes](docs/RELEASE_NOTES_v0.2.0.md) · [Changelog](CHANGELOG.md#v020--not-released-yet)
+**v0.2.0.** A faster game (+17 % average and +71 % on the 1 % lows on an RTX 5070 Laptop, +16 to +30 % on the Steam Deck), compiling with Clang 40 % faster, LAN co-op (experimental), automatic controller prompts, and experimental FSR / DLSS upscaling with frame generation. The game code has to be recompiled once. [What's new](#whats-new-in-020) · [Performance benchmarks](#performance-benchmarks) · [Release notes](docs/RELEASE_NOTES_v0.2.0.md) · [Changelog](CHANGELOG.md#v020--2026-12-18)
 
 **Hotfix v0.1.7.5.** The game no longer closes itself after its window stays minimized for a few minutes (#64). Esc no longer closes the game. Quick Update is enough from v0.1.7. [Changelog](CHANGELOG.md#v0175)
 

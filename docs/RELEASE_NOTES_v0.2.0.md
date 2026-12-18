@@ -1,4 +1,4 @@
-# Liftoff v0.2.0 (in preparation, not released yet)
+# Liftoff v0.2.0
 
 v0.2.0 is the big update after v0.1.7. It brings experimental LAN co-op, a much faster graphics translation (especially on the Steam Deck), game code that compiles 40 % faster with Clang (the complete installation takes about as long as before), controller prompts that follow the pad you hold, and experimental FSR / DLSS upscaling with frame generation. It supports game update **1.0.5** only.
 
@@ -57,13 +57,14 @@ Where it comes from:
 - **Check installed code** offered a full recompilation for a game module built with Clang (the default compiler since this version) even when the module was current. It now recognizes it and offers a quick update when the module is compatible.
 - DualSense pads kept Switch prompts.
 - FSR and DLSS didn't run when the game's depth buffer was larger than the view.
+- Quiver can start a session with `--data` and `--set` even when it omits `--play`.
 - The FPS counter ignored generated pictures.
 
 ## Known issues
 
 - **Steam Deck:** heavy co-op scenes still run below 30 FPS: 25 to 28 FPS in the hub route and the Secret Gardens at 15 W. Menus, cutscenes and lighter areas hold 30, and the Deep Matter Caves come close.
 - **Audio** can fall behind or crackle on the Steam Deck when the frame rate drops ([#36](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/36), [#75](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/75)).
-- **Upscaling and frame generation are experimental.** DLSS on Linux hasn't been run on an NVIDIA card by us, and AMD's frame interpolation on Linux crashes RADV on the Steam Deck (Liftoff's own interpolation works).
+- **Upscaling and frame generation are experimental.** The reported split-screen freeze with DLSS and frame generation still needs a retest on NVIDIA under Linux. AMD's frame interpolation on Linux crashes RADV on the Steam Deck and also failed on an RTX 5080. To use Liftoff's own interpolation, remove `libliftoff_fg.so` from the game folder.
 - **LAN co-op is experimental.** Liftoff's **LAN CO-OP** page only links the two PCs; the synchronised loading and cutscenes, the lobby discovery and the Smooth profile need the command-line LAN launcher. RecompLauncher and Quiver start the game without LAN.
 - **Ten of the game's shaders** can't be translated yet ("10 failed" in Prepare shaders), on every PC. The game runs without them.
 - Heavy co-op scenes can stay below 60 FPS on fast CPUs: the translation thread is the limit.

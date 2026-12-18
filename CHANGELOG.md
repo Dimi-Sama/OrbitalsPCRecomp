@@ -2,7 +2,7 @@
 
 The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
-## v0.2.0 — (not released yet)
+## v0.2.0 — 2026-12-18
 
 The big update after v0.1.7: LAN co-op, a faster translation of the game's graphics, recompiled game code that builds quicker, controllers that follow the pad you hold, and experimental temporal upscaling and frame generation. **The game code has to be recompiled once** (Liftoff offers it; saves, settings and shader caches are kept). It supports game update 1.0.5 only. The release candidates that led here are listed below it.
 
@@ -16,7 +16,7 @@ The big update after v0.1.7: LAN co-op, a faster translation of the game's graph
 
 **LAN co-op (experimental, Windows and Linux/SteamOS; not available from RecompLauncher or Quiver)**: Liftoff's LAN CO-OP page links two PCs (host or join, the other PC's IPv4 address, a session key); the command-line LAN launcher of the kit adds lobby discovery, loading and story cutscene synchronisation, the Smooth frame profile and 16:10 output ([#67](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/67), PRs #70, #71, #72; thanks to MoHazemZ).
 
-**Fixes.** A skipped movie (Hold B) shows the full width again as soon as its frames stop ([#8](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/8)); on Intel's Windows driver pipeline cache saves wait for pipeline creation ([#65](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/65)); `scene_resolution` takes any height from 270 to 1080; the Linux crash report names the library and offset.
+**Fixes.** A skipped movie (Hold B) shows the full width again as soon as its frames stop ([#8](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/8)); on Intel's Windows driver pipeline cache saves wait for pipeline creation ([#65](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/65)); `scene_resolution` takes any height from 270 to 1080; the Linux crash report names the library and offset. Quiver can start the game with `--data` and its session settings when it omits `--play`.
 
 [Release notes](docs/RELEASE_NOTES_v0.2.0.md) · [Known issues](KNOWN_ISSUES.md)
 
@@ -26,7 +26,7 @@ The big update after v0.1.7: LAN co-op, a faster translation of the game's graph
 
 Same as rc5 (below), plus:
 
-- **DLSS and FSR temporal: a view whose size changes from one picture to the next is left to the game's own enlargement until its size has settled** (10 pictures). When the split screen's divider slides open, a view grows by a few pixels each picture; DLSS through NGX waits for the device to be idle and makes its feature again at every size. On Linux with an NVIDIA RTX 5080 that ended with a submission that never completed and a frozen picture (about 100 seconds into a co-op session with DLSS and frame generation). The upscaler is now made once, when the size is stable. Not verified on NVIDIA under Linux (no such card here); checked on Windows that nothing changes for steady views.
+- **DLSS and FSR temporal: a view whose size changes from one picture to the next is left to the game's own enlargement until its size has settled** (10 pictures). When the split screen's divider slides open, a view grows by a few pixels each picture. DLSS through NGX waits for the device to be idle and makes its feature again at every size. On Linux with an NVIDIA RTX 5080 that ended with a submission that never completed and a frozen picture (about 100 seconds into a co-op session with DLSS and frame generation). The upscaler now waits for a stable view size before it runs. A retest of the reported freeze on NVIDIA under Linux is pending.
 - Documentation: Liftoff's LAN CO-OP page only links the two PCs (host or join, the other PC's address, a key); the lobby discovery, the synchronised loading and cutscenes and the Smooth profile are in the command-line LAN launcher.
 
 ## v0.2.0-rc5 — Release Candidate
