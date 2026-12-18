@@ -54,6 +54,7 @@ Where it comes from:
 - [#65](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/65): crash in Intel's Windows Vulkan driver (`igvk64.dll`) when the pipeline cache was saved while pipelines were still being created.
 - [#8](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/8): a skipped movie kept the wide picture too long on ultrawide screens.
 - Steam Deck: freezes of up to half a second when the second player joins or a co-op area loads.
+- **Check installed code** offered a full recompilation for a game module built with Clang (the default compiler since this version) even when the module was current. It now recognizes it and offers a quick update when the module is compatible.
 - DualSense pads kept Switch prompts.
 - FSR and DLSS didn't run when the game's depth buffer was larger than the view.
 - The FPS counter ignored generated pictures.

@@ -108,10 +108,14 @@ def plan(game, source=None):
             return RECOMPILE
         # Playback records more optimization hints. An existing module was built with the
         # hints in its verified manifest. A full rebuild can use newly collected hints.
+        # The options a module records depend on the compiler that built it: compare with the same one. Windows Clang: the kit's zig.
+        # Native Linux Clang: zig, wherever it was. A cross build records "gcc" without the GCC-only flags (build.py).
+        options_cc = None if cross or not module_clang(saved) else (str(cc) if cc else "zig")
         expected = sw.orbitals_inputs(exefs, romfs, saved["inputs"]["hints"],
-                                      core.WINDOWS, compiler, flags, compiler_environment=environment)
+                                      core.WINDOWS, compiler, flags, compiler_environment=environment, cc=options_cc)
         if cross:
             expected["options"]["cross_recipe"] = build.source_hash(("tools/steamdeck/cross/build.py",))
+            expected["options"]["compile"] = [flag for flag in expected["options"]["compile"] if flag not in CROSS_DROPPED_FLAGS]
         if saved["inputs"] != expected or not build.verified_module(module, saved, contract):
             return RECOMPILE
     except (AttributeError, OSError, ValueError, KeyError, subprocess.SubprocessError):
@@ -249,6 +253,10 @@ def module_clang(saved):
         return saved["inputs"]["compiler"].get("driver") == "zig-cc"
     except (KeyError, TypeError, AttributeError):
         return False
+
+
+# tools/steamdeck/cross/build.py records a cross-built module's options for "gcc" with these GCC-only flags taken out (zig cc is Clang)
+CROSS_DROPPED_FLAGS = ("-fno-gcse", "-fno-tree-pre", "-fno-tree-vrp", "-fno-thread-jumps", "-fno-schedule-insns2")
 
 
 def zig_path():

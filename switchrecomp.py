@@ -406,8 +406,10 @@ def module_identity_file(build, inputs):
     return path
 
 
-def orbitals_inputs(exefs, romfs, hints, target_win, compiler, extra_flags=(), *, compiler_environment=None):
-    cc = 'x86_64-w64-mingw32-gcc' if target_win else 'gcc'
+def orbitals_inputs(exefs, romfs, hints, target_win, compiler, extra_flags=(), *, compiler_environment=None, cc=None):
+    # cc: the compiler the options are for. The flags module_cflags records depend on it (zig's Clang gets LLVM caps, GCC loses five
+    # passes), so what is compared with a module's saved inputs has to name the compiler that built it
+    cc = cc or ('x86_64-w64-mingw32-gcc' if target_win else 'gcc')
     return {'contract': module_build.runtime_contract(), 'game': module_build.game_inputs(exefs, romfs),
             'title': 'Orbitals', 'chunk': DEFAULT_CHUNK, 'interp_only': False, 'hints': hints,
             'options': module_options(cc, DEFAULT_OPT, target_win, extra_flags), 'compiler': compiler,
@@ -859,7 +861,7 @@ def main():
                 return 1
         inputs = orbitals_inputs(source / 'exefs', source / 'romfs', hints,
                                  target_win, compiler, flags,
-                                 compiler_environment=module_compiler_environment(cc, a.O, target_win, flags, compiler))
+                                 compiler_environment=module_compiler_environment(cc, a.O, target_win, flags, compiler), cc=cc)
         return 0 if saved['inputs'] == inputs and module_build.verified_module(module, saved, inputs['contract']) else 1
     say('SwitchRecomp - use your own copy of the game. No games or keys included.')
     try:
