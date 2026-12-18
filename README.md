@@ -16,33 +16,14 @@ Co-op space adventure, split screen, controllers, the game's own rendering — r
 
 Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
 
-**v0.2.0.** A faster game (+17 % average and +71 % on the 1 % lows on an RTX 5070 Laptop, +16 to +30 % on the Steam Deck), compiling with Clang 40 % faster, LAN co-op (experimental), automatic controller prompts, and experimental FSR / DLSS upscaling with frame generation. The game code has to be recompiled once. [What's new](#whats-new-in-020) · [Performance benchmarks](#performance-benchmarks) · [Release notes](docs/RELEASE_NOTES_v0.2.0.md) · [Changelog](CHANGELOG.md#v020--2026-12-18)
+**v0.2.0.** Faster co-op on PC and Steam Deck, experimental LAN co-op, automatic controller prompts, and experimental FSR / DLSS upscaling with frame generation. [What's new](#whats-new-in-020) · [Benchmarks](#performance-benchmarks) · [Changelog](CHANGELOG.md#v020--2026-12-18)
 
-**Hotfix v0.1.7.5.** The game no longer closes itself after its window stays minimized for a few minutes (#64). Esc no longer closes the game. Quick Update is enough from v0.1.7. [Changelog](CHANGELOG.md#v0175)
-
-**Hotfix v0.1.7.4.** Fixes for AMD graphics cards on Windows (light lines and speckles, #49 and #57), ultrawide movies with squeezed
-subtitles (#8) and audio that stays seconds behind after the output device stalls (#36). Quick Update is enough from v0.1.7. [Changelog](CHANGELOG.md#v0174)
-
-**Hotfix v0.1.7.3.** The water gun no longer drops the frame rate, a Windows installation is no longer left locked after Liftoff ran as
-administrator, and "optimize for this processor" works with Clang. Quick Update is enough from v0.1.7. [Changelog](CHANGELOG.md#v0173)
-
-**Hotfix v0.1.7.2.** Complete standalone NUP packages are accepted, a locked staged installation is waited for up to about 10 s before
-Windows setup gives up, and game update 1.0.5 ships its Vulkan pipeline seed so a fresh install builds its known pipelines while the game
-boots. [Changelog](CHANGELOG.md#v0172)
-
-**Linux hotfix v0.1.7.1.** Easy Setup and Liftoff install .NET 10 and SPIRV-Tools locally without `sudo`. If GCC is unavailable,
-setup downloads Zig. The Linux archive and AppImage support Quick Update from v0.1.7 with compatible game code, saves and shader caches.
-[Download the Linux hotfix](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases/tag/v0.1.7.1).
-
-**Windows hotfix v0.1.7.1.** Setup checks write access, renames and junction support before recompiling. If finalization fails,
-retry with the same source, destination and compiler to reuse the compiled game. [Changelog](CHANGELOG.md#v0171)
+**v0.1.7.5.** Fixed the shutdown after minimizing the game for a few minutes (#64) and removed the Esc shortcut for quitting. [Changelog](CHANGELOG.md#v0175)
 
 > [!IMPORTANT]
-> **v0.1.7 requires game update 1.0.5.** To keep playing the base game 1.0.0, use v0.1.6.
+> **Liftoff v0.2.0 requires Orbitals with game update 1.0.5.** For the base game 1.0.0, use [Liftoff v0.1.6](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases/tag/v0.1.6).
 >
-> **Upgrading from v0.1.6 or earlier requires one recompilation.** In the new kit, open **Game Files**, select your existing installation
-> if prompted, and choose **Check installed code**. Liftoff keeps your saves, profiles and compatible shader translations. A compatible
-> module from a v0.1.7 test build can qualify for **Quick update**. A full rebuild usually takes 20–60 minutes, or up to 90 minutes on Steam Deck.
+> **Updating from v0.1.7.x to v0.2.0 requires one recompilation.** Open your existing installation in Liftoff and choose **Recompilation required** when prompted. Liftoff keeps your saves, profiles, settings and compatible shader caches. [How to update](docs/RELEASE_NOTES_v0.2.0.md#how-to-update)
 
 ![Two players in split screen outside the ship, the rainbow curtain behind the bay](docs/images/game-space-coop.jpg)
 
@@ -171,6 +152,8 @@ The Debian launcher and native runtime checks used synthetic game data. [Known i
 
 ## Community credits
 
+- **[MoHazemZ](https://github.com/MoHazemZ)** built the experimental LAN co-op for two Windows PCs, including Smooth frame pacing, lobby discovery, and synchronised loading and story cutscenes.
+  [Issue #67](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/67) · [PR #70](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/70) · [PR #71](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/71)
 - **Vinicius Stanula (`ViniciusStanula`)** contributed the launcher refresh, controller navigation, high-DPI support and settings improvements.
   [PR #3](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/3)
 - **Leonardo Zerpa (`leonardozerpa2497`)** contributed the TV resolution hook and launcher setting that underpin native ultrawide, the
@@ -206,8 +189,6 @@ The Debian launcher and native runtime checks used synthetic game data. [Known i
 - **`Gustavoxmv`**, **`ShayneVi`**, **`Kendoismebutmaybenot`**, **`gsorrelm`**, **`slimx`**, **`rodrigeoBR`**, **`xxpenetratorxx12-source55`** and **`nyle1910`** reported problems
   with the reactor cassette mission, controllers, performance, the grappling hook, shader preparation, NUP installations and audio. The full list is in the
   [v0.1.7 release notes](docs/RELEASE_NOTES_v0.1.7.md#credits).
-- **`MoHazemZ`** built the experimental LAN co-op: the Windows two-PC mode with Smooth frame pacing, the lobby discovery and the synchronised loading and story cutscenes.
-  [Issue #67](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/67) · [PR #70](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/70) · [PR #71](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/71)
 - **`pherrymason`** proposed the compilation speed-ups that became the largest-files-first recompilation and the parallel NUP extraction.
   [Issue #62](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/62) · [Issue #63](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/63)
 - **`lynxsenpai`** reported the Intel crash that led to the pipeline cache fix. [Issue #65](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/65)
