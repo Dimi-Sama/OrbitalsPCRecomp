@@ -24,9 +24,10 @@ static void icon_lookup(CPU* c, u64 entry){
   static unsigned traced;
   if(icon_trace() && __atomic_fetch_add(&traced,1,__ATOMIC_RELAXED)<16)
     LOG("Orbitals: icon lookup reached: platform %u, wanted %d, caller main+%llx\n",plat,g_icon_want,(unsigned long long)(c->x[30]-g_icon_base));
-  if(!(plat==3 || (plat==2 && g_icon_want==1))){ icon_lookup_orig(c,entry); return; }
+  int want=__atomic_load_n(&g_icon_want,__ATOMIC_RELAXED);   /* 0: button_layout=auto and no controller that is not the Switch's */
+  if(!want || !(plat==3 || (plat==2 && want==1))){ icon_lookup_orig(c,entry); return; }
   u64 x0=c->x[0], x1=c->x[1], x3=c->x[3], lr=c->x[30], out0=gr64(x3);
-  c->x[2]=(u64)g_icon_want;
+  c->x[2]=(u64)want;
   icon_lookup_orig(c,entry);
   if((c->x[0]&1) && gr64(x3)) return;
   static int said; if(!__atomic_exchange_n(&said,1,__ATOMIC_RELAXED)) LOG("Orbitals: button icons: a key without a %s icon keeps the platform %d one\n",g_icon_want==1?"PlayStation":"Xbox",plat);
@@ -127,9 +128,11 @@ static void icon_prompt(CPU* c, u64 entry){
     if(tracing) LOG("Orbitals: icon prompt reached: caller main+%llx, action %llx, asset %llx, pad slot %llx: passed through\n",
                     (unsigned long long)(lr-g_icon_base),(unsigned long long)action,(unsigned long long)asset,(unsigned long long)pad);
     icon_prompt_orig(c,entry); return; }
+  int want=__atomic_load_n(&g_icon_want,__ATOMIC_RELAXED);   /* the last argument is not a player index (a guest pointer): one choice for all prompts */
+  if(!want){ icon_prompt_orig(c,entry); return; }
   IconPair t[ICON_PAIRS]; int np=0;
   u64 before=gr64(pad);
-  const char* why=icon_pairs(asset,(u8)g_icon_want,t,&np);
+  const char* why=icon_pairs(asset,(u8)want,t,&np);
   icon_prompt_orig(c,entry);
   /* after the call: only the caller's pad slot is read (and written) */
   u64 after=gr64(pad), rep=0;

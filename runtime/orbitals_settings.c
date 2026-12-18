@@ -103,18 +103,25 @@ void orbitals_movie_tick(void){
   if(!enabled || !orbitals_display_available() || !g_opt_display_h) return;
   int playing=swr_movie_playing();
   if(playing && !movie_switched){
-    if(g_opt_display_w*9<=g_opt_display_h*16*1.01) return;   /* 16:9 already */
+    int tall=g_opt_display_w*10==g_opt_display_h*16;
+    if(!tall && g_opt_display_w*9<=g_opt_display_h*16*1.01) return;
     movie_user_w=g_opt_display_w; movie_user_h=g_opt_display_h; movie_switched=1;
-    display_apply(g_opt_display_h*16/9,g_opt_display_h,"for a movie (16:9)");
+    /* Keep the width of a 16:10 panel. Letterbox the movie and its subtitle canvas together. */
+    if(tall) display_apply(movie_user_w,movie_user_w*9/16,"for a movie (16:9)");
+    else display_apply(movie_user_h*16/9,movie_user_h,"for a movie (16:9)");
   } else if(!playing && movie_switched){
     movie_switched=0;
     display_apply(movie_user_w,movie_user_h,"after the movie");
   }
 }
 
+/* research/extreme-performance: SWR_DISPLAY_HANDHELD=1 applies display_resolution in handheld mode too (the Deck composes at
+   its own 1280x800 instead of 1080p) */
+static int orbitals_display_mode_ok(void){ const char* e=getenv("SWR_DISPLAY_HANDHELD"); return g_opt_docked || (e && *e=='1'); }
+
 /* SWR_MODULE_INTERFACE_BEGIN */
 static void orbitals_parse_res_install(const SwrModInfo* mod){
-  if(!g_opt_display_h || !g_opt_docked || PARSE_RES<mod->text_off ||
+  if(!g_opt_display_h || !orbitals_display_mode_ok() || PARSE_RES<mod->text_off ||
      PARSE_RES-mod->text_off+8>mod->text_size) return;
   u64 pc=mod->base+PARSE_RES;
   if(pc<g_code_lo || pc>=g_code_hi || !guest_span_readable(pc,8,4)) return;
@@ -131,7 +138,7 @@ static void orbitals_parse_res_install(const SwrModInfo* mod){
 /* Without display_resolution at launch, the same binding (outside the module interface, which the AOT contract
    covers), so the TV resolution can change while playing; orbitals_parse_res passes 1920x1080 through until then */
 static void orbitals_parse_res_live(const SwrModInfo* mod){
-  if(g_opt_display_h || !g_opt_docked || parse_res_orig || PARSE_RES<mod->text_off || PARSE_RES-mod->text_off+8>mod->text_size) return;
+  if(g_opt_display_h || !orbitals_display_mode_ok() || parse_res_orig || PARSE_RES<mod->text_off || PARSE_RES-mod->text_off+8>mod->text_size) return;
   u64 pc=mod->base+PARSE_RES;
   if(pc<g_code_lo || pc>=g_code_hi || !guest_span_readable(pc,8,4)) return;
   if(gr32(pc)!=SWR_ORBITALS_PARSE_RES_INSN1 || gr32(pc+4)!=SWR_ORBITALS_PARSE_RES_INSN2) return;
@@ -187,7 +194,7 @@ static void orbitals_setres_sink(CPU* c,u64 pc){
 }
 
 static void orbitals_setres_install(const SwrModInfo* mod){
-  if(!g_opt_docked || parse_res_orig || setres_sink_orig) return;
+  if(!orbitals_display_mode_ok() || parse_res_orig || setres_sink_orig) return;
   for(unsigned j=0;j<sizeof setres_layouts/sizeof setres_layouts[0];j++){
     const OrbitalsSetResLayout* l=&setres_layouts[j];
     if(memcmp(mod->build_id,l->build_id,sizeof l->build_id)) continue;
@@ -232,7 +239,7 @@ void orbitals_scene_init(void){
 #endif
       orbitals_parse_res_install(mod);
       orbitals_parse_res_live(mod);
-      if(g_opt_docked && g_opt_display_h && !parse_res_orig)
+      if(orbitals_display_mode_ok() && g_opt_display_h && !parse_res_orig)
         WARN("Orbitals: the requested TV resolution could not be bound to this module. Rebuild code if it came from an older kit.\n");
       { extern void orbitals_input_install(const SwrModInfo*); orbitals_input_install(mod); }
     }
@@ -245,7 +252,9 @@ void orbitals_scene_init(void){
     }
     break;
   }
-  if(g_opt_docked && !base_build){
+  /* research/xperf-phase5: the 1.0.5 sink path followed g_opt_docked only, so SWR_DISPLAY_HANDHELD=1 never reached it; orbitals_display_mode_ok() is
+     docked, or handheld with SWR_DISPLAY_HANDHELD=1 (the Deck composing at its own 1280x800). Unchanged without the variable */
+  if(orbitals_display_mode_ok() && !base_build){
     for(u32 i=0;i<g_mod->nmods;i++) if(!strcmp(g_mod->mods[i].name,"main")) orbitals_setres_install(&g_mod->mods[i]);
     if(setres_sink_orig && g_opt_display_h){ g_display_w=g_opt_display_w; g_display_h=g_opt_display_h; }
     else if(g_opt_display_h) WARN("Orbitals: native TV resolution changes are unavailable for this game build. The game uses its original TV resolution.\n");
@@ -256,7 +265,8 @@ int orbitals_scene_available(void){ return scene_slot!=0; }
 int orbitals_scene_requested(void){ return __atomic_load_n(&scene_request,__ATOMIC_RELAXED); }
 
 void orbitals_scene_request(int height){
-  if(height==0 || height==540 || height==720 || height==900 || height==1080)
+  /* any height from 270 (a quarter of 1080p, for an upscaler to enlarge) to 1080; F1 still cycles 540 / 720 / 900 / 1080 */
+  if(height==0 || (height>=270 && height<=1080))
     __atomic_store_n(&scene_request,height,__ATOMIC_RELAXED);
 }
 
@@ -276,7 +286,7 @@ void orbitals_scene_poll(void){
   if(!scene_applied) scene_original=__atomic_load_n(bits,__ATOMIC_RELAXED);
   u32 next=scene_original;
   if(height){
-    float percent=height==540? 50.0f : height==720? 66.6667f : height==900? 83.3333f : 100.0f;
+    float percent=height==540? 50.0f : height==720? 66.6667f : height==900? 83.3333f : height==1080? 100.0f : (float)height/10.8f;
     memcpy(&next,&percent,sizeof next);
   }
   __atomic_store_n(bits,next,__ATOMIC_RELEASE);
@@ -360,6 +370,13 @@ int swr_ultrawide_ui_only(void){
   if(!cam_tan_orig) return 0;                                    /* no camera hook in this game build: nothing known, nothing changed */
   uint64_t now=nxrt_nvn_presents(), cons=__atomic_load_n(&cam_last_cons,__ATOMIC_RELAXED), plain=__atomic_load_n(&cam_last_plain,__ATOMIC_RELAXED);
   return cons && now<=cons+45 && (!plain || now>plain+45);       /* three quarters of a second at 60 FPS */
+}
+
+int orbitals_lan_camera(void){
+  if(!cam_tan_orig) return 0;
+  uint64_t plain=__atomic_load_n(&cam_last_plain,__ATOMIC_RELAXED);
+  if(plain && nxrt_nvn_presents()<=plain+45) return 2;
+  return swr_ultrawide_ui_only() ? 1 : 0;
 }
 
 static void orbitals_cam_tan(CPU* c,u64 pc){

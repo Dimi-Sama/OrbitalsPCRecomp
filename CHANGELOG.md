@@ -2,6 +2,97 @@
 
 The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
+## v0.2.0 — 2026-12-18
+
+The big update after v0.1.7: LAN co-op, a faster translation of the game's graphics, recompiled game code that builds quicker, controllers that follow the pad you hold, and experimental temporal upscaling and frame generation. **The game code has to be recompiled once** (Liftoff offers it; saves, settings and shader caches are kept). It supports game update 1.0.5 only. The release candidates that led here are listed below it.
+
+**Performance.** The same two-player co-op scenes, v0.1.7.5 against v0.2.0, each installed from scratch and run in turn: an RTX 5070 Laptop at 540p, frame rate unlocked, goes from 54.3 to 63.7 FPS (+17 %), with 1 % lows from 29.5 to 50.6 FPS (+71 %) and a 99th percentile frame time from 32.8 to 18.9 ms. The Steam Deck OLED at 15 W with automatic clocks goes from 22.0 to 28.5 FPS in unlimited co-op (+30 %), from 22.4 to 27.5 FPS under the game's 30 FPS cap (+23 %) and from 25.2 to 29.2 FPS in the Deep Matter Caves (+16 %, 1 % lows from 9.5 to 17.4 FPS). **The Steam Deck still dips below 30 FPS in heavy co-op scenes** (25 to 28 FPS in the hub route). Clang compiles the game code 40 % faster (761 s against 1,276 s), and the complete installation takes about the same time as v0.1.7.5 (24 min 51 s against 24 min 48 s on the laptop). Textures are read straight into the staging buffer, shaders are prepared in larger batches, the Clang (Zig) compiler is the default for the game code, and game code optimization no longer needs a manual step (the kit ships the functions the interpreter reached on a co-op route; **Optimize now** is offered on the title screen). Method, tables and conditions: [docs/PERFORMANCE_v0.2.0.md](docs/PERFORMANCE_v0.2.0.md).
+
+**Controllers.** Automatic button layout (default): the prompts follow player 1's pad (PlayStation, Xbox, Nintendo; the Steam Deck counts as Xbox) and a PlayStation or Xbox pad confirms with the bottom button. A more natural keyboard and mouse layout, the keyboard joins as player 2 when only one pad is connected, and hold L + R + Plus + Minus for 3 seconds to quit with a controller only.
+
+**Upscaling and frame generation (experimental).** FSR temporal (AMD FSR 3.1 / 4.1.2) and DLSS rebuild the picture from the game's depth and motion, with a Quality / Balanced / Performance setting; frame generation shows an extra picture between two drawn ones (AMD or NVIDIA on Windows, Liftoff's own interpolation on any GPU). They work when the game's depth buffer is larger than the view, restart their history on a camera cut, and leave the game's own enlargement alone while a split screen is opening. The F10 menu switches the temporal upscaler live (DLSS only when it was loaded at start) and the FPS counter counts the pictures Liftoff interpolates. AMD's and NVIDIA's files are not shipped: setup downloads them from the vendors' repositories and checks each against a pinned SHA-256, the launcher offers to download them when you choose FSR temporal or DLSS without them, and **FSR 4 on Linux is built on your PC** from AMD's own DLL with the Zig compiler (fsr4up-vk, MIT). See [docs/UPSCALING_AND_FRAME_GENERATION.md](docs/UPSCALING_AND_FRAME_GENERATION.md).
+
+**F10 menu on Linux** now has the same rows as Windows (frame rate, keyboard player, right stick, mouse sensitivity, vibration).
+
+**LAN co-op (experimental, Windows and Linux/SteamOS; not available from RecompLauncher or Quiver)**: Liftoff's LAN CO-OP page links two PCs (host or join, the other PC's IPv4 address, a session key); the command-line LAN launcher of the kit adds lobby discovery, loading and story cutscene synchronisation, the Smooth frame profile and 16:10 output ([#67](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/67), PRs #70, #71, #72; thanks to MoHazemZ).
+
+**Fixes.** A skipped movie (Hold B) shows the full width again as soon as its frames stop ([#8](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/8)); on Intel's Windows driver pipeline cache saves wait for pipeline creation ([#65](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/65)); `scene_resolution` takes any height from 270 to 1080; the Linux crash report names the library and offset. Quiver can start the game with `--data` and its session settings when it omits `--play`.
+
+[Release notes](docs/RELEASE_NOTES_v0.2.0.md) · [Known issues](KNOWN_ISSUES.md)
+
+## Release candidates of v0.2.0
+
+## v0.2.0-rc6 — Release Candidate
+
+Same as rc5 (below), plus:
+
+- **DLSS and FSR temporal: a view whose size changes from one picture to the next is left to the game's own enlargement until its size has settled** (10 pictures). When the split screen's divider slides open, a view grows by a few pixels each picture. DLSS through NGX waits for the device to be idle and makes its feature again at every size. On Linux with an NVIDIA RTX 5080 that ended with a submission that never completed and a frozen picture (about 100 seconds into a co-op session with DLSS and frame generation). The upscaler now waits for a stable view size before it runs. A retest of the reported freeze on NVIDIA under Linux is pending.
+- Documentation: Liftoff's LAN CO-OP page only links the two PCs (host or join, the other PC's address, a key); the lobby discovery, the synchronised loading and cutscenes and the Smooth profile are in the command-line LAN launcher.
+
+## v0.2.0-rc5 — Release Candidate
+
+Same as rc4 (below), plus the work of the performance campaign. **The game code has to be recompiled once** (an rc4 module is not compatible).
+
+- Graphics translation: texture copies are read from cached memory and only the changed part of a texture is sent again (the 0.4 to 0.6 s freezes of a co-op area loading on the Steam Deck); a map of committed pages replaces `VirtualQuery` on Linux; the pool table uses a reader/writer lock; shorter pipeline keys, per-thread pipeline caches, a larger staging queue; colour render targets declare their view formats (AMD keeps colour compression, DCC); a render pass only gets a barrier when work was recorded since the last one.
+- Recompiled game code: the guest's registers and condition flags live in C local variables within each function (+2 % FPS on the laptop, −5 % CPU on the Steam Deck); FRINT and 32-bit FCVT run inline. The translation to C caches its per-instruction analysis: 594 to 435 s for the game, byte-identical output.
+- Compilation: the number of compiler jobs leaves room for the recompiler's own memory (a 16 GB PC with 11 GB available gets 11 jobs, a 32 GB PC keeps 16), and a new compiler waits while less than 1.5 GB of RAM is available (`SWR_COMPILE_MEM_FLOOR_MB` sets the floor, 0 turns it off).
+- **Fixed: a game module built with Clang was always offered a recompilation.** **Check installed code** compared a Clang module's saved compile options with GCC's, so it said **Recompilation required** even when the module was current, and Windows setup generated the C again before finding the compiled module. It now compares with the options of the compiler that built the module (Windows Clang, native Linux Clang, and the Steam Deck's cross build). A module built by an earlier 0.2.0 build still has to be recompiled once.
+- RecompLauncher and Quiver: the manifest (`recomplauncher.json`) now offers FSR temporal and DLSS, the upscaler quality, frame generation, the unlocked frame rate and the two advanced switches below, and explains the **Automatic** button layout. A test checks that every choice of the manifest is a setting the launcher accepts.
+- Launcher: two advanced switches in **Settings → General → Diagnostics**, **Turn off colour compression formats (DCC)** and **Barrier at every render pass**, undo the two Vulkan optimizations above one by one. Both are off by default.
+- Documentation: the benchmark of v0.1.7.5 against v0.2.0 ([docs/PERFORMANCE_v0.2.0.md](docs/PERFORMANCE_v0.2.0.md)), refreshed README, release notes and known issues.
+
+## v0.2.0-rc4 — Release Candidate
+
+Same as rc3 (below), plus:
+
+- **FSR 4 on Linux is made on the player's PC**: setup (and Tools > Performance > Upscaler files) downloads AMD's `amd_fidelityfx_upscaler_vk.dll` from AMD's repository, pins it by SHA-256, reads AMD's shaders out of it and builds `amd_fidelityfx_upscaler_vk.so` with the Zig compiler the launcher already uses for the game code (about a minute; [fsr4up-vk](https://github.com/auz466/fsr4up-vk), MIT, in `tools/fsr4up-vk`). Nothing of AMD's is shipped.
+- Choosing `FSR temporal` or `DLSS` in the launcher when their files are not beside the game yet offers to download them right away.
+
+## v0.2.0-rc3 — Release Candidate
+
+Same as rc2 (below), plus:
+
+- FSR temporal and DLSS (and so frame generation) now work when the game's depth buffer is larger than the view, which is the usual case: before, such a view was never upscaled and no picture was generated. A view that is still tiny (a split screen opening) keeps the game's own enlargement instead of making DLSS fail every frame.
+
+## v0.2.0-rc2 — Release Candidate
+
+Same as rc1 (below), plus:
+
+- Controllers: **Automatic** is now the real default even without a line in `Orbitals.ini` (a DualSense kept the Switch prompts). The game code has to be recompiled once more.
+- Graphics: **Upscaler quality** (Quality 1.5x, Balanced 1.7x, Performance 2x) sets the 3D size FSR temporal and DLSS start from. The upscalers' history restarts on a camera cut or when a view changes size (the flash when player 2 gets a camera after a cutscene).
+- F10 menu: Temporal upscaler row (FSR / the game's own, DLSS when loaded at start), and on Linux the same rows as on Windows (frame rate, keyboard player, right stick, mouse sensitivity, vibration).
+- The FPS counter counts the pictures Liftoff interpolates itself. The log says why a view is not upscaled (`upscale dlss: view N not upscaled: ...`).
+
+## v0.2.0-rc1 — Release Candidate
+
+A test build for testers. **The game code has to be recompiled once** (Liftoff offers it; saves, settings and shader caches are kept). Frame generation, FSR temporal, DLSS and the Linux libraries are experimental.
+
+- Controllers: **Automatic** button layout (default). The prompts follow player 1's controller (PlayStation, Xbox, Nintendo; the Steam Deck counts as Xbox), and with a PlayStation or Xbox pad as the first controller the bottom button confirms (X on PlayStation) while jump stays on it (`button_accept_bottom=auto`, decided at start from the first controller found). Hold L + R + Plus + Minus for 3 seconds to quit with a controller only.
+- Keyboard and mouse: a more natural layout (Space jump, Shift dash, E interact, F, R, Q, Tab = Minus, mouse aims; left button ZR, right button ZL). `keyboard_layout=classic` keeps the old one.
+- With one controller connected and a second player asked, the keyboard and mouse join as player 2 (the same as F10 > Keyboard player) instead of the controller applet closing again and again.
+- Upscaling (experimental, off by default): AMD FSR 3.1 / FSR 4.1.2 and NVIDIA DLSS rebuild the picture from the game's depth and motion, and FSR or DLSS frame generation shows an extra picture between two drawn ones (Windows). The launcher's Graphics page has `FSR temporal`, `DLSS` and a Frame generation switch; AMD's and NVIDIA's files are not shipped. See `docs/UPSCALING_AND_FRAME_GENERATION.md`.
+- Frame generation on Linux and for any GPU (experimental): Liftoff draws the picture half way between two game pictures from the replay's camera motion and shows it first in a second swapchain image (`NXRT_VK_FG=native`; the launcher's Frame generation switch ends up there on Linux). Also experimental and untested on NVIDIA: DLSS on Linux through NVIDIA's NGX (`liftoff_dlss.so`, `tools/dlss/build_linux.py`) with DLSS-G, and AMD's frame interpolation with optical flow built for Linux (`libliftoff_fg.so`, `tools/fsr3-linux`; it crashes RADV on the Steam Deck for now). See `docs/UPSCALING_AND_FRAME_GENERATION.md`.
+- **Upscaler files**: AMD's and NVIDIA's files for FSR temporal, DLSS and frame generation are not shipped. Setup (the launcher and RecompLauncher's prepare step) downloads them from AMD's and NVIDIA's own GitHub repositories (about 145 MB on Windows), checks each against a pinned SHA-256 and puts them beside the game; Tools > Performance > Upscaler files does it again, `LIFTOFF_NO_UPSCALER_FILES=1` turns it off. Without them the game keeps its own picture. Liftoff's own modules (`liftoff_dlss.dll` / `.so`, `libliftoff_fg.so`) ship in `bin/upscalers`.
+- LAN co-op (experimental, Windows and Linux/SteamOS): Liftoff's LAN CO-OP page links two PCs; the command-line LAN launcher adds lobby discovery, loading and story cutscene synchronisation, the Smooth frame profile and 16:10 output ([#67](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/67), PRs #70, #71, #72; thanks to MoHazemZ).
+- Clang (Zig) is the default compiler for the game code, with a cap on LLVM's time in very large functions; GCC -O2 leaves out five costly passes (24 % faster builds) ([#62](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/62)).
+- Textures are read straight into the staging buffer by default (`NXRT_VK_TEX_DIRECT_STAGE=0` turns it off); shaders are prepared in larger batches and RecompLauncher prepares them by default.
+- A skipped movie (Hold B) shows the full width again as soon as its frames stop ([#8](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/8)); on Intel's Windows driver pipeline cache saves wait for pipeline creation ([#65](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/65)); `scene_resolution` takes any height from 270 to 1080; the Linux crash report names the library and offset.
+- `tools/bench/compare_versions.py`: runs the same two-player scene on several installs (for example 0.1.7.5 against this build) with the frame rate unlocked and prints FPS, p95/p99 and CPU/GPU times. On an RTX 5070 Laptop (540p, unlocked): 55 FPS on 0.1.7.5, 63 FPS now, p99 32.7 to 21.0 ms.
+- Steam Deck: about +3 to +7 % in co-op (GPU time 36 to 33.8 ms); the Deck stays power-bound near 25 FPS.
+
+- Game code optimization no longer needs a manual step. The kit ships the 1,244 functions the interpreter reached on a co-op route (guest code addresses only, for game update 1.0.5) and every compilation takes them with the ones found in the executable and the ones this PC recorded. When the installed game code lacks some, the title screen offers **Optimize now** (same processor level and compiler as the installed code). Tools > Optimize compiled game is now **Recompile game code**, for changing the processor level or compiler.
+
+## v0.1.7.6-rc1 — Release Candidate (performance)
+
+A test build focused on CPU performance, for the testers of [#11](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11). **The game code has to be recompiled once** (Liftoff offers it; saves, settings and shader caches are kept).
+
+- Graphics translation: the second recording thread now hands its work over in blocks, and descriptor sets are reused by their contents. On an RTX 5070 Laptop the translation thread went from 14.8 to 10.7 ms per frame. The second thread is on from 8 processors.
+- Recompiled game code: scalar SIMD floating point and some vector forms run inline, reciprocal (square root) estimates come from tables, the game's memcpy/memset run as host calls, and condition flags stay in local variables when only the next instructions read them. On 2 cores of the laptop: 41.6 → about 44 FPS; with all cores the game threads are the limit (no change).
+- Unlocked frame rate: the console display's vsync events now follow the unlocked rate; before, they stayed at 60 Hz and capped the game near 60 FPS.
+- Installation from a NUP extracts its files side by side, largest first: −14 % on an SSD ([#63](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/63)).
+- Recompilation compiles the largest generated files first, so the last core is not left with a big file ([#62](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/62)).
+- Not in this build: FSR / DLSS (coming later). Steam Deck: the GPU is the limit there, expect little change.
+
 ## v0.1.7.5
 
 - The game no longer closes itself after the window stays minimized for about two minutes ([#64](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/64)). With nothing shown while minimized, the game waited for its frames to be displayed and its own watchdog stopped it (`svcBreak`). Frames dropped while minimized now count as shown. Checked on an RTX 5070 Laptop: minimized for 200 s, then restored with a correct picture.

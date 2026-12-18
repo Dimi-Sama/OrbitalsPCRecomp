@@ -28,6 +28,9 @@ THIRD = {   # origin and license of the prebuilt files
                                     'AGPL-3.0 with NOTICE.txt terms; see NOTICE.txt for bundled dependencies'),
     'bin/SDL3.dll': ('SDL 3.4.16 official release, SDL3-3.4.16-win32-x64.zip', 'zlib'),
     'bin/SDL3-LICENSE.txt': ('SDL 3.4.16 official release', 'zlib'),
+    'bin/upscalers/liftoff_dlss.dll': ('built from tools/dlss/liftoff_dlss.cpp (Streamline 2.14 headers)', 'MIT'),
+    'bin/upscalers/liftoff_dlss.so': ('built from tools/dlss/liftoff_dlss_ngx.cpp (tools/dlss/build_linux.py, NVIDIA/DLSS headers)', 'MIT'),
+    'bin/upscalers/libliftoff_fg.so': ('built from tools/fsr3-linux (FidelityFX SDK 1.1.4 frame interpolation, build_fg_linux.py)', 'MIT'),
     'bin/runtime_linux_x11': ('built from this source tree (tools/steamdeck/cross/build.py runtime) with Zig 0.15.2 against Ubuntu 24.04 headers',
                               'AGPL-3.0 with NOTICE.txt terms; statically linked: Opus (BSD-3), libnvn (this tree)'),
 }
@@ -40,6 +43,11 @@ def git(*a):
 
 
 def sha(b): return hashlib.sha256(b).hexdigest()
+
+
+def own_modules(folder, names):
+    """Liftoff's own optional modules, kit/bin/upscalers/ (launcher/upscalers.py copies them beside the game)."""
+    return [(f'bin/upscalers/{n}', 0o755, open(os.path.join(folder, n), 'rb').read()) for n in names if folder and os.path.isfile(os.path.join(folder, n))]
 
 
 def platform_files(files, programs, binaries):
@@ -68,7 +76,7 @@ def source_files(ref):
 def audit(name, files):
     bad = []
     for path, _, data in files:
-        why = audit_rules.name_reason(path)
+        why = audit_rules.name_reason(path, data)
         if why and path not in THIRD: bad.append(f'{path}: {why}')
         for r in audit_rules.text_reasons(path, data): bad.append(f'{path}: {r}')
         if path in THIRD and path.startswith('bin/runtime'):   # prebuilt runtimes: no build machine path (-ffile-prefix-map, stripped debug info)
@@ -84,6 +92,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--ref', default='public/v0.1.0'); ap.add_argument('--version', default='0.1.0'); ap.add_argument('--out', required=True)
     ap.add_argument('--windows-runtime'); ap.add_argument('--linux-runtime'); ap.add_argument('--sdl3')
+    ap.add_argument('--upscalers', help='folder with the optional modules of Liftoff itself (liftoff_dlss.dll, liftoff_dlss.so, libliftoff_fg.so), put in bin/upscalers')
     a = ap.parse_args()
     commit = git('rev-parse', a.ref).decode().strip(); short = commit[:7]
     prefix = f'OrbitalsPCRecomp-{a.version}/'
@@ -132,12 +141,14 @@ def main():
             extra.append(('bin/SDL3.dll', 0o644, open(a.sdl3, 'rb').read()))
             lic = os.path.join(os.path.dirname(a.sdl3), 'SDL3-LICENSE.txt')
             if os.path.isfile(lic): extra.append(('bin/SDL3-LICENSE.txt', 0o644, open(lic, 'rb').read()))
+        extra += own_modules(a.upscalers, ('liftoff_dlss.dll',))
         files = platform_files(src, ['Orbitals-Launcher.bat'], ['Orbitals.exe', 'Orbitals_code.dll']) + extra
         audit('the Windows kit', files)
         nm = f'OrbitalsPCRecomp-{a.version}-windows-x64.zip'; outs.append(write_zip(nm, files)); record(nm, files)
     if a.linux_runtime:
         files = platform_files(src, ['AppRun', 'Orbitals-Launcher.sh', 'OrbitalsPCRecomp-x86_64.AppImage'], ['Orbitals', 'Orbitals_code.so'])
         files.append(('bin/runtime_linux_x11', 0o755, open(a.linux_runtime, 'rb').read()))
+        files += own_modules(a.upscalers, ('liftoff_dlss.so', 'libliftoff_fg.so'))
         audit('the Linux kit', files)
         nm = f'OrbitalsPCRecomp-{a.version}-linux-x64.tar.gz'; outs.append(write_tgz(nm, files)); record(nm, files)
     json.dump(manifest, open(os.path.join(a.out, 'MANIFEST.json'), 'w'), indent=1)

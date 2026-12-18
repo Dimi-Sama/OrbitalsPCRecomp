@@ -130,6 +130,40 @@ class NupTest(unittest.TestCase):
         self.assertEqual(progress[0], (0, total))
         self.assertEqual(progress[-1], (total, total))
 
+    def test_parallel_extraction_writes_the_same_files_as_one_worker(self):
+        files = self.files | {("romfs", "dir%d" % (i % 3), "f%02d.bin" % i): bytes([i]) * (1000 * i + 1) for i in range(24)}
+        blob = archive_bytes(files)
+        trees = []
+        for workers in (1, 4):
+            output = self.root / ("out%d" % workers)
+            self.archive.write_bytes(blob)
+            progress = []
+            nup.extract_game(self.archive, output, lambda: zstd, lambda done, total: progress.append((done, total)),
+                             with_update=False, check_exefs=lambda exefs: None, workers=workers)
+            self.assertEqual(progress[-1][0], progress[-1][1])
+            trees.append({p.relative_to(output).as_posix(): p.read_bytes() for p in output.rglob("*") if p.is_file()})
+        self.assertEqual(trees[0], trees[1])
+        self.assertEqual(trees[1]["romfs/dir2/f23.bin"], bytes([23]) * 23001)
+
+    def test_parallel_extraction_stops_at_a_corrupt_file_and_at_a_stop_request(self):
+        files = self.files | {("romfs", "f%02d.bin" % i): bytes([i]) * 50000 for i in range(16)}
+        blob = archive_bytes(files)
+        at = blob.find(bytes([7]) * 50000)
+        blob[at + 100] ^= 1
+        self.archive.write_bytes(blob)
+        with self.assertRaisesRegex(nup.NupError, "SHA-256"):
+            nup.extract_game(self.archive, self.root / "bad", lambda: zstd, lambda *_: None, with_update=False, workers=4)
+
+        class Stop(Exception):
+            pass
+
+        def stop(done, total):
+            if done:
+                raise Stop
+        self.archive.write_bytes(archive_bytes(files))
+        with self.assertRaises(Stop):
+            nup.extract_game(self.archive, self.root / "stopped", lambda: zstd, stop, with_update=False, workers=4)
+
     def test_extracts_when_metadata_sits_between_the_toc_and_the_blob(self):
         self.extract(package_archive([(0, self.files, {})], metadata_gap=True))
         self.assertEqual((self.output / "exefs/main").read_bytes(), b"program")

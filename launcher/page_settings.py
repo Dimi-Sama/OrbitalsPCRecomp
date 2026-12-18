@@ -4,15 +4,15 @@
 import re
 
 from . import dialogs, graphics, navigation
-from .core import (BUTTON_LAYOUTS, DEFAULT_SETTINGS, FOV_CHOICES, FPS_COUNTER_CORNERS, GYRO_BUTTONS, GYRO_BUTTON_MODES, GYRO_MODES, GYRO_SENSITIVITIES,
-                   LOG, WINDOWS, LauncherError, gamepad_inventory, gpu_writeback_mode, graphics_settings)
+from .core import (BUTTON_LAYOUTS, DEFAULT_SETTINGS, FRAME_GENERATION_ENV, UPSCALE_ENV, UPSCALE_QUALITY, FOV_CHOICES, FPS_COUNTER_CORNERS, GYRO_BUTTONS, GYRO_BUTTON_MODES, GYRO_MODES, GYRO_SENSITIVITIES,
+                   LOG, WINDOWS, LauncherError, gamepad_inventory, gpu_writeback_mode, graphics_settings, upscaler_files_missing)
 from .look import native_size
 from .neo import motion_allowed
 from .rows import Rows
 
 PRESET_OF_MODE_LABELS = {"TV": "1920×1080 (TV)", "Portable": "1600×900 (handheld)"}
 REMOVED = object()   # a setting taken out of the profile: its default again
-DISPLAY_KEYS = ("fps", "mode", "display", "size", "upscale", "vsync", "tv_resolution", "stretch_wide", "fps_counter",
+DISPLAY_KEYS = ("fps", "mode", "display", "size", "upscale", "upscale_quality", "frame_generation", "vsync", "tv_resolution", "stretch_wide", "fps_counter",
                 "fps_counter_corner", "fov")
 
 
@@ -103,12 +103,30 @@ class GraphicsPage(SettingsPage):
                     enabled=lambda: free() and self.app.settings()["display"] == "Windowed", **setting("size"))
         rows.switch("Ultrawide stretch", describe="Experimentally fills a wider window by stretching the picture horizontally. "
                     "Stretched frames use the standard filter.", enabled=free, **setting("stretch_wide"))
-        rows.choice("Upscaling filter", ("Standard", "Sharp", "FSR1"), describe="How the picture is scaled to the window or the monitor. "
-                    "FSR1 is AMD's edge-aware filter, used when the window is larger than the picture.", enabled=free, **setting("upscale"))
+        rows.choice("Upscaling filter", tuple(UPSCALE_ENV), describe="How the picture is scaled to the window or the monitor. "
+                    "FSR1 is AMD's edge-aware filter, used when the window is larger than the picture. FSR temporal (AMD) and DLSS (NVIDIA RTX) "
+                    "are experimental: they rebuild the picture from the game's motion and need AMD's or NVIDIA's files next to the game "
+                    "(docs/UPSCALING_AND_FRAME_GENERATION.md); without them the game's own picture is kept.", enabled=free, **{**setting("upscale"), "set_": self.set_upscale})
+        rows.choice("Upscaler quality", tuple(UPSCALE_QUALITY), describe="The 3D size FSR temporal and DLSS start from, and rebuild to the final picture. "
+                    "Quality 1.5x (720p for 1080p), Balanced 1.7x, Performance 2x (540p): the lower, the faster and the softer.",
+                    indent=True, enabled=lambda: free() and self.app.settings()["upscale"] in FRAME_GENERATION_ENV, **setting("upscale_quality"))
+        rows.switch("Frame generation", describe="Experimental. Shows an extra picture between two drawn ones (about twice the frame rate "
+                    "shown, a little more delay). Needs FSR temporal or DLSS above and a GPU that can already hold 40 FPS or more.",
+                    enabled=lambda: free() and self.app.settings()["upscale"] in FRAME_GENERATION_ENV, **setting("frame_generation"))
         rows.group("Defaults")
         rows.action("All of this page", lambda: "Undo reset" if self.undo is not None else "Reset", self.reset,
                     "Reset puts every row of this page back to its default: High, 30 FPS, a 1280×720 window. It can be undone until you "
                     "leave the page.", enabled=free)
+
+    def set_upscale(self, value):
+        """FSR temporal / DLSS: when their files are not beside the game yet, the player is offered to get them now."""
+        self.app.keep(upscale=value)
+        game = self.app.game
+        if value in FRAME_GENERATION_ENV and game is not None and upscaler_files_missing(game.root):
+            if dialogs.confirm(self.app.root, f"Get the {value} files?",
+                               "They come from AMD's and NVIDIA's own repositories (about 150 MB on Windows) and are checked before use. "
+                               "Without them the game keeps its own picture.", yes="Download now", no="Later"):
+                self.app.fetch_upscaler_files()
 
     def options(self):
         return graphics_settings(self.app.settings())
@@ -173,8 +191,9 @@ class ControlsPage(SettingsPage):
         if WINDOWS:
             rows.switch("Controller vibration", describe="Rumble, on controllers that have it.", enabled=free, **setting("vibration"))
         rows.choice("Button layout", tuple(BUTTON_LAYOUTS), enabled=free, **setting("button_layout"),
-                    describe="Use Nintendo, Xbox or PlayStation prompts. Xbox and PlayStation accept with the bottom button "
-                             "when the launcher can load the layout configuration from extracted game files.")
+                    describe="Automatic shows the prompts of the controller in use (Xbox, PlayStation or Nintendo; the Steam Deck uses Xbox). "
+                             "Xbox and PlayStation also accept with the bottom button when the launcher can load the layout "
+                             "configuration from extracted game files.")
         rows.group("Motion controls")
         gyro_available = lambda: WINDOWS and free()
         gyro_enabled = lambda: gyro_available() and self.app.settings()["gyro"] != "Off"
@@ -256,6 +275,14 @@ class GeneralPage(SettingsPage):
         rows.switch("Precise multiply-add in shaders", describe="Test for lines or speckles on AMD graphics cards (precise_fma). "
                     "Shaders are built again, so the first minutes stutter. Off by default. "
                     "Applies the next time you start the game.", enabled=self.free, **self.setting("precise_fma"))
+        rows.switch("Turn off colour compression formats (DCC)", describe="Advanced (no_dcc). Since 0.2 the game's colour render targets "
+                    "declare their view formats, which keeps AMD's colour compression (DCC) on them and saves GPU time. Turn this on to go "
+                    "back to the old behaviour, for example if an AMD card shows new colour artifacts. Off by default. "
+                    "Applies the next time you start the game.", enabled=self.free, **self.setting("no_dcc"))
+        rows.switch("Barrier at every render pass", describe="Advanced (pass_barrier_every). Since 0.2 a render pass only gets a "
+                    "barrier when work was recorded since the last one. Turn this on to get a barrier at every pass, as before, "
+                    "for example if a driver shows missing or flickering effects. Off by default. "
+                    "Applies the next time you start the game.", enabled=self.free, **self.setting("pass_barrier_every"))
         rows.switch("Unlocked frame rate (benchmark)", describe="Measures how many frames your PC can make: no 60 FPS cap from the "
                     "runtime's display or the game's frame limit (fps_unlocked). The game's speed stays right, the picture can tear and the "
                     "frame rate varies. Not frame generation. Off by default; applies the next time you start the game.",

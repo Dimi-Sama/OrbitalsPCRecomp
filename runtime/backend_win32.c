@@ -10,6 +10,7 @@
 #include "window_config.h"
 #include <windows.h>
 #include <math.h>
+#include "orbitals_buttons.h"
 #include <mmsystem.h>  /* timeBeginPeriod (windows.h leaves it out with WIN32_LEAN_AND_MEAN) */
 
 static HWND g_hwnd; static HDC g_hdc; static HGLRC g_ctx, g_wctx[3]; static volatile int g_wnext;
@@ -19,6 +20,7 @@ static LONG g_requested_outer_w, g_requested_outer_h;
 
 static int g_seconds=0; static char g_shot[1024]; static u64 g_start; static volatile int g_shot_req;
 static char g_script[8192];
+static int g_kb_natural=1;   /* keyboard_layout=natural (default): Shift dash, E interact, F, Tab; classic keeps E as R */
 static int g_kb_player=1;   /* keyboard_player: who the keyboard and the mouse drive */
 static char g_script2[8192];
 /* script_file: test inputs in steps, written by a harness that watches the game (tools/visual_suite/stepper.py): the file holds a step name,
@@ -58,6 +60,7 @@ void backend_ini(const char* k, const char* v){
   else if(!strcmp(k,"mouse_right_stick")) g_mouse_mode=atoi(v)!=0;
   else if(!strcmp(k,"mouse_sensitivity")) g_mouse_sensitivity=mouse_sensitivity_percent(v);
   else if(!strcmp(k,"mouse_invert")) g_mouse_invert=atoi(v)&3;
+  else if(!strcmp(k,"keyboard_layout")) __atomic_store_n(&g_kb_natural,strcmp(v,"classic")!=0,__ATOMIC_RELAXED);
   else if(!strcmp(k,"keyboard_player")) __atomic_store_n(&g_kb_player,atoi(v)==2?2:1,__ATOMIC_RELAXED);
   else if(!strcmp(k,"vibration")) __atomic_store_n(&g_vibration,atoi(v)!=0,__ATOMIC_RELAXED);
   else if(!strcmp(k,"script")) strncpy(g_script,v,8191);
@@ -154,8 +157,8 @@ static const int cw_scene_heights[]={0,540,720,900,1080};
 static int cw_rows(void){ return CW_GAME_ROWS+orbitals_scene_available(); }
 static const char* inversion_names[]={"Normal", "Left / right inverted", "Up / down inverted", "Both inverted"};
 static const char* const cw_keys[][2]={
-  {"D-Pad","Arrows"}, {"Left stick","W A S D"}, {"Right stick","I J K L (or the mouse)"}, {"A  B  X  Y","X/Space  Z  C  V"},
-  {"L  R  ZL  ZR","Q  E  1  3"}, {"+  -","Enter  Backspace"}, {"Controller","SDL3 or XInput gamepads"}};
+  {"D-Pad","Arrows"}, {"Left stick","W A S D"}, {"Right stick","I J K L (or the mouse)"}, {"A  B  X  Y","Space  Shift  E  F  (X Z C V also work)"},
+  {"L  R  ZL  ZR","Q  R  Right / Left mouse button"}, {"+  -","Enter  Tab / Backspace"}, {"Controller","SDL3 or XInput gamepads"}};
 static const char* const cw_fkeys[][2]={
   {"F1","This page"}, {"F3","Screenshot"}, {"F4","FPS limit on/off"}, {"F5","Diagnostic trace"},
   {"F7","Record video"}, {"F8","Full resolution capture"}, {"F11","Fullscreen"}, {"Alt+F4","Quit the game"}};
@@ -262,8 +265,12 @@ static void show_controls(void){
 }
 static u64 keymap(WPARAM k){
   switch(k){ case 'X': case VK_SPACE: return 1ull<<0; case 'Z': return 1ull<<1; case 'C': return 1ull<<2; case 'V': return 1ull<<3;
-    case 'Q': return 1ull<<6; case 'E': return 1ull<<7; case '1': return 1ull<<8; case '3': return 1ull<<9;
+    case 'Q': return 1ull<<6; case 'E': return __atomic_load_n(&g_kb_natural,__ATOMIC_RELAXED)? 1ull<<2 : 1ull<<7; case '1': return 1ull<<8; case '3': return 1ull<<9;
     case VK_RETURN: return 1ull<<10; case VK_BACK: return 1ull<<11;
+    case VK_SHIFT: return __atomic_load_n(&g_kb_natural,__ATOMIC_RELAXED)? 1ull<<1 : 0;   /* B: dash */
+    case 'F': return __atomic_load_n(&g_kb_natural,__ATOMIC_RELAXED)? 1ull<<3 : 0;       /* Y */
+    case 'R': return __atomic_load_n(&g_kb_natural,__ATOMIC_RELAXED)? 1ull<<7 : 0;       /* R */
+    case VK_TAB: return __atomic_load_n(&g_kb_natural,__ATOMIC_RELAXED)? 1ull<<11 : 0;   /* - */
     case VK_LEFT: return 1ull<<12; case VK_UP: return 1ull<<13; case VK_RIGHT: return 1ull<<14; case VK_DOWN: return 1ull<<15;
     /* stick keys, turned into axes later */
     case 'A': return 1ull<<40; case 'W': return 1ull<<41; case 'D': return 1ull<<42; case 'S': return 1ull<<43;
@@ -551,6 +558,15 @@ static void script_file_poll(void){
       (unsigned long long)g_script_base_ms,((plat_ns()-g_start)/1000000ull-g_script_base_ms)/1000.0);
 }
 
+/* Quitting with a controller only: hold L + R + Plus + Minus (LB + RB + Menu + View on an Xbox pad) for three seconds. The F10 settings open with L + R + Plus. */
+static void quit_chord(u64 buttons){
+  const u64 chord=(1ull<<6)|(1ull<<7)|(1ull<<10)|(1ull<<11);
+  static u64 since;
+  if((buttons&chord)!=chord){ since=0; return; }
+  u64 now=plat_ns();
+  if(!since) since=now;
+  else if(now-since>=3000000000ull && !g_quit){ LOG("gamepad: the quit chord was held for 3 s: closing the game\n"); g_quit=1; }
+}
 static void gyro_poll_devices(const WinGamepad* devices, int allowed){
   if(!orbitals_gyro_wanted()) return;
   win_gamepads_motion_enable(1);
@@ -580,6 +596,7 @@ void video_poll(void){
   WinGamepad devices[WIN_GAMEPAD_SLOTS];
   PadState pads[WIN_GAMEPAD_SLOTS]={{0}};
   win_gamepads_poll(devices);
+  quit_chord(devices[0].pad.buttons|devices[1].pad.buttons);
   u64 scripted[WIN_GAMEPAD_SLOTS]={0}, elapsed=0;
   int have_script=g_script[0] || g_script2[0];
   if(have_script){
@@ -597,6 +614,7 @@ void video_poll(void){
     if(last_ids[i]!=devices[i].id){
       LOG("gamepad: P%d %s, id=%u VID:PID=%04x:%04x\n",i+1,devices[i].id?devices[i].name:"disconnected",
           devices[i].id,devices[i].vendor,devices[i].product);
+      orbitals_buttons_pad(i,devices[i].id?devices[i].name:NULL,devices[i].vendor);
       last_ids[i]=devices[i].id;
     }
     if(focused) pads[i]=devices[i].pad;
@@ -608,7 +626,7 @@ void video_poll(void){
   if(kb2){ b=0; lx=ly=rx=ry=0; }
   /* Explicit test scripts provide controllers even when no physical pads are attached. */
   __atomic_store_n(&g_pad1_connected,devices[0].id!=0 || g_script[0]!=0 || g_script_file[0]!=0,__ATOMIC_RELEASE);
-  __atomic_store_n(&g_pad2_connected,devices[1].id!=0 || kb2 || g_script2[0]!=0 || g_script_file[0]!=0,__ATOMIC_RELEASE);
+  __atomic_store_n(&g_pad2_connected,devices[1].id!=0 || kb2 || g_script2[0]!=0,__ATOMIC_RELEASE);
   if(panel_input){ g_pad=(PadState){0}; g_pad2=(PadState){0}; return; }
   b|=pads[0].buttons;
   if(!lx&&!ly){ lx=pads[0].lx; ly=pads[0].ly; } if(!rx&&!ry){ rx=pads[0].rx; ry=pads[0].ry; }

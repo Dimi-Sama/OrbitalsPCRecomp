@@ -2,8 +2,9 @@
 translator (dmsh_xlate: Ryujinx.Graphics.Shader, MIT, with TargetLanguage.Spirv / TargetApi.Vulkan) → <key>.spv and <key>.res.json. Ported: records,
 job_for (with vertex_ab, early_fragment_tests, tf_layout) and the integer-input retranslation, the last read from the SPIR-V instead of the MSL. Not ported,
 being Metal's: spv_single_lane, the geometry-to-compute lowering, spirv-cross and everything after it (docs/m5-record-shaders.md lists each edit)."""
-import hashlib, json, os, re, struct, subprocess, sys, tempfile
+import hashlib, json, os, re, struct, subprocess, sys, tempfile, threading
 import dmsh_ampere, dmsh_meshstage
+from nxs_host import TranslationHost
 NO_WINDOW = 0x08000000 if os.name == 'nt' else 0   # CREATE_NO_WINDOW: a tool started from the launcher (no console) opens no window
 
 CTL_MAGIC = bytes.fromhex('34127698')
@@ -169,7 +170,7 @@ def job_digest(job):
 
 class Translator:
     """dmsh_xlate (the installer's Windows build) run with dotnet; its identity is its DLLs' and its embedded sources' hashes"""
-    def __init__(self, bindir, dotnet='dotnet'):
+    def __init__(self, bindir, dotnet='dotnet', *, persistent=False, log=None):
         self.bindir, self.dotnet = bindir, dotnet
         self.dll = os.path.join(bindir, 'dmsh_xlate.dll')
         if not os.path.exists(self.dll): raise FileNotFoundError(self.dll)
@@ -182,6 +183,58 @@ class Translator:
         self.source_sha = r.stdout.strip()
         if r.returncode or not re.fullmatch(r'[0-9a-f]{16}', self.source_sha): raise RuntimeError(f'dmsh_xlate --source-sha failed: {r.stderr.strip()[:200]}')
         self.id = 'dmsh_xlate ' + self.source_sha + ' bin ' + h.hexdigest()[:16]
+        self._log = log
+        self._host_lock = threading.Lock()
+        self._idle_hosts = []
+        self._host_command = None
+        # The host lives outside xlate_bin, so a change to it does not invalidate shader caches.
+        host = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'xlate_host', 'dmsh_xlate_host.dll')
+        runtime = os.path.splitext(self.dll)[0] + '.runtimeconfig.json'
+        if persistent and os.path.isfile(host) and os.path.isfile(runtime):
+            self._host_command = [dotnet, 'exec', '--runtimeconfig', runtime, host, os.path.abspath(self.dll)]
+
+    def close(self):
+        with self._host_lock:
+            self._host_command = None
+            idle, self._idle_hosts = self._idle_hosts, []
+        for host in idle:
+            host.close()
+
+    def _translate(self, jobs, job_file, work, flags):
+        with self._host_lock:
+            command = self._host_command
+            host = self._idle_hosts.pop() if command and self._idle_hosts else None
+        if command:
+            started = host is None
+            try:
+                if started:
+                    host = TranslationHost(command, flags)
+                result = host.run(job_file, os.fspath(work))
+            except (OSError, EOFError, ValueError, RuntimeError) as error:
+                if host:
+                    host.close()
+                self.close()
+                if self._log:
+                    self._log(f'persistent .NET translator unavailable, using one process per batch: {error}')
+                # The failed request may have left partial results for this batch.
+                for job in jobs:
+                    for suffix in ('.spv', '.res.json'):
+                        try:
+                            os.unlink(os.path.join(work, job['key'] + suffix))
+                        except FileNotFoundError:
+                            pass
+            else:
+                if started and self._log:
+                    self._log('persistent .NET translator started')
+                with self._host_lock:
+                    if self._host_command:
+                        self._idle_hosts.append(host)
+                        host = None
+                if host:
+                    host.close()
+                return result
+        r = subprocess.run([self.dotnet, self.dll, job_file, work], capture_output=True, text=True, creationflags=flags)
+        return r.returncode, r.stderr
 
     def run(self, jobs, w, low_priority=True):
         """Translate a list of jobs into w; → {key: error} for the ones that failed"""
@@ -189,11 +242,11 @@ class Translator:
         with open(jp, 'w', encoding='utf-8') as stream:
             json.dump(jobs, stream)
         flags = 0x00004000 if low_priority and sys.platform == 'win32' else 0   # BELOW_NORMAL_PRIORITY_CLASS
-        r = subprocess.run([self.dotnet, self.dll, jp, w], capture_output=True, text=True, creationflags=flags | NO_WINDOW)
+        returncode, stderr = self._translate(jobs, jp, w, flags | NO_WINDOW)
         err = {}
-        for ln in r.stderr.splitlines():
+        for ln in stderr.splitlines():
             m = re.match(r'\[RED\] (\w+): (.*)', ln)
             if m: err[m.group(1)] = m.group(2)[:300]
         for j in jobs:
-            if j['key'] not in err and not os.path.exists(os.path.join(w, j['key'] + '.spv')): err[j['key']] = 'no spv (' + (r.stderr.strip()[-200:] or 'exit %d' % r.returncode) + ')'
+            if j['key'] not in err and not os.path.exists(os.path.join(w, j['key'] + '.spv')): err[j['key']] = 'no spv (' + (stderr.strip()[-200:] or 'exit %d' % returncode) + ')'
         return err

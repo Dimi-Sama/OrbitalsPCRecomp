@@ -3,6 +3,7 @@
 import os
 import queue
 import re
+import secrets
 import subprocess
 import threading
 import tkinter as tk
@@ -10,7 +11,7 @@ import webbrowser
 from pathlib import Path
 from tkinter import filedialog, ttk
 
-from . import VERSION, code_update, core, cpu_level, desktop, dialogs
+from . import VERSION, code_update, core, cpu_level, desktop, dialogs, lan
 from .core import (DEFAULT_SETTINGS, LOG, REPO, WINDOWS, InstallationLinksMissing, LauncherError, NupProgress,
                    Profiles, check_update, detect_installation, download_update, finish_session, game_source, game_supported, UNSUPPORTED_GAME_TEXT,
                    inspect_install_destination, install_fraction, installation, json_bytes, latest_run, launch,
@@ -64,7 +65,7 @@ class Launcher:
         self.task, self.stoppable, self.pace = Task(), False, Pace()   # the running job's stop switch and time left (tasks.py)
         self.install_step = None     # of the installation that runs
         self.install_target = None
-        self.install_compiler = tk.StringVar(root, "GCC")
+        self.install_compiler = tk.StringVar(root, "Clang")
         self.setup_open = self.closing = False
         self.job_bar = self.stop_button = None
         self.job = None
@@ -359,13 +360,19 @@ class Launcher:
         """A recompilation can also switch the processor level (cpu_level.py): offered where this PC has x86-64-v3."""
         return bool(self.game) and core.optimization_status(self.game)["level"] is not None and cpu_level.supports_v3()
 
-    def optimize_game(self):
+    def optimize_now(self):
+        """The title screen's card: a recompilation with the installed module's own processor level and compiler, no question asked."""
+        self.optimize_game(ask=False)
+
+    def optimize_game(self, ask=True):
         self.guard()
         game = self.game
         if game is None:
             raise LauncherError("Locate an installation.")
         text = self.optimize_text()
-        if cpu_level.supports_v3():
+        if not ask:
+            flags, clang = None, None
+        elif cpu_level.supports_v3():
             tuned = core.optimization_status(game)["level"] == cpu_level.LEVEL_FLAG
             text += ("\n\nThis processor has AVX2 (x86-64-v3). Game code compiled for it runs a little faster (2-5 % less CPU on the "
                      "game thread in tests) and only on processors with AVX2: moved to an older PC, it has to be recompiled. "
@@ -385,17 +392,18 @@ class Launcher:
             self.set_game(updated)
             self.page_state.set("The game code is optimized and ready to play.")
 
-        compiler = dialogs.choose(self.root, "Which compiler?",
-                                  "GCC is the default. Clang (experimental) compiles the game code about 2 to 3 times faster with "
-                                  "less memory, and the game runs at the same speed. Clang is downloaded once (" + ("88" if core.WINDOWS else "54") + " MB, checked).",
-                                  ("GCC", "Clang", "Cancel"))
-        if compiler not in (0, 1):
-            return
-        clang = compiler == 1
+        if ask:
+            compiler = dialogs.choose(self.root, "Which compiler?",
+                                      "Clang is the default: it compiles the game code in about 40 % less time than GCC with less memory, "
+                                      "and the game runs at the same speed. Clang is downloaded once (" + ("88" if core.WINDOWS else "54") + " MB, checked).",
+                                      ("Clang", "GCC", "Cancel"))
+            if compiler not in (0, 1):
+                return
+            clang = compiler == 0
         self.background("Optimizing the compiled game…", lambda: code_update.apply(
             game, code_update.RECOMPILE, cpu_flags=flags, task=self.task, clang=clang, local=self.local,
             on_progress=lambda s, n, t: self.events.put(("progress", (s, n, t)))),
-            done, demo="RECOMPILING ORBITALS", retry=self.optimize_game, stoppable=True)
+            done, demo="RECOMPILING ORBITALS", retry=lambda: self.optimize_game(ask), stoppable=True)
 
     def restore_game(self):
         self.guard()
@@ -481,7 +489,27 @@ class Launcher:
         if self.game and not shader_preparation(self.game, self.profiles) and not self.profiles.data.get("shader_prep_declined"):
             return Card("Shaders are not prepared", "The first session pauses for each new one. Preparing them all takes about 15 minutes, "
                         "once.", [("Prepare now", act(self.prepare_shaders)), ("Not now", act(self.skip_shaders))])
+        if self.game and self.optimize_offered():
+            return Card("The game code can run faster", "Some functions still run in the interpreter, the slow path. Recompiling them takes about as "
+                        "long as the first setup, once. Saves, settings and shaders stay; the current code is kept until the new one passes its checks.",
+                        [("Optimize now", act(self.optimize_now)), ("Not now", act(self.skip_optimize))])
         return None
+
+    def optimize_signature(self):
+        """What the card was declined for: it comes back when the kit or a session brings more functions."""
+        st = core.optimization_status(self.game)
+        return [st["new"], st["discovered_missing"], st["compiled"]]
+
+    def optimize_offered(self):
+        try:
+            return (not self.process and core.optimization_status(self.game)["available"]
+                    and self.profiles.data.get("optimize_declined") != self.optimize_signature())
+        except (OSError, LauncherError, ValueError):
+            return False
+
+    def skip_optimize(self):
+        self.profiles.update(optimize_declined=self.optimize_signature())
+        self.refresh()
 
     def skip_shaders(self):
         self.profiles.update(shader_prep_declined=True)
@@ -649,7 +677,10 @@ class Launcher:
         settings, tools = ("SETTINGS", "Graphics, controls, general", go("Graphics"), True), ("TOOLS", "Shortcuts, updates, reports, logs", go("Tools"), True)
         if self.game:
             menu = [("PLAY", "The game is running" if self.process else "Start the game · two players: plug in a second controller",
-                     lambda: self.action(self.play), not busy), settings, ("SAVES", "Back up, import, export", go("Saves"), True),
+                     lambda: self.action(self.play), not busy),
+                    ("LAN CO-OP", "Host or join on Windows or Linux",
+                     lambda: self.action(lambda: self.play(lan_mode=True)), not busy),
+                    settings, ("SAVES", "Back up, import, export", go("Saves"), True),
                     ("GAME FILES", "What is installed, shaders", files, True), tools]
         else:
             menu = [("SET UP ORBITALS", "From your own copy: about 20 to 60 minutes, once", files, True), settings, tools]
@@ -731,7 +762,7 @@ class Launcher:
         clang = self.install_compiler.get() == "Clang"
         self.install_step = 0 if from_nup else 1
         self.background("Checking the NUP archive…" if from_nup else "Installing…",
-                        lambda: stage_install(source, destination, from_nup=from_nup, local=self.local, clang=clang,
+                        lambda: stage_install(source, destination, from_nup=from_nup, local=self.local, clang=clang, upscaler_files=True,
                                               task=self.task if from_nup else None,
                                               reuse_game=self.game if from_nup else None,
                                               on_extract=lambda event: self.events.put(("progress", event)),
@@ -893,12 +924,38 @@ class Launcher:
                 self.view.progress()
         self.root.after(90, self.poll_job)
 
-    def play(self):
+    def choose_lan(self):
+        choice = dialogs.choose(self.root, "LAN co-op",
+                                "Wait for both title screens, then select Play Local on each PC.",
+                                ("Host", "Join", "Cancel"))
+        if choice not in (0, 1):
+            return None
+        peer = dialogs.ask_text(self.root, "Other PC",
+                                "Enter the other PC's private IPv4 address.",
+                                check=lan.validate_peer)
+        if peer is None:
+            return None
+        host = choice == 0
+        key = dialogs.ask_text(self.root, "LAN session key",
+                               "Share this key privately with the other player." if host else "Enter the key shared by the host.",
+                               value=secrets.token_hex(16) if host else "",
+                               check=lan.validate_key, masked=not host)
+        if key is not None:
+            try:
+                return lan.Session.create("host" if host else "join", peer, key)
+            except ValueError as error:
+                raise LauncherError(str(error)) from error
+        return None
+
+    def play(self, *, lan_mode=False):
         self.guard()
         if not self.game:
             raise LauncherError("Locate an installation.")
+        if lan_mode and not game_supported(self.game.ids):
+            raise LauncherError("LAN co-op uses the full Orbitals 1.0.5 build.")
+        resume = (lambda: self.play(lan_mode=True)) if lan_mode else self.play
         if self.old_game():
-            self.recompile_game(then=self.play)
+            self.recompile_game(then=resume)
             return
         if not game_supported(self.game.ids):
             answer = dialogs.choose(self.root, "Game 1.0.0 is no longer supported", UNSUPPORTED_GAME_TEXT +
@@ -910,10 +967,15 @@ class Launcher:
             if answer in (None, 2):
                 return
             if answer == 0:
-                self.prepare_shaders(confirm=False, then=self.play)
+                self.prepare_shaders(confirm=False, then=resume)
                 return
             self.profiles.update(shader_prep_declined=True)
         options = {"runtime_override": self.runtime_override} if self.runtime_override else {}
+        if lan_mode:
+            session = self.choose_lan()
+            if session is None:
+                return
+            options["lan_session"] = session
         self.background("Starting Orbitals…", lambda: launch(self.game, self.profiles, **options), self.started)
 
     def started(self, result):
@@ -977,6 +1039,28 @@ class Launcher:
         if not url or not re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/issues", url):
             raise LauncherError("Set the issues URL in Settings.")
         webbrowser.open(url)
+
+    def fetch_upscaler_files(self):
+        """Tools > Upscaler files: the FSR / DLSS files from AMD's and NVIDIA's repositories, next to the game (launcher/upscalers.py)."""
+        self.guard()
+        game = self.game
+        if game is None:
+            raise LauncherError("Locate an installation.")
+
+        def work():
+            from . import upscalers
+            result = upscalers.fetch(game.root, lambda fraction, text: self.events.put(("progress", (1, 1, text))), kit=core.REPO)
+            built = core.build_fsr4_linux(game.root, self.local, lambda text: self.events.put(("progress", (1, 1, text))))
+            if built:
+                result["failed"].append(("FSR 4 for Linux", built))
+            elif not core.WINDOWS and (game.root / "amd_fidelityfx_upscaler_vk.so").is_file():
+                result["got"].append("amd_fidelityfx_upscaler_vk.so")
+            if result["failed"]:
+                raise LauncherError("Some files could not be downloaded:\n" + "\n".join(f"{name}: {why}" for name, why in result["failed"]))
+            return result
+        self.background("Downloading the upscaler files…", work,
+                        lambda result: show_text(self.root, "Upscaler files", "Ready beside the game: " + (", ".join(result["got"]) or "nothing to download")
+                                                 + "\n\nChoose FSR temporal or DLSS in Settings > Graphics > Upscaling filter."))
 
     def inspect_system(self):
         self.background("Reading the system information…",

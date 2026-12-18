@@ -40,9 +40,10 @@ def main():
         mode, typ, sha = meta.split()
         if typ == 'commit': refused.append((path, 'a submodule (the public tree has none)')); continue
         if any(fnmatch.fnmatch(path, p) for p in pats): dropped.append(path); continue
-        why = audit_rules.name_reason(path)
+        data = git('cat-file', 'blob', sha) if audit_rules.is_kit_hints(path) else None
+        why = audit_rules.name_reason(path, data)
         if why: refused.append((path, why)); continue
-        data = git('cat-file', 'blob', sha)
+        if data is None: data = git('cat-file', 'blob', sha)
         for r in audit_rules.text_reasons(path, data): refused.append((path, r))
         if len(data) > audit_rules.MAX_FILE: big.append((path, len(data)))
         keep.append((mode, sha, path))

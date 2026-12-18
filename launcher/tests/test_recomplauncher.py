@@ -5,6 +5,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,8 +13,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from launcher import VERSION, core, recomplauncher as managed
+from launcher.__main__ import main as launcher_main
 from launcher.tests.test_nup import package_archive
 from test_launcher import build_fixture
+os.environ.setdefault("LIFTOFF_NO_UPSCALER_FILES", "1")   # no test downloads the vendors' files
 
 
 class RecompLauncherTest(unittest.TestCase):
@@ -80,7 +83,8 @@ class RecompLauncherTest(unittest.TestCase):
         expected = b"first update"
         updated_main = pack_update(expected)
         manifest = json.loads((core.REPO / "recomplauncher.json").read_text(encoding="utf-8"))
-        clang_args = next(option["args"] for option in manifest["prepare"]["options"] if option["id"] == "clang")
+        gcc_args = next(option["args"] for option in manifest["prepare"]["options"] if option["id"] == "gcc")
+        clang_args = []   # Clang is the default (#62)
         with patch.object(core, "install_from_files", side_effect=compile_fixture) as compile:
             code, out = self.run_managed("--prepare", f"--game={archive}", *clang_args)
         self.assertEqual(code, 0, out)
@@ -94,7 +98,7 @@ class RecompLauncherTest(unittest.TestCase):
         expected = b"different update"
         updated_main = pack_update(expected)
         with patch.object(core, "install_from_files", side_effect=compile_fixture) as compile:
-            code, out = self.run_managed("--prepare", f"--game={archive}")
+            code, out = self.run_managed("--prepare", f"--game={archive}", *gcc_args)
         self.assertEqual(code, 0, out)
         compile.assert_called_once()
         self.assertFalse(compile.call_args.kwargs["clang"])
@@ -258,6 +262,30 @@ class RecompLauncherTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("already open", out)
 
+    def test_quiver_can_play_with_data_and_settings_alone(self):
+        os.environ.pop("RECOMPLAUNCHER")
+        os.environ.pop("RECOMPLAUNCHER_VERSION")
+        game_dir = self.root / "Liftoff installation"
+        build_fixture(game_dir)
+        profiles = core.Profiles(self.local)
+        profiles.update(install=str(game_dir))
+        profiles.update_active(settings={"gfx_preset": "Low"})
+        run = self.local / "runs" / "test"
+        run.mkdir(parents=True)
+        (run / "Orbitals.log").write_text("Fixture", encoding="utf-8")
+        process = SimpleNamespace(wait=lambda: 0)
+
+        for data_args in (["--data", str(self.data)], [f"--data={self.data}"]):
+            with (self.subTest(data_args=data_args),
+                  patch.object(sys, "argv", ["launcher", *data_args, "--set=gfx_preset=High"]),
+                  patch.object(managed.code_update, "kit_differs", return_value=False),
+                  patch.object(managed, "launch", return_value=(process, run)) as launch):
+                self.assertEqual(launcher_main(), 0)
+                launch.assert_called_once()
+                self.assertEqual(launch.call_args.args[0].root, game_dir)
+                self.assertEqual(launch.call_args.kwargs["overrides"], {"gfx_preset": "High"})
+        self.assertEqual(core.Profiles(self.local).settings["gfx_preset"], "Low")
+
     def test_prepare_retries_a_transient_windows_directory_lock(self):
         real_rename = Path.rename
         denied = []
@@ -298,6 +326,26 @@ class RecompLauncherTest(unittest.TestCase):
         self.assertEqual(old_save.read_bytes(), b"latest save")
         self.assertEqual(list(self.game.parent.glob(".orbitals-prepare-*")), [])
 
+    def test_every_manifest_setting_choice_is_accepted_by_the_launcher(self):
+        """The manifest is what RecompLauncher shows: each of its choices has to be a setting Liftoff knows with a value it accepts, so a
+        new Liftoff setting that the manifest names wrongly (or a renamed choice) fails here and not in the player's session."""
+        manifest = json.loads((core.REPO / "recomplauncher.json").read_text(encoding="utf-8"))
+        seen = set()
+        for row in manifest["settings"]:
+            for choice in row.get("choices", []):
+                for text in choice["args"]:
+                    key, value = managed.setting(text.removeprefix("--set="))
+                    core.validate_settings(core.DEFAULT_SETTINGS | {key: value})
+                    seen.add(key)
+            if row["id"] == "volume":
+                continue
+            self.assertTrue(row.get("choices"), row["id"])
+        # the 0.2 additions are reachable from RecompLauncher
+        for key in ("upscale_quality", "frame_generation", "fps_unlocked", "no_dcc", "pass_barrier_every", "button_layout"):
+            self.assertIn(key, seen)
+        upscale = next(row for row in manifest["settings"] if row["id"] == "upscale")
+        self.assertTrue({"--set=upscale=FSR temporal", "--set=upscale=DLSS"} <= {a for c in upscale["choices"] for a in c["args"]})
+
     def test_button_layout_manifest_choices_apply_to_both_frontends_for_one_session(self):
         self.prepare_fixture()
         with (self.game / core.EXE).open("ab") as exe:
@@ -306,7 +354,7 @@ class RecompLauncherTest(unittest.TestCase):
         profiles.update_active(settings=profiles.settings | {"button_layout": "PlayStation"})
         manifest = json.loads((core.REPO / "recomplauncher.json").read_text(encoding="utf-8"))
         setting = next(row for row in manifest["settings"] if row["id"] == "button_layout")
-        values = {"Liftoff profile": "playstation", "Nintendo": None, "Xbox": "xbox", "PlayStation": "playstation"}
+        values = {"Liftoff profile": "playstation", "Automatic": None, "Nintendo": "nintendo", "Xbox": "xbox", "PlayStation": "playstation"}
         self.assertEqual({choice["label"] for choice in setting["choices"]}, values.keys())
         popen = subprocess.Popen
         sessions = []
@@ -338,7 +386,8 @@ class RecompLauncherTest(unittest.TestCase):
                     ini = (sessions[0] / "Orbitals.ini").read_text(encoding="utf-8").splitlines()
                     layout = values[choice["label"]]
                     applied = [line for line in ini if line.startswith(("button_layout=", "button_accept_bottom="))]
-                    self.assertEqual(applied, [f"button_layout={layout}", "button_accept_bottom=1"] if layout else [])
+                    wanted = [f"button_layout={layout}"] + (["button_accept_bottom=1"] if layout in ("xbox", "playstation") else []) if layout else []
+                    self.assertEqual(applied, wanted)
                     self.assertEqual(core.Profiles(self.local).settings["button_layout"], "PlayStation")
 
     def test_prepare_reuses_compatible_code_in_the_managed_folder(self):

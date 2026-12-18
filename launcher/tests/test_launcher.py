@@ -13,7 +13,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from launcher import core, reports
+from launcher import core, lan, reports
+os.environ.setdefault("LIFTOFF_NO_UPSCALER_FILES", "1")   # no test downloads the vendors' files
 
 
 def build_fixture(path, build_byte=b"n"):
@@ -112,6 +113,13 @@ class InstallJobsTest(unittest.TestCase):
         with patch.dict(os.environ, {"ORBITALS_COMPILE_JOBS": "0"}):
             self.assertTrue(1 <= core.install_jobs() <= 16)
 
+    def test_jobs_leave_room_for_the_system_and_the_recompiler(self):
+        GB = 2**30
+        self.assertEqual(core.memory_jobs(16 * GB), 21)     # a 32 GB PC with a browser open: still capped at 16 by install_jobs
+        self.assertEqual(core.memory_jobs(11 * GB), 11)     # a 16 GB PC: 5.5 GB + 11 jobs x 0.5 GB fit in 11 GB
+        self.assertEqual(core.memory_jobs(7 * GB), 3)
+        self.assertEqual(core.memory_jobs(4 * GB), 1)       # never below one job
+
 
 class LocalStateTest(unittest.TestCase):
     def setUp(self):
@@ -129,6 +137,16 @@ class LocalStateTest(unittest.TestCase):
         self.profiles = core.Profiles(self.root / "launcher")
         self.native = self.root / "build with spaces"
         self.data = build_fixture(self.native)
+
+    @unittest.skipUnless(core.WINDOWS, "Windows junctions")
+    def test_junction_timeout_is_reported_without_waiting_on_pipes(self):
+        target = self.root / "link"
+        with patch.object(core.subprocess, "run", side_effect=subprocess.TimeoutExpired("mklink", 10)) as run:
+            with self.assertRaisesRegex(core.LauncherError, "Timed out creating a local junction"):
+                core.link_directory(target, self.data)
+        for stream in ("stdin", "stdout", "stderr"):
+            self.assertEqual(run.call_args.kwargs[stream], subprocess.DEVNULL)
+        self.assertEqual(run.call_args.kwargs["timeout"], 10)
 
     def test_move_reconnects_broken_links_without_touching_binaries(self):
         copy = build_fixture(self.root / "original copy")
@@ -259,6 +277,17 @@ class LocalStateTest(unittest.TestCase):
         core.import_pc_settings(run, self.profiles)
         _, env = core.launch_options(core.installation(self.native), run, self.root / "cache", self.profiles.settings)
         self.assertEqual(env["NXRT_VK_UPSCALE"], "fsr1")
+
+    def test_temporal_upscalers_and_frame_generation_reach_the_game(self):
+        run = self.profiles.directory / "runs" / "session"
+        run.mkdir(parents=True)
+        game = core.installation(self.native)
+        for upscale, fg, upscaler, generation in (("Standard", True, "standard", None), ("FSR temporal", False, "fsr", None),
+                                                  ("FSR temporal", True, "fsr", "fsr"), ("DLSS", True, "dlss", "dlss")):
+            settings = dict(self.profiles.settings, upscale=upscale, frame_generation=fg)
+            _, env = core.launch_options(game, run, self.root / "cache", settings)
+            self.assertEqual(env["NXRT_VK_UPSCALE"], upscaler)
+            self.assertEqual(env.get("NXRT_VK_FG"), generation)
 
     def test_fps_counter_reaches_the_game_and_comes_back_from_it(self):
         game = core.installation(self.native)
@@ -549,6 +578,36 @@ class LocalStateTest(unittest.TestCase):
             self.assertIn("fixture", (run / "console.log").read_text())
             self.assertFalse((run / core.EXE).exists())
 
+    def test_lan_uses_the_active_profile_and_cleans_up_its_overlay(self):
+        game = core.installation(self.native)
+        with (game.root / core.EXE).open("ab") as runtime:
+            runtime.write(b"--check-lan")
+        (game.romfs / "UECommandLine.txt").write_text("Orbitals.uproject", encoding="utf-8")
+        key = "a" * 32
+        session = lan.Session.create("join", "127.0.0.2", key)
+        self.assertNotIn(key, repr(session))
+        popen = subprocess.Popen
+
+        def stand_in(command, **kwargs):
+            if "cwd" not in kwargs:
+                return popen(command, **kwargs)
+            run, env = kwargs["cwd"], kwargs["env"]
+            overlay = run / lan.OVERLAY
+            self.assertEqual(env["SWR_LAN_ROLE"], "join")
+            self.assertEqual(env["SWR_LAN_PEER"], "127.0.0.2")
+            self.assertEqual(env["SWR_LAN_KEY"], key)
+            self.assertEqual(Path(env["SWR_ROMFS_EXTRA_OVERLAY"]), overlay)
+            self.assertEqual((run / core.DATA / "save").resolve(), self.profiles.saves.resolve())
+            self.assertIn("127.0.0.2:7777", (overlay / "UECommandLine.txt").read_text())
+            self.assertNotIn(key, " ".join(command))
+            return popen([sys.executable, "-c", "pass"], **kwargs)
+
+        with patch("launcher.core.subprocess.Popen", side_effect=stand_in):
+            process, run = core.launch(game, self.profiles, lan_session=session)
+        core.finish_session(run, process.wait(timeout=10))
+        self.assertFalse((run / lan.OVERLAY).exists())
+        self.assertEqual((game.romfs / "UECommandLine.txt").read_text(), "Orbitals.uproject")
+
     def launched_ini(self, **settings):
         """The session's Orbitals.ini of a launch with these profile settings (the game is a stand-in process)."""
         self.profiles.update_active(settings=self.profiles.profile["settings"] | settings)
@@ -575,6 +634,9 @@ class LocalStateTest(unittest.TestCase):
             self.assertEqual(ini["button_layout"], value)
             self.assertEqual(ini["button_accept_bottom"], "1")
         ini = self.launched_ini(button_layout="Nintendo")
+        self.assertEqual(ini["button_layout"], "nintendo")
+        self.assertNotIn("button_accept_bottom", ini)
+        ini = self.launched_ini(button_layout="Automatic")   # the runtime's own default: the prompts follow the controller
         self.assertNotIn("button_layout", ini)
         self.assertNotIn("button_accept_bottom", ini)
 
@@ -586,7 +648,7 @@ class LocalStateTest(unittest.TestCase):
 
     def test_nintendo_clears_previous_game_ini_accept_override(self):
         (self.native / "Orbitals.ini").write_text("button_layout=playstation\nbutton_accept_bottom=1\n")
-        ini = self.launched_ini(button_layout="Nintendo")
+        ini = self.launched_ini(button_layout="Automatic")
         self.assertNotIn("button_layout", ini)
         self.assertNotIn("button_accept_bottom", ini)
 

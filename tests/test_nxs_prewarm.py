@@ -32,6 +32,19 @@ def compute_capture():
     return key, ctl, code
 
 
+class LiveLookupTests(unittest.TestCase):
+    def test_only_requested_keys_are_read_and_partial_entries_retry(self):
+        from unittest.mock import Mock
+        cache = Mock()
+        cache.lookup.side_effect = [(b'present', {}), None, OSError(), ValueError()]
+        done = set()
+        pending = L.untranslated(['ready', 'new', 'busy', 'broken'], cache, 'active', done)
+        self.assertEqual(pending, ['new', 'busy', 'broken'])
+        self.assertEqual(done, {'ready'})
+        self.assertEqual([call.args for call in cache.lookup.call_args_list],
+                         [(k, 'active') for k in ('ready', 'new', 'busy', 'broken')])
+
+
 class TexelBufferSelectionTests(unittest.TestCase):
     def test_literal_widths_and_instruction_numbers_are_not_buffer_uses(self):
         words = [S.MAGIC, 0x00010600, 0, 100, 0,
@@ -342,6 +355,36 @@ class PrewarmTests(unittest.TestCase):
         self.assertIn('another shader chain', report[-1]['error'])
         self.assertEqual((self.cache / 'vk' / 'CHAIN').read_text().strip(), 'other-chain')
         self.assertEqual(module.read_bytes(), offline_spv)
+
+    @unittest.skipUnless(os.environ.get('NXSHADER_TEST_DOTNET'), 'requires .NET 10')
+    def test_persistent_translator_reuses_host_and_falls_back_if_it_exits(self):
+        dotnet = os.environ['NXSHADER_TEST_DOTNET']
+        key = self.write_capture()
+        corpus = L.DumpCorpus(self.dump)
+        name, record = corpus.record(key)
+        regular = F.Translator(TOOLS / 'xlate_bin', dotnet)
+        messages = []
+        persistent = F.Translator(TOOLS / 'xlate_bin', dotnet, persistent=True, log=messages.append)
+        self.addCleanup(persistent.close)
+        self.assertEqual(persistent.id, regular.id)
+
+        def translate(translator, folder):
+            work = self.cache.parent / folder
+            work.mkdir()
+            job, _ = F.job_for(key, name, record, work, corpus.facts)
+            self.assertEqual(translator.run([job], work), {})
+            return [(work / (key + suffix)).read_bytes() for suffix in ('.spv', '.res.json')]
+
+        reference = translate(regular, 'regular')
+        self.assertEqual(translate(persistent, 'first'), reference)
+        self.assertEqual(translate(persistent, 'second'), reference)
+        self.assertEqual(messages, ['persistent .NET translator started'])
+        host = persistent._idle_hosts[0]
+        host.process.kill()
+        host.process.wait()
+        self.assertEqual(translate(persistent, 'fallback'), reference)
+        self.assertIn('using one process per batch', messages[-1])
+        self.assertEqual(persistent._idle_hosts, [])
 
     @unittest.skipUnless(os.environ.get('NXSHADER_TEST_DOTNET'), 'requires .NET 10 and SPIRV-Tools')
     def test_validation_failure_does_not_publish(self):

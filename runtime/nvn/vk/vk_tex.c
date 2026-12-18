@@ -18,13 +18,16 @@
 typedef struct { uint64_t pool; int64_t off; int32_t target, format, samples, cls, storage_img, pkg_bh; uint32_t w, h, d, levels, stride, layout_flags; } skey;
 volatile LONG g_vkt_reg_gen;   // see vkt_reg_tex
 static vk_hmap g_share = {sizeof(skey)}, g_serial = {8}, g_live = {8}, g_cpu = {8}, g_samp = {sizeof(samp_par)};
-static SRWLOCK g_lk = SRWLOCK_INIT;   // every table here; the replay and the present thread take it
+#include "vk_rwlock.h"
+static vk_rw g_tl = VK_RW_INIT("NXRT_VK_TEX_RWLOCK", 0);   // (mutex by default on Linux: q11, its holders are mostly writers; the rwlock blocked longer)   // every table here; the replay and the present thread take it (research: a real rwlock on Linux, vk_rwlock.h)
+void vkt_lock_wait(uint64_t *ns, uint64_t *n) { *ns = atomic_load(&g_tl.wait_ns); *n = atomic_load(&g_tl.waits); }
 static vkt_reg *g_reg; static int g_nreg; static samp_par *g_sreg; static uint8_t *g_sreg_ok; static int g_nsreg;
 static int g_pool_n;   // the texture pool's capacity (IDs past it read as empty: the replay's descriptor lookups)
 int vkt_pool_n(void) { return g_pool_n; }
 static uint64_t g_frame;
 static _Atomic uint64_t s_images, s_bytes, s_uploads, s_reuploads, s_up_bytes, s_up_ns, s_shared, s_astc_fast, s_astc_high, s_cpuw, s_evicted, s_samplers;
 int vkc_int(const char *name, int def);
+static _Atomic uint64_t s_reup_b, s_reup_dirty, s_reup_half; static _Atomic uint64_t s_part_skip, s_part_skip_b;   // research: levels / layers a partial re-upload kept, and their storage bytes   // research: re-uploaded bytes, those in written pages, those of textures less than half written
 static _Atomic uint64_t s_up_ns_sf, s_up_ns_sr, s_up_n_sastc;   // upload time of CPU-storage textures: first upload, again after a change; ASTC ones among them
 static _Atomic uint64_t s_bc1_images, s_bc1_redo, s_bc1_saved;   // opaque ASTC as BC1: images, made again as BC3, upload bytes saved
 static _Atomic uint64_t s_pf_jobs, s_pf_dropped;
@@ -43,6 +46,7 @@ static pf_ready *ready_take(const tex_t *t) {
 }
    // texture prefetch: textures done, refused (queue full)
 static _Atomic uint64_t s_tm_read, s_tm_conv, s_tm_stage, s_tm_join, s_ev_back, s_ev_back_b;   // where upload() spends its time; textures that came back after eviction
+static _Atomic uint64_t s_direct_stage_bytes;
 static vk_hmap g_evicted = {8};   // storage address of each texture evicted so far
 // ASTC levels / layers still at the fast pass: where their high-quality data goes
 typedef struct { vka_key key; vkt_image *im; uint32_t level, layer, w, h, slices; } upgrade_t;
@@ -97,7 +101,10 @@ static void shape(const nvn_texdesc *d, VkImageType *type, VkImageViewType *vt, 
     }
 }
 
+static _Atomic uint64_t s_fl_miss;
 static VkImageView make_view(vkt_image *im, VkFormat f, VkImageViewType vt, VkComponentMapping swz, uint32_t base_level, uint32_t nlevels, uint32_t base_layer, uint32_t nlayers, VkImageAspectFlags aspect) {
+    if (im->nfl) { int in = 0; for (int i = 0; i < im->nfl; i++) in |= im->fl[i] == f;
+        if (!in) { atomic_fetch_add(&s_fl_miss, 1); static int n; if (n++ < 16) VKRED("dcc_list: a %ux%u image made as format %d viewed as %d (outside its format list)", im->w, im->h, (int)im->fl[0], (int)f); } }
     VkImageViewCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, im->img, vt, f, swz, {aspect, base_level, nlevels, base_layer, nlayers}};
     // A view in a format the image's storage use does not allow (an sRGB view of an RGBA8 image that compute shaders write: VUID-VkImageViewCreateInfo-usage-02275,
     // seen in gameplay) leaves storage out of the view's usage
@@ -128,13 +135,13 @@ void vkt_log_stats(void) {
     VKLOG("textures: %llu images, %llu MB; last 5 s: %llu uploads, %llu MB, %.0f ms in upload (ASTC %.0f ms, %.1f Mtexels), %llu allocations %.0f ms; device memory %llu of %llu MB, tiles %llu MB", (unsigned long long)atomic_load(&s_images), (unsigned long long)(atomic_load(&s_bytes) >> 20),
           (unsigned long long)(u - pu), (unsigned long long)((b - pb) >> 20), (n - pn) / 1e6, (st.fast_ns - pat) / 1e6, (st.fast_texels - pa) / 1e6, (unsigned long long)(ac - pac), (a - (uint64_t)0) / 1e6 * 0 + (double)0, (unsigned long long)(use >> 20), (unsigned long long)(bud >> 20), (unsigned long long)(g_sp.live * SP_TILE >> 20));
     pu = u; pb = b; pn = n; pat = st.fast_ns; pa = st.fast_texels; pac = ac;
-    { void vks_wait_report(void), kernel_svc_report(void), vk_memreport_log(void); vks_wait_report(); kernel_svc_report(); vk_memreport_log(); }
-    { uint64_t rt = 0, cmp = 0, oth = 0, sysb = 0, rts = 0, age[5] = {0}, cage[5] = {0}; uint32_t big = 0, nrt = 0, nrts = 0; AcquireSRWLockShared(&g_lk);
+    { void vks_wait_report(void), kernel_svc_report(void), vk_memreport_log(void), vks_latency_report(void); vks_wait_report(); vks_latency_report(); kernel_svc_report(); vk_memreport_log(); }
+    { uint64_t rt = 0, cmp = 0, oth = 0, sysb = 0, rts = 0, age[5] = {0}, cage[5] = {0}; uint32_t big = 0, nrt = 0, nrts = 0; vk_rw_rd(&g_tl);
       for (uint32_t i = 0; i < g_share.cap; i++) { vkt_image *o = g_share.vals[i]; if (!o || o->sp) continue;
           uint64_t z = o->alloc.size; if (o->alloc.sys) { sysb += z; if (o->usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) { rts += z; nrts++; } continue; }
           uint64_t idle = g_frame - o->last_frame; int ab = idle < 60 ? 0 : idle < 600 ? 1 : idle < 3600 ? 2 : idle < 14400 ? 3 : 4;
           if (o->fi->flags & VKF_COMPRESSED) { cmp += z; cage[ab] += z; } else if (o->usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) { rt += z; nrt++; age[ab] += z; if (z >= (32u << 20)) big++; } else oth += z; }
-      ReleaseSRWLockShared(&g_lk);
+      vk_rw_rd_end(&g_tl);
       VKLOG("idle for under 60 / 600 / 3600 / 14400 frames / longer: render targets %llu / %llu / %llu / %llu / %llu MB, compressed textures %llu / %llu / %llu / %llu / %llu MB", (unsigned long long)(age[0] >> 20), (unsigned long long)(age[1] >> 20), (unsigned long long)(age[2] >> 20), (unsigned long long)(age[3] >> 20), (unsigned long long)(age[4] >> 20), (unsigned long long)(cage[0] >> 20), (unsigned long long)(cage[1] >> 20), (unsigned long long)(cage[2] >> 20), (unsigned long long)(cage[3] >> 20), (unsigned long long)(cage[4] >> 20));
       uint64_t dbud = 0, duse = 0; vk_budget(&dbud, &duse);   // the driver's own figures: over its budget, Windows moves video memory out behind our back
       VKLOG("device memory by kind, %llu MB by our count: render targets %llu MB (%u, %u of 32 MB or more), compressed textures %llu MB, other textures %llu MB, tiles %llu MB; textures in system memory %llu MB, of which %u render targets %llu MB; the driver: %llu of %llu MB%s", (unsigned long long)(vk_device_used() >> 20), (unsigned long long)(rt >> 20), nrt, big, (unsigned long long)(cmp >> 20), (unsigned long long)(oth >> 20), (unsigned long long)(g_sp.live * SP_TILE >> 20), (unsigned long long)(sysb >> 20), nrts, (unsigned long long)(rts >> 20),
@@ -142,12 +149,25 @@ void vkt_log_stats(void) {
     { static uint64_t pr, pc, ps, pj, pe, peb, pst; uint64_t r = atomic_load(&s_tm_read), c = atomic_load(&s_tm_conv), s = atomic_load(&s_tm_stage), j = atomic_load(&s_tm_join), e = atomic_load(&s_ev_back), eb = atomic_load(&s_ev_back_b); vkm_stats_t ms; vkm_stats(&ms);
       { static uint64_t pf_, pr_, pa_; uint64_t f_ = atomic_load(&s_up_ns_sf), r_ = atomic_load(&s_up_ns_sr), a_ = atomic_load(&s_up_n_sastc);
         VKLOG("uploads of CPU-storage textures, last 5 s: first %.0f ms, again after a change %.0f ms, %llu of them ASTC", (f_ - pf_) / 1e6, (r_ - pr_) / 1e6, (unsigned long long)(a_ - pa_)); pf_ = f_; pr_ = r_; pa_ = a_; }
+        { static uint64_t pb, pd, ph; uint64_t b_ = atomic_load(&s_reup_b), d_ = atomic_load(&s_reup_dirty), h_ = atomic_load(&s_reup_half); if (b_ != pb) VKLOG("re-uploads, last 5 s (reup_stats): %.1f MB, of which %.1f MB in pages written since; %.1f MB of textures less than half written", (b_ - pb) / 1048576.0, (d_ - pd) / 1048576.0, (h_ - ph) / 1048576.0); pb = b_; pd = d_; ph = h_;
+          static uint64_t pk, pkb; uint64_t k_ = atomic_load(&s_part_skip), kb_ = atomic_load(&s_part_skip_b); if (k_ != pk) VKLOG("partial re-uploads, last 5 s (tex_partial): %llu levels / layers kept, %.1f MB of storage not read again", (unsigned long long)(k_ - pk), (kb_ - pkb) / 1048576.0); pk = k_; pkb = kb_; }
+      // research/xperf-phase5 (measurement only): render targets idle for 600 frames or more, split by whether a more recently used image covers
+      // part of the same guest storage (its content there is newer, so the idle one is an outdated alias) or nothing else does (asleep, content its own)
+      { uint64_t sh = 0, alone = 0; uint32_t nsh = 0, nal = 0; vk_rw_rd(&g_tl);
+        for (uint32_t i = 0; i < g_share.cap; i++) { const vkt_image *o = g_share.vals[i];
+            if (!o || o->sp || o->alloc.sys || !o->mem || !(o->usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) || g_frame - o->last_frame < 600) continue;
+            int over = 0; uint64_t a0 = (uint64_t)(uintptr_t)o->mem, a1 = a0 + (o->storage ? o->storage : 1);
+            for (uint32_t j = 0; j < g_share.cap && !over; j++) { const vkt_image *p = g_share.vals[j]; if (!p || p == o || !p->mem || p->last_frame <= o->last_frame) continue;
+                uint64_t b0 = (uint64_t)(uintptr_t)p->mem, b1 = b0 + (p->storage ? p->storage : 1); over = a0 < b1 && b0 < a1; }
+            if (over) { sh += o->alloc.size; nsh++; } else { alone += o->alloc.size; nal++; } }
+        vk_rw_rd_end(&g_tl);
+        VKLOG("idle render targets (600+ frames, research): %llu MB in %u under a newer image's storage (outdated aliases), %llu MB in %u alone", (unsigned long long)(sh >> 20), nsh, (unsigned long long)(alone >> 20), nal); }
       { uint64_t mb[2][4] = {{0}}; uint32_t cnt[2][4] = {{0}};   // [in system memory][0 render target / storage image, 1 CPU-storage compressed, 2 other compressed, 3 other]
-        AcquireSRWLockShared(&g_lk);
+        vk_rw_rd(&g_tl);
         for (uint32_t i = 0; i < g_share.cap; i++) { const vkt_image *o = g_share.vals[i]; if (!o || o->sp) continue;
             int c = (o->usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT)) ? 0 : (o->fi->flags & VKF_COMPRESSED) ? (o->cls == VKT_STORAGE ? 1 : 2) : 3;
             mb[o->alloc.sys ? 1 : 0][c] += o->alloc.size; cnt[o->alloc.sys ? 1 : 0][c]++; }
-        ReleaseSRWLockShared(&g_lk);
+        vk_rw_rd_end(&g_tl);
         VKLOG("images held (MB / count), video memory: targets %llu/%u, CPU-storage compressed %llu/%u, other compressed %llu/%u, other %llu/%u; system memory: %llu/%u, %llu/%u, %llu/%u, %llu/%u; all device memory %llu MB, system %llu MB",
               (unsigned long long)(mb[0][0] >> 20), cnt[0][0], (unsigned long long)(mb[0][1] >> 20), cnt[0][1], (unsigned long long)(mb[0][2] >> 20), cnt[0][2], (unsigned long long)(mb[0][3] >> 20), cnt[0][3],
               (unsigned long long)(mb[1][0] >> 20), cnt[1][0], (unsigned long long)(mb[1][1] >> 20), cnt[1][1], (unsigned long long)(mb[1][2] >> 20), cnt[1][2], (unsigned long long)(mb[1][3] >> 20), cnt[1][3],
@@ -158,6 +178,9 @@ void vkt_log_stats(void) {
             (unsigned long long)(d - pd), (unsigned long long)(hh - ph), (unsigned long long)(fst - pfst), (unsigned long long)(fmi - pfmi), (unsigned long long)atomic_load(&s_pf_jobs), (unsigned long long)(by >> 20), (unsigned long long)atomic_load(&s_pf_dropped));
         pd = d; ph = hh; pfst = fst; pfmi = fmi; }
       VKLOG("uploads, last 5 s: read %.0f ms, convert %.0f ms, staging %.0f ms (%llu waits for the GPU so far), waiting for the ASTC workers %.0f ms; %llu textures back after eviction, %llu MB", (r - pr) / 1e6, (c - pc) / 1e6, (s - ps) / 1e6, (unsigned long long)ms.staging_waits, (j - pj) / 1e6, (unsigned long long)(e - pe), (unsigned long long)((eb - peb) >> 20));
+      { static uint64_t previous; uint64_t direct = atomic_load_explicit(&s_direct_stage_bytes, memory_order_relaxed);
+        if (direct != previous) VKLOG("texture bytes read directly into staging, last 5 s: %.2f MB", (direct - previous) / 1048576.0);
+        previous = direct; }
       { static uint64_t ph, pm, pb2, pn2; uint64_t h, m2, b2, n2; vka_pack_stats(&h, &m2, &b2, &n2); VKLOG("ASTC pack, last 5 s: %llu from the pack (%llu MB, %.0f ms reading), %llu transcoded", (unsigned long long)(h - ph), (unsigned long long)((b2 - pb2) >> 20), (n2 - pn2) / 1e6, (unsigned long long)(m2 - pm)); ph = h; pm = m2; pb2 = b2; pn2 = n2; }
       pr = r; pc = c; ps = s; pj = j; pe = e; peb = eb; (void)pst; }
 }
@@ -258,6 +281,21 @@ static vkt_image *image_create_(const tex_t *t, int cls, int no_bc1) {
     im->rest = (u & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT)) ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, cf, type, fi->vk, {im->w, im->h, im->depth}, im->levels, im->layers, im->samples,
                             VK_IMAGE_TILING_OPTIMAL, u, VK_SHARING_MODE_EXCLUSIVE, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED};
+    // research/xperf-phase4 dcc_list: on RADV before GFX11 a MUTABLE_FORMAT image without a format list gets no DCC (colour compression): every render target of
+    // the game was uncompressed. A list of the image's format and its UNORM / sRGB twins (the views format sharing makes) keeps DCC where those formats allow it.
+    // A view in another format is counted (s_fl_miss): with the list it would be outside what the image was made for
+    VkImageFormatListCreateInfo fli = {VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, NULL, 0, im->fl};
+    { static int on = -1; if (on < 0) on = vkc_int("dcc_list", 1);   // on by default (0.2); NXRT_VK_DCC_LIST=0 turns it off
+      // only the plain colour formats render targets use: integer and 32-bit single-channel ones get reinterpreted (a 20x20 R32_UINT image viewed as
+      // R32_SFLOAT in co-op), and those keep no list (no DCC, as before)
+      int plain = 0;
+      switch (fi->vk) { case VK_FORMAT_R16G16B16A16_SFLOAT: case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SRGB: case VK_FORMAT_B8G8R8A8_UNORM:
+          case VK_FORMAT_B8G8R8A8_SRGB: case VK_FORMAT_A2B10G10R10_UNORM_PACK32: case VK_FORMAT_B10G11R11_UFLOAT_PACK32: case VK_FORMAT_R16G16_SFLOAT:
+          case VK_FORMAT_R16_SFLOAT: case VK_FORMAT_R8_UNORM: case VK_FORMAT_R8G8_UNORM: plain = 1; break; default: break; }
+      if (on && plain && !depth && (u & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) && (cf & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT)) {
+          VkFormat c[3] = {fi->vk, vkf_unorm_of(fi->vk), vkf_srgb_of(fi->vk)};
+          for (int i = 0; i < 3; i++) { int dup = 0; for (int j = 0; j < im->nfl; j++) dup |= im->fl[j] == c[i]; if (!dup) im->fl[im->nfl++] = c[i]; }
+          fli.viewFormatCount = im->nfl; ci.pNext = &fli; } }
     vkt_sparse *sp = sparse_want(t, fi, type, u, cf, im->levels, im->layers);
     im->opaque = 1;
     { static int on = -1; if (on < 0) on = vkc_int("bc1_opaque", 0);   // off: with the prefetch on, some streamed textures (MKW's trackside banners) showed noise or black (docs/HANDOFF NEWEST)
@@ -320,8 +358,18 @@ static void upgrade_add(vka_key k, vkt_image *im, uint32_t level, uint32_t layer
 }
 
 // Every level and layer of t's storage into im, recorded into cb (whose submission owns the staging). Returns bytes uploaded, or -1
+// research/extreme-performance: partial re-upload. refresh() sets these for a texture that already has content: a level / layer whose storage
+// (from its first byte to the next level's or layer's first byte, or to the storage's end: a conservative extent) has no page written since the last
+// upload keeps what the image holds. The image goes to TRANSFER_DST from its resting layout, which keeps those subresources. NXRT_VK_TEX_PARTIAL=0: whole
+static __thread const void *t_part_span; static __thread uint64_t t_part_stamp;
 static int64_t upload(vkt_image *im, const tex_t *t, VkCommandBuffer cb) {
     const vkf_info *fi = im->fi; uint64_t t0 = now_ns(); int64_t total = 0;
+    static int direct_mode = -1;
+    if (direct_mode < 0) {
+        direct_mode = vkc_int("tex_direct_stage", 2);
+        if (direct_mode) VKLOG("direct texture staging mode %d", direct_mode);
+    }
+    uint64_t direct_bytes = 0;
     VkImageAspectFlags all = im->aspect;
     vk_image_barrier(cb, im->img, all, im->content ? im->rest : VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                      VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
@@ -350,21 +398,57 @@ static int64_t upload(vkt_image *im, const tex_t *t, VkCommandBuffer cb) {
         if (r) atomic_fetch_add(&s_pf_fast_miss, 1);
         free(r);
     }
+    uint64_t *pbase = NULL; uint32_t npb = 0;
+    if (t_part_span && im->content && !is3d && im->levels * im->layers > 1 && (pbase = malloc(sizeof *pbase * im->levels * im->layers))) {
+        for (uint32_t dl = 0; dl < im->levels; dl++) for (uint32_t layer = 0; layer < im->layers; layer++) {
+            s2tex_surface s_; uint64_t b_; size_t r_ = 0;
+            if (nvn_texio_surface(t, dl + im->trim, layer, &s_, &b_, &r_) >= 0) pbase[npb++] = b_; }
+        if (!npb) { free(pbase); pbase = NULL; }
+    }
     for (uint32_t dl = 0; dl < im->levels; dl++)
         for (uint32_t layer = 0; layer < im->layers; layer++) {
             uint32_t level = dl + im->trim;   // the game's level; dl is the image's
             s2tex_surface s; uint64_t base; size_t row = 0;
             int k = nvn_texio_surface(t, level, layer, &s, &base, &row);
+            if (pbase && k >= 0 && base < (uint64_t)t->L.size) {
+                uint64_t end = (uint64_t)t->L.size; for (uint32_t i = 0; i < npb; i++) if (pbase[i] > base && pbase[i] < end) end = pbase[i];
+                if (!nvn_dirty_since_span(t_part_span, t->mem + base, (size_t)(end - base), t_part_stamp)) { atomic_fetch_add(&s_part_skip, 1); atomic_fetch_add(&s_part_skip_b, end - base); continue; }
+            }
             if (k < 0) { if (!level) { static int n; if (n++ < 8) VKRED("texture %ux%u format %s: level %u layer %u is not addressable in its storage", im->w, im->h, fi->name, level, layer); } continue; }
             uint32_t lw = mip(im->w, dl), lh = im->vtype == VK_IMAGE_VIEW_TYPE_1D || im->vtype == VK_IMAGE_VIEW_TYPE_1D_ARRAY ? 1 : mip(im->h, dl), ld = is3d ? mip(im->depth, dl) : 1;
             size_t lrow = (size_t)s.width * s.bytes_per_block, lsize = lrow * s.height * s.depth;
-            uint8_t *lin = malloc(lsize ? lsize : 1);
+            VkBuffer direct_buffer;
+            VkDeviceSize direct_offset;
+            uint8_t *direct = NULL;
+            // Converted formats and depth/stencil still need their CPU-side data.
+            if ((direct_mode == 2 || (direct_mode == 1 && k == 1)) && !is3d && lsize &&
+                fi->conv == VKF_COPY && im->aspect == VK_IMAGE_ASPECT_COLOR_BIT) {
+                uint64_t allocation_start = now_ns();
+                direct = vkm_staging(lsize, fi->vbpb >= 4 ? fi->vbpb : 4, &direct_buffer, &direct_offset);
+                atomic_fetch_add(&s_tm_stage, now_ns() - allocation_start);
+            }
+            uint8_t *lin = direct ? direct : malloc(lsize ? lsize : 1);
+            if (!lin) continue;
             int rc; uint64_t tm0 = now_ns();
             if (k == 1) {   // linear: rows at the texture's stride
                 rc = 0; for (uint32_t y = 0; y < s.height && !rc; y++) rc = guarded_copy(lin + y * lrow, t->mem + base + y * row, lrow);
             } else rc = guarded_deswizzle(&s, t->mem + base, (size_t)(t->L.size - base), lin, lrow, lrow * s.height);
             atomic_fetch_add(&s_tm_read, now_ns() - tm0); tm0 = now_ns();
-            if (rc) { static int n; if (n++ < 8) VKRED("texture %ux%u format %s: level %u layer %u storage could not be read (%d)", im->w, im->h, fi->name, level, layer, rc); free(lin); continue; }
+            if (rc) {
+                static int n;
+                if (n++ < 8) VKRED("texture %ux%u format %s: level %u layer %u storage could not be read (%d)", im->w, im->h, fi->name, level, layer, rc);
+                if (!direct) free(lin);
+                continue;
+            }
+            if (direct) {
+                ib_add(&b, im, cb, direct_buffer,
+                       (VkBufferImageCopy){direct_offset, s.width * fi->bw, s.height * fi->bh,
+                           {im->aspect, dl, is3d ? 0 : layer, 1}, {0, 0, 0}, {lw, lh, ld}});
+                direct_bytes += lsize;
+                total += (int64_t)lsize;
+                atomic_fetch_add(&s_tm_stage, now_ns() - tm0);
+                continue;
+            }
             // what goes to the staging buffer, and how Vulkan reads it
             const uint8_t *out = lin; size_t out_size = lsize; uint8_t *conv = NULL; uint32_t row_texels = s.width * fi->bw, img_rows = s.height * fi->bh;
             if (fi->conv == VKF_RGB_TO_RGBA) { conv = malloc((size_t)s.width * s.height * s.depth * fi->vbpb); expand_rgb(lin, conv, (size_t)s.width * s.height * s.depth, fi->bpb, t->d.format); out = conv; out_size = (size_t)s.width * s.height * s.depth * fi->vbpb; }
@@ -423,6 +507,7 @@ static int64_t upload(vkt_image *im, const tex_t *t, VkCommandBuffer cb) {
             atomic_fetch_add(&s_tm_stage, now_ns() - tm0);
             free(conv); free(lin);
         }
+    free(pbase);
     // A texture is whole before anything reads it: left to arrive later, a texture a compute pass reads gave results the game then read back, and it crashed on them at frame 120
     if (im->as) {
         tex_async *a = im->as; uint64_t tj = now_ns();
@@ -440,6 +525,7 @@ static int64_t upload(vkt_image *im, const tex_t *t, VkCommandBuffer cb) {
         if (back) { AcquireSRWLockExclusive(&a->lk); sp_job *e = back; while (e->next) e = e->next; e->next = a->done; a->done = back; ReleaseSRWLockExclusive(&a->lk); }
     }
 staged:
+    if (direct_bytes) atomic_fetch_add_explicit(&s_direct_stage_bytes, direct_bytes, memory_order_relaxed);
     ib_flush(&b, im, cb);
     vk_image_barrier(cb, im->img, all, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, im->rest, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                      VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT);
@@ -492,13 +578,21 @@ static void cb_put(VkCommandBuffer cb, int once) { if (once) vk_once_end(cb); }
 static void refresh(vkt_image *im, const tex_t *t) {
     if (!im->span) im->span = nvn_dirty_span(t->mem, (size_t)t->L.size);
     if (im->content && im->span && !nvn_dirty_since_span(im->span, t->mem, (size_t)t->L.size, im->stamp)) return;
+    {   // research/extreme-performance (NXRT_VK_REUP_STATS=1): of a re-upload's bytes, how many lie in pages written since the last one (would a partial upload pay?)
+        static int on = -1; if (on < 0) on = vkc_int("reup_stats", 0);
+        if (on && im->content && im->span) { uint64_t n = (uint64_t)t->L.size, d = 0; const uint8_t *m = (const uint8_t *)t->mem;
+            for (uint64_t o = 0; o < n; o += 4096) if (nvn_dirty_since_span(im->span, m + o, (size_t)(n - o < 4096 ? n - o : 4096), im->stamp)) d += n - o < 4096 ? n - o : 4096;
+            atomic_fetch_add(&s_reup_b, n); atomic_fetch_add(&s_reup_dirty, d); if (d * 2 < n) atomic_fetch_add(&s_reup_half, n); } }
     int once; VkCommandBuffer cb = cb_get(&once);
     if (!cb) return;
     uint64_t st = nvn_dirty_now();
     if (im->span) nvn_dirty_protect_span(im->span, t->mem, (size_t)t->L.size);
     int first = !im->content;
     uint64_t t0 = now_ns();
-    if (upload(im, t, cb) >= 0) { im->stamp = st; if (first) atomic_fetch_add(&s_uploads, 1); else atomic_fetch_add(&s_reuploads, 1);
+    static int part = -1; if (part < 0) part = vkc_int("tex_partial", 1);
+    if (part && !first && im->span) { t_part_span = im->span; t_part_stamp = im->stamp; }
+    int64_t ur = upload(im, t, cb); t_part_span = NULL;
+    if (ur >= 0) { im->stamp = st; if (first) atomic_fetch_add(&s_uploads, 1); else atomic_fetch_add(&s_reuploads, 1);
         if (im->fi->conv == VKF_ASTC_BC7 && (!im->as || (!im->as->pending && !im->as->done))) opaque_note(t, im->opaque && !im->bc1_bad); }
     atomic_fetch_add(first ? &s_up_ns_sf : &s_up_ns_sr, now_ns() - t0); if (im->fi->conv == VKF_ASTC_BC7) atomic_fetch_add(&s_up_n_sastc, 1);
     cb_put(cb, once);
@@ -579,7 +673,7 @@ static void cpu_unc_drop(void) {
 vkt_image *vkt_resolve(const tex_t *t) {
     if (!t || !t->serial || !g_vk.up) return NULL;
     if (t->d.target == NVN_TEXTURE_TARGET_BUFFER) return NULL;   // texel buffers: a VkBufferView over the pool mirror (M5-C)
-    AcquireSRWLockExclusive(&g_lk);
+    vk_rw_wr(&g_tl);
     evict_old();
     cpu_unc_drop();
     int cls = from_storage(t) || (!vk_hm_get(&g_serial, &t->serial) && cpu_content(t)) ? VKT_STORAGE : VKT_GPU;
@@ -602,7 +696,7 @@ vkt_image *vkt_resolve(const tex_t *t) {
             for (uint32_t j = 0; j < g_serial.cap; j++) if (g_serial.vals[j] == o) { uint64_t sk; memcpy(&sk, g_serial.keys + (size_t)j * 8, 8); vk_hm_del(&g_serial, &sk); j--; }
             vk_retire(image_free_cb, o); atomic_fetch_add(&s_evicted, 1);
         }
-        if (!(im = image_create(t, cls))) { ReleaseSRWLockExclusive(&g_lk); return NULL; }
+        if (!(im = image_create(t, cls))) { vk_rw_wr_end(&g_tl); return NULL; }
         { uint64_t ek = (uint64_t)(uintptr_t)t->mem; if (vk_hm_get(&g_evicted, &ek)) { atomic_fetch_add(&s_ev_back, 1); atomic_fetch_add(&s_ev_back_b, im->alloc.size); } }
         vk_hm_put(&g_share, &k, im);
         if (im->sp) { int once; VkCommandBuffer cb = cb_get(&once);   // to GENERAL, where it stays; no first upload, the tiles come as the game maps them
@@ -635,7 +729,7 @@ vkt_image *vkt_resolve(const tex_t *t) {
                        vk_retire(image_free_cb, im); atomic_fetch_add(&s_bc1_redo, 1); InterlockedIncrement(&g_vkt_reg_gen); im = im3; refresh(im, t); }
         }
     }
-    ReleaseSRWLockExclusive(&g_lk);
+    vk_rw_wr_end(&g_tl);
     return im;
 }
 
@@ -696,14 +790,14 @@ VkImageView vkt_view_raw_(vkt_image *im, VkFormat f, VkImageViewType vt, uint32_
     if (b0 >= all) b0 = all - 1; if (!nly || b0 + nly > all) nly = all - b0;
     uint64_t key = (uint64_t)f ^ (uint64_t)vt << 20 ^ (uint64_t)bl << 24 ^ (uint64_t)nl << 28 ^ (uint64_t)b0 << 34 ^ (uint64_t)nly << 46 ^ (uint64_t)asp << 58 ^
                    ((uint64_t)m.r | (uint64_t)m.g << 3 | (uint64_t)m.b << 6 | (uint64_t)m.a << 9) * 0x9E3779B97F4A7C15ull;
-    AcquireSRWLockExclusive(&g_lk);
-    for (int i = 0; i < im->nviews; i++) if (im->views[i].key == key) { VkImageView r = im->views[i].v; ReleaseSRWLockExclusive(&g_lk); return r; }
+    vk_rw_wr(&g_tl);
+    for (int i = 0; i < im->nviews; i++) if (im->views[i].key == key) { VkImageView r = im->views[i].v; vk_rw_wr_end(&g_tl); return r; }
     VkImageView nv = make_view(im, f, vt, m, bl, nl, b0, nly, asp);
     if (nv) {   // a full cache drops its oldest view behind the GPU
         if (im->nviews == VKT_NVIEWS) { vk_retire(view_free_cb, (void *)im->views[0].v); memmove(im->views, im->views + 1, (VKT_NVIEWS - 1) * sizeof im->views[0]); im->nviews--; }
         im->views[im->nviews].key = key; im->views[im->nviews].v = nv; im->nviews++;
     }
-    ReleaseSRWLockExclusive(&g_lk);
+    vk_rw_wr_end(&g_tl);
     return nv ? nv : im->view;
 }
 
@@ -719,9 +813,9 @@ static VkSamplerAddressMode wrap(uint8_t w) {
     }
 }
 VkSampler vkt_sampler(const samp_par *p) {
-    AcquireSRWLockExclusive(&g_lk);
+    vk_rw_wr(&g_tl);
     VkSampler s = (VkSampler)vk_hm_get(&g_samp, p);
-    if (s) { ReleaseSRWLockExclusive(&g_lk); return s; }
+    if (s) { vk_rw_wr_end(&g_tl); return s; }
     int mipf = p->minf >= NVN_MIN_FILTER_NEAREST_MIPMAP_NEAREST;
     VkSamplerCreateInfo ci = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, NULL, 0,
         p->magf == NVN_MAG_FILTER_LINEAR ? VK_FILTER_LINEAR : VK_FILTER_NEAREST,
@@ -743,35 +837,35 @@ VkSampler vkt_sampler(const samp_par *p) {
     if (rm.reductionMode != VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE && g_vk.has.minmax_filter) { *tail = &rm; tail = (const void **)&rm.pNext; }
     if (vkCreateSampler(g_vk.dev, &ci, NULL, &s) == VK_SUCCESS) { vk_hm_put(&g_samp, p, (void *)s); atomic_fetch_add(&s_samplers, 1); }
     else s = VK_NULL_HANDLE;
-    ReleaseSRWLockExclusive(&g_lk);
+    vk_rw_wr_end(&g_tl);
     return s;
 }
 
 // ---------- Object lifetimes and registrations ----------
-void vkt_tex_init(const tex_t *t) { if (!t->serial) return; AcquireSRWLockExclusive(&g_lk); vk_hm_put(&g_live, &t->serial, (void *)1); ReleaseSRWLockExclusive(&g_lk); }
+void vkt_tex_init(const tex_t *t) { if (!t->serial) return; vk_rw_wr(&g_tl); vk_hm_put(&g_live, &t->serial, (void *)1); vk_rw_wr_end(&g_tl); }
 void vkt_tex_release(const tex_t *t) { InterlockedIncrement(&g_vkt_reg_gen);   // the serial goes; its image stays shared by storage until its pool is finalized or another texture takes the storage
     if (!t->serial) return;
-    AcquireSRWLockExclusive(&g_lk); vk_hm_del(&g_live, &t->serial); vk_hm_del(&g_serial, &t->serial); ReleaseSRWLockExclusive(&g_lk);
+    vk_rw_wr(&g_tl); vk_hm_del(&g_live, &t->serial); vk_hm_del(&g_serial, &t->serial); vk_rw_wr_end(&g_tl);
 }
 void vkt_tex_cpu_written(const tex_t *t) {
     if (!t->serial) return;
-    AcquireSRWLockExclusive(&g_lk);
+    vk_rw_wr(&g_tl);
     if (!vk_hm_get(&g_cpu, &t->serial)) {
         vk_hm_put(&g_cpu, &t->serial, t->pool ? (void *)t->pool : (void *)1); atomic_fetch_add(&s_cpuw, 1);
         static int n; if (n++ < 16) VKLOG("CPU-written texture ser=%llu %ux%ux%u format %#x flags %#x: uploaded from its storage, again when its pages change", (unsigned long long)t->serial, t->d.width, t->d.height, t->d.depth, t->d.format, t->d.flags);
     }
-    ReleaseSRWLockExclusive(&g_lk);
+    vk_rw_wr_end(&g_tl);
 }
 int vkt_tex_gpu_owned(uint64_t serial) {
-    AcquireSRWLockShared(&g_lk);
+    vk_rw_rd(&g_tl);
     vkt_image *im = vk_hm_get(&g_serial, &serial);
     int r = im && im->cls == VKT_GPU && (im->usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT));
-    ReleaseSRWLockShared(&g_lk);
+    vk_rw_rd_end(&g_tl);
     return r;
 }
 void vkt_drop_pool(const void *pool) { InterlockedIncrement(&g_vkt_reg_gen);
     if (!pool) return;
-    AcquireSRWLockExclusive(&g_lk);
+    vk_rw_wr(&g_tl);
     for (uint32_t i = 0; i < g_share.cap; i++) {
         vkt_image *o = g_share.vals[i]; if (!o || o->pool != pool) continue;
         skey ok; memcpy(&ok, g_share.keys + (size_t)i * g_share.klen, sizeof ok);
@@ -781,7 +875,7 @@ void vkt_drop_pool(const void *pool) { InterlockedIncrement(&g_vkt_reg_gen);
         vk_retire(image_free_cb, o); atomic_fetch_add(&s_evicted, 1);
     }
     for (uint32_t i = 0; i < g_cpu.cap; i++) if (g_cpu.vals[i] == pool) { uint64_t sk; memcpy(&sk, g_cpu.keys + (size_t)i * 8, 8); vk_hm_del(&g_cpu, &sk); i--; }
-    ReleaseSRWLockExclusive(&g_lk);
+    vk_rw_wr_end(&g_tl);
 }
 // Bumped by every change to the texture / sampler registrations or the images behind them: the replay's per-submission memo of
 // texture views and samplers (vk_replay.c tex_memo) holds only while it is unchanged
@@ -854,25 +948,25 @@ static void prefetch_add(const tex_t *t) {
 void vkt_reg_tex(int id, const tex_t *t, const view_t *v, int image) {
     if (id < 0 || id > (1 << 20)) return;
     InterlockedIncrement(&g_vkt_reg_gen);
-    AcquireSRWLockExclusive(&g_lk);
+    vk_rw_wr(&g_tl);
     if (id >= g_nreg) { int n = id + 1024; g_reg = realloc(g_reg, (size_t)n * sizeof *g_reg); memset(g_reg + g_nreg, 0, (size_t)(n - g_nreg) * sizeof *g_reg); g_nreg = n; }
     vkt_reg *r = &g_reg[id]; r->t = *t; r->has_view = v != NULL; if (v) r->v = *v; r->image = image; r->live = 1; r->gone = 0;
     int known = t->serial && vk_hm_get(&g_serial, &t->serial) != NULL;
-    ReleaseSRWLockExclusive(&g_lk);
+    vk_rw_wr_end(&g_tl);
     static _Atomic uint64_t s_reg_known, s_reg_img; if (known) atomic_fetch_add(&s_reg_known, 1); if (image) atomic_fetch_add(&s_reg_img, 1);
     { static uint64_t n; if (!(++n % 20000)) VKLOG("texture registrations so far: %llu (%llu of a texture already in use, %llu as images); prefetch refused: no storage %llu, virtual/sparse %llu, packaged layout %llu, target %llu, not ASTC %llu, seen %llu",
           (unsigned long long)n, (unsigned long long)s_reg_known, (unsigned long long)s_reg_img, (unsigned long long)s_pf_why[0], (unsigned long long)s_pf_why[1], (unsigned long long)s_pf_why[2], (unsigned long long)s_pf_why[3], (unsigned long long)s_pf_why[4], (unsigned long long)s_pf_why[5]); }
     if (!known && !image) prefetch_add(t);
 }
-void vkt_reg_tex_gone(int id) { InterlockedIncrement(&g_vkt_reg_gen); AcquireSRWLockExclusive(&g_lk); if (id >= 0 && id < g_nreg) g_reg[id].gone = 1; ReleaseSRWLockExclusive(&g_lk); }
+void vkt_reg_tex_gone(int id) { InterlockedIncrement(&g_vkt_reg_gen); vk_rw_wr(&g_tl); if (id >= 0 && id < g_nreg) g_reg[id].gone = 1; vk_rw_wr_end(&g_tl); }
 const vkt_reg *vkt_reg_get(int id) { return id >= 0 && id < g_nreg && g_reg[id].live ? &g_reg[id] : NULL; }
 void vkt_reg_samp(int id, const samp_par *p) {
     if (id < 0 || id > (1 << 20)) return;
     InterlockedIncrement(&g_vkt_reg_gen);
-    AcquireSRWLockExclusive(&g_lk);
+    vk_rw_wr(&g_tl);
     if (id >= g_nsreg) { int n = id + 256; g_sreg = realloc(g_sreg, (size_t)n * sizeof *g_sreg); g_sreg_ok = realloc(g_sreg_ok, (size_t)n); memset(g_sreg_ok + g_nsreg, 0, (size_t)(n - g_nsreg)); g_nsreg = n; }
     g_sreg[id] = *p; g_sreg_ok[id] = 1;
-    ReleaseSRWLockExclusive(&g_lk);
+    vk_rw_wr_end(&g_tl);
 }
 const samp_par *vkt_samp_get(int id) { return id >= 0 && id < g_nsreg && g_sreg_ok[id] ? &g_sreg[id] : NULL; }
 void vkt_set_pool_n(int n) { g_pool_n = n; }
@@ -880,10 +974,10 @@ void vkt_set_pool_n(int n) { g_pool_n = n; }
 void vkt_read_texels(const tex_t *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, uint8_t *dst, size_t row, size_t img) {
     // The storage is the ground truth for everything the CPU or a copy wrote; content the GPU rendered or wrote is read back from the image (the caller
     // has waited for the GPU as NVN asks; the replay's submissions are flushed and waited for here as well, as nxnative's mtl_read_texels does)
-    AcquireSRWLockShared(&g_lk);
+    vk_rw_rd(&g_tl);
     vkt_image *im = t->serial ? vk_hm_get(&g_serial, &t->serial) : NULL;
     int gpu = im && im->cls == VKT_GPU && im->content && !(im->fi->flags & VKF_COMPRESSED) && im->fi->conv == VKF_COPY;
-    ReleaseSRWLockShared(&g_lk);
+    vk_rw_rd_end(&g_tl);
     if (gpu && g_vk.up) {
         int nz = r->depth ? r->depth : 1, is3d = t->d.target == NVN_TEXTURE_TARGET_3D;
         size_t wb = (size_t)r->width * im->fi->vbpb, hb = (size_t)r->height;
@@ -902,19 +996,19 @@ void vkt_read_texels(const tex_t *t, unsigned level, unsigned layer0, const NVNc
     static int n; if (n++ < 4) VKRED("ReadTexels %dx%d of level %u, format %#x: the storage cannot be addressed", r->width, r->height, level, t->d.format);
 }
 
-vkt_image *vkt_by_serial(uint64_t serial) { AcquireSRWLockShared(&g_lk); vkt_image *im = vk_hm_get(&g_serial, &serial); ReleaseSRWLockShared(&g_lk); return im; }
+vkt_image *vkt_by_serial(uint64_t serial) { vk_rw_rd(&g_tl); vkt_image *im = vk_hm_get(&g_serial, &serial); vk_rw_rd_end(&g_tl); return im; }
 int vkt_reg_copy(int id, vkt_reg *out) {
-    AcquireSRWLockShared(&g_lk);
+    vk_rw_rd(&g_tl);
     int ok = id > 0 && id < g_nreg && g_reg[id].live;
     if (ok) *out = g_reg[id];
-    ReleaseSRWLockShared(&g_lk);
+    vk_rw_rd_end(&g_tl);
     return ok;
 }
 int vkt_samp_copy(int id, samp_par *out) {
-    AcquireSRWLockShared(&g_lk);
+    vk_rw_rd(&g_tl);
     int ok = id >= 0 && id < g_nsreg && g_sreg_ok[id];
     if (ok) *out = g_sreg[id];
-    ReleaseSRWLockShared(&g_lk);
+    vk_rw_rd_end(&g_tl);
     return ok;
 }
 
@@ -975,7 +1069,7 @@ void vkt_in_submission(void) {
     if (!g_nready) return;
     VkCommandBuffer cb = vks_upload_cb();
     if (!cb) return;
-    AcquireSRWLockExclusive(&g_lk);
+    vk_rw_wr(&g_tl);
     for (int r = 0; r < g_nready && vkm_budget_left(); ) {
         int used = 0;
         for (int u = 0; u < g_nupg; ) {
@@ -999,15 +1093,15 @@ void vkt_in_submission(void) {
         (void)used;
         free(g_ready_data[r]); g_ready_key[r] = g_ready_key[g_nready - 1]; g_ready_data[r] = g_ready_data[g_nready - 1]; g_ready_size[r] = g_ready_size[g_nready - 1]; g_nready--;
     }
-    ReleaseSRWLockExclusive(&g_lk);
+    vk_rw_wr_end(&g_tl);
 }
 
 int vkt_present_source(uint64_t serial, vkp_source *out) {
-    AcquireSRWLockShared(&g_lk);
+    vk_rw_rd(&g_tl);
     vkt_image *im = vk_hm_get(&g_serial, &serial);
     int ok = im && im->content && im->present_view;
     if (ok) { out->view = im->present_view; out->layout = im->rest; out->w = im->w; out->h = im->h; }
-    ReleaseSRWLockShared(&g_lk);
+    vk_rw_rd_end(&g_tl);
     return ok;
 }
 
@@ -1031,19 +1125,19 @@ void vkt_stats(vkt_stats_t *s) {
 
 int vkt_init(void) { vkp_set_resolver(vkt_present_source); return 0; }
 void vkt_shutdown(void) {
-    AcquireSRWLockExclusive(&g_lk);
+    vk_rw_wr(&g_tl);
     for (uint32_t i = 0; i < g_share.cap; i++) if (g_share.vals[i]) image_free(g_share.vals[i]);
     vk_hm_free(&g_share); vk_hm_free(&g_serial); vk_hm_free(&g_live); vk_hm_free(&g_cpu);
     for (uint32_t i = 0; i < g_samp.cap; i++) if (g_samp.vals[i]) vkDestroySampler(g_vk.dev, (VkSampler)g_samp.vals[i], NULL);
     vk_hm_free(&g_samp);
     free(g_reg); g_reg = NULL; g_nreg = 0; free(g_sreg); free(g_sreg_ok); g_sreg = NULL; g_sreg_ok = NULL; g_nsreg = 0;
     free(g_upg); g_upg = NULL; g_nupg = g_cupg = 0;
-    ReleaseSRWLockExclusive(&g_lk);
+    vk_rw_wr_end(&g_tl);
 }
 
 // gamectl texat ADDR: the images whose storage covers a guest address (debugging: what the GPU keeps of a memory range)
 int vkt_list_at(uint64_t addr, char *out, int cap) {
-    int n = 0; AcquireSRWLockShared(&g_lk);
+    int n = 0; vk_rw_rd(&g_tl);
     for (uint32_t i = 0; i < g_share.cap && n < cap - 300; i++) {
         vkt_image *im = g_share.vals[i]; if (!im || !im->mem) continue;
         uint64_t lo = (uint64_t)(uintptr_t)im->mem, hi = lo + (im->storage ? im->storage : 1);
@@ -1054,7 +1148,7 @@ int vkt_list_at(uint64_t addr, char *out, int cap) {
             (im->usage & VK_IMAGE_USAGE_STORAGE_BIT) ? " storage-image" : "", (im->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) ? " depth" : "", im->content,
             (unsigned long long)im->uploads, (unsigned long long)im->last_frame);
     }
-    ReleaseSRWLockShared(&g_lk);
+    vk_rw_rd_end(&g_tl);
     if (!n) n = snprintf(out, (size_t)cap, "no image has storage there\n");
     return n;
 }

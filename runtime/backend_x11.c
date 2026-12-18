@@ -18,12 +18,15 @@
 #include "window_config.h"
 #include <dlfcn.h>
 #include <time.h>
+#include "orbitals_buttons.h"
 
 static Display* dpy; static Window win; static Atom wm_delete, a_state, a_fs; static Cursor g_blank;
 static volatile int g_ww=1280, g_wh=720; static int g_fullscreen=0, g_want_fs=1;
 static int g_seconds=0, g_maxframes=-1; static char g_shot[1024]; static u64 g_start; static u64 g_press=0, g_press_at=0, g_press_len=300;
 static char g_script[8192], g_script2[8192]; static char g_title[256]; static volatile int g_shot_req;
+static int g_kb_natural=1;   /* keyboard_layout=natural (default) or classic, see backend_win32.c */
 static int g_kb_player=1;
+static int g_vibration=1;   /* vibration=0 or the F10 row turns the pads' rumble off */
 static u64 keys_held;
 static int mouse_mode, mouse_invert, mouse_sensitivity=100;
 static int mouse_focused, mouse_captured, mouse_x, mouse_y, mouse_moved;
@@ -43,7 +46,9 @@ void backend_ini(const char* k, const char* v){
   else if(!strcmp(k,"press_len")) g_press_len=strtoull(v,NULL,10);
   else if(!strcmp(k,"script")) strncpy(g_script,v,8191);
   else if(!strcmp(k,"script2")) strncpy(g_script2,v,8191);
+  else if(!strcmp(k,"keyboard_layout")) g_kb_natural=strcmp(v,"classic")!=0;
   else if(!strcmp(k,"keyboard_player")) g_kb_player=atoi(v)==2? 2 : 1;
+  else if(!strcmp(k,"vibration")) g_vibration=atoi(v)!=0;
   else if(!strcmp(k,"mouse_right_stick")) mouse_mode=atoi(v)!=0;
   else if(!strcmp(k,"mouse_sensitivity")) mouse_sensitivity=mouse_sensitivity_percent(v);
   else if(!strcmp(k,"mouse_invert")) mouse_invert=atoi(v)&3;
@@ -123,6 +128,7 @@ static void pad_scan(void){
     if(!g_pad_gc[slot] || sdl.Attached(g_pad_gc[slot])) continue;
     sdl.Close(g_pad_gc[slot]); g_pad_gc[slot]=NULL; g_pad_id[slot]=-1;
     LOG("controllers: player %d disconnected\n",slot+1);
+    orbitals_buttons_pad(slot,NULL,0);
   }
   u64 now=plat_ns();
   if((g_pad_gc[0] && g_pad_gc[1]) || now-g_pad_scan<500000000ull) return;
@@ -139,6 +145,7 @@ static void pad_scan(void){
     g_pad_gc[slot]=pad; g_pad_id[slot]=id;
     const char* name=sdl.Name(pad);
     LOG("controllers: player %d: %s\n",slot+1,name? name : "connected");
+    orbitals_buttons_pad(slot,name? name : "controller",0);
   }
 }
 
@@ -166,9 +173,20 @@ static void set_fullscreen(int on){
 
 static void set_title(const char* t){ XStoreName(dpy,win,t); XFlush(dpy); }
 
+/* Quitting with a controller only: hold L + R + Plus + Minus (LB + RB + Menu + View on an Xbox pad) for three seconds. The F10 settings open with L + R + Plus. */
+static void quit_chord(u64 buttons){
+  const u64 chord=(1ull<<6)|(1ull<<7)|(1ull<<10)|(1ull<<11);
+  static u64 since;
+  if((buttons&chord)!=chord){ since=0; return; }
+  u64 now=plat_ns();
+  if(!since) since=now;
+  else if(now-since>=3000000000ull && !g_quit){ LOG("gamepad: the quit chord was held for 3 s: closing the game\n"); g_quit=1; }
+}
+
 static const char* HELP=
   "SwitchRecomp - controls\n\n"
-  "Controller: same as the Switch controller (buttons by position).\n\n"
+  "Controller: same as the Switch controller (buttons by position).\n"
+  "  L + R + Plus = PC settings (F10)    hold L + R + Plus + Minus for 3 seconds = quit the game\n\n"
   "Keyboard:\n"
   "  Arrows = D-Pad     W A S D = Left stick    I J K L = Right stick\n"
   "  X / Space = A    Z = B    C = X    V = Y\n"
@@ -294,7 +312,9 @@ void video_present_rgba(const u32* px, int w, int h, int stride){ extern void gp
 /* keys -> HidNpadButton bits, the same layout as on Windows */
 static u64 keymap(KeySym k){
   switch(k){ case XK_x: case XK_space: return 1ull<<0; /* A */ case XK_z: return 1ull<<1; /* B */ case XK_c: return 1ull<<2; /* X */ case XK_v: return 1ull<<3; /* Y */
-    case XK_q: return 1ull<<6; /* L */ case XK_e: return 1ull<<7; /* R */ case XK_1: return 1ull<<8; /* ZL */ case XK_3: return 1ull<<9; /* ZR */
+    case XK_q: return 1ull<<6; /* L */ case XK_e: return g_kb_natural? 1ull<<2 : 1ull<<7; /* X (natural: interact) or R */
+    case XK_Shift_L: case XK_Shift_R: return g_kb_natural? 1ull<<1 : 0; /* B: dash */ case XK_f: return g_kb_natural? 1ull<<3 : 0; /* Y */
+    case XK_r: return g_kb_natural? 1ull<<7 : 0; /* R */ case XK_Tab: return g_kb_natural? 1ull<<11 : 0; /* - */ case XK_1: return 1ull<<8; /* ZL */ case XK_3: return 1ull<<9; /* ZR */
     case XK_Return: case XK_KP_Enter: return 1ull<<10; /* + */ case XK_BackSpace: return 1ull<<11; /* - */
     case XK_Left: return 1ull<<12; case XK_Up: return 1ull<<13; case XK_Right: return 1ull<<14; case XK_Down: return 1ull<<15;
     /* stick keys, turned into axes later */
@@ -433,8 +453,9 @@ void video_poll(void){
   }
   for(int slot=0;slot<2;slot++){
     pad_read(g_pad_gc[slot],&pads[slot]);
-    hid_rumble_update(slot,(u32)g_pad_id[slot]+1,!g_quit);
+    hid_rumble_update(slot,(u32)g_pad_id[slot]+1,!g_quit && g_vibration);
   }
+  quit_chord(pads[0].buttons|pads[1].buttons);
   /* test input: --press=hex --press_at=ms, or --script=ms:hex,ms:hex,... */
   u64 el=(plat_ns()-g_start)/1000000ull;
   { static u64 at=~0ull; if(at==~0ull){ const char* e=getenv("SWR_TDUMP_AT"); at= e? strtoull(e,NULL,10)*1000ull : 0; }   /* tests: game thread dump at N s */

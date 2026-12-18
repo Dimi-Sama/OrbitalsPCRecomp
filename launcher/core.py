@@ -27,7 +27,7 @@ from uuid import uuid4
 
 from module_build import staging_directory
 
-from . import VERSION, graphics, nup, nup_codec
+from . import VERSION, graphics, lan, nup, nup_codec
 from .tasks import Stopped, Task
 
 REPO = Path(__file__).resolve().parent.parent
@@ -45,18 +45,27 @@ ISSUES_URL = "https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues"
 FOV_CHOICES = tuple(range(70, 151, 5))   # camera field of view in percent of the game's own (runtime key fov)
 DEFAULT_SETTINGS = {
     "mode": "Portable", "display": "Windowed", "size": "1280x720",
-    "upscale": "Standard", "stretch_wide": False, "vsync": True, "volume": 100, "keyboard": 1, "wb_gpu": None,
+    "upscale": "Standard", "upscale_quality": "Quality", "frame_generation": False, "stretch_wide": False, "vsync": True, "volume": 100, "keyboard": 1, "wb_gpu": None,
     "mouse_camera": None, "mouse_sensitivity": None, "vibration": True, "fps_counter": False, "fps_counter_corner": "Top left",
     "fps": "30 (reference)", "gfx_preset": "High", "tv_resolution": "1080p (console)", "fov": 100,
-    "button_layout": "Nintendo", "gyro": "Off", "gyro_sensitivity_x": 1.5, "gyro_sensitivity_y": 1.5,
+    "button_layout": "Automatic", "gyro": "Off", "gyro_sensitivity_x": 1.5, "gyro_sensitivity_y": 1.5,
     "gyro_button": "Touchpad click", "gyro_button_mode": "Hold to pause", "gyro_calibrate": False,
     "sync_target_fence": False, "completion_wake": False, "fps_unlocked": False,
     "wb_base_device": False, "precise_fma": False,
+    "no_dcc": False, "pass_barrier_every": False,   # advanced, 0.2: undo two Vulkan optimizations that are on by default (NXRT_VK_DCC_LIST, NXRT_VK_PASS_BARRIER)
 }
 # The in-game FPS counter's corners, in the order of the runtime's SWR_FPS_COUNTER_CORNER (0 to 3) and its fps_counter_corner
+# the upscaling choices and their NXRT_VK_UPSCALE value: the first three are the present's spatial filters, the last two use the game's depth and
+# motion (temporal upscalers, experimental) and need AMD's or NVIDIA's libraries next to the executable (docs/UPSCALING_AND_FRAME_GENERATION.md)
+UPSCALE_ENV = {"Standard": "standard", "Sharp": "sharp", "FSR1": "fsr1", "FSR temporal": "fsr", "DLSS": "dlss"}
+FRAME_GENERATION_ENV = {"FSR temporal": "fsr", "DLSS": "dlss"}
+# the temporal upscalers rebuild a bigger picture from a smaller one: the 3D size they start from, as Unreal's percentage of the game's own 3D size
+# (Quality 1.5x, Balanced 1.7x, Performance 2x: the factors of AMD's and NVIDIA's own modes)
+UPSCALE_QUALITY = {"Quality": "66.6667", "Balanced": "58.8235", "Performance": "50"}
 FPS_COUNTER_CORNERS = ("Top left", "Top right", "Bottom left", "Bottom right")
 # Orbitals.ini values of the controls settings; Nintendo is the game as it is.
-BUTTON_LAYOUTS = {"Nintendo": None, "Xbox": "xbox", "PlayStation": "playstation"}
+# Automatic: the runtime's own default (the prompts follow the controller in use); the others are written to Orbitals.ini
+BUTTON_LAYOUTS = {"Automatic": None, "Nintendo": "nintendo", "Xbox": "xbox", "PlayStation": "playstation"}
 GYRO_MODES = {"Off": "off", "Always": "always", "While aiming (left trigger)": "aim"}
 GYRO_BUTTONS = {"Touchpad click": "touchpad", "Mute button": "mute", "Left paddle": "paddle_left", "Right paddle": "paddle_right",
                 "L3": "l3", "R3": "r3", "None": "none"}
@@ -516,7 +525,8 @@ def gamepad_inventory(game):
 # ---- Adaptive AOT: the functions the game ran in the interpreter, recorded on this PC for this exact game build ----
 # The runtime appends every guest entry it had to interpret to Orbitals.hints next to its executable (the session folder). The launcher
 # hands the installation's list to each session and merges the session's back after it, deduplicated and checked, tagged with the main
-# build id; a recompilation (Tools > Optimize compiled game, or any setup) compiles them ahead of time. Game-derived: never distributed.
+# build id; any compilation (setup, update, or the title screen's offer to optimize) compiles them ahead of time, together with the list the kit
+# ships for that build (data/hints: addresses only). The installation's own list stays on this PC.
 HINTS = "Orbitals.hints"
 HINTS_BUILD = "Orbitals.hints.build"     # the main build id the recorded list belongs to
 DISCOVERED = "Orbitals.discovered"       # switchrecomp's cache of the functions found in the executable itself
@@ -586,11 +596,20 @@ def optimization_status(game):
     """What Tools > Optimize compiled game says: the entries the installed module compiled, the recorded ones it lacks, the discovered
     ones, and the module's processor level (None without a module). Cached while its files are unchanged (the Tools page asks often)."""
     from module_build import manifest_path
-    files = (manifest_path(game.root / MODULE), game.root / HINTS, game.root / HINTS_BUILD, game.root / DISCOVERED)
+    import switchrecomp
+    files = (manifest_path(game.root / MODULE), game.root / HINTS, game.root / HINTS_BUILD, game.root / DISCOVERED,
+             Path(switchrecomp.bundled_hints_path((game.ids.get("main") or "")[:32])))
     key = (str(game.root), game.ids.get("main"), *(f.stat().st_mtime_ns if f.exists() else None for f in files))
     if _STATUS.get("key") != key:
         _STATUS.update(key=key, value=_optimization_status(game))
     return _STATUS["value"]
+
+
+def kit_hints(game):
+    """The entries the kit ships for this game's main build (switchrecomp.bundled_hints_path); empty when it has none."""
+    import switchrecomp
+    main = game.ids.get("main") or ""
+    return read_hint_file(switchrecomp.bundled_hints_path(main[:32])) if main else set()
 
 
 def _optimization_status(game):
@@ -598,7 +617,7 @@ def _optimization_status(game):
     from . import cpu_level
     saved = read_manifest(game.root / MODULE) or {}
     compiled = set(saved.get("inputs", {}).get("hints") or ())
-    recorded = recorded_hints(game)
+    recorded = recorded_hints(game) | kit_hints(game)   # what this PC saw and what the kit knows: a recompilation takes both
     discovered = read_hint_file(game.root / DISCOVERED)
     new = recorded - compiled
     return {"compiled": len(compiled), "recorded": len(recorded), "new": len(new), "discovered": len(discovered),
@@ -610,6 +629,8 @@ def _optimization_status(game):
 def local_binary_files(root):
     files = [root / EXE, root / MODULE]
     files.extend(root.glob("*.dll" if WINDOWS else "lib*.so*"))
+    if not WINDOWS:
+        files.extend(root.glob("liftoff_*.so"))   # the DLSS module (tools/dlss/build_linux.py)
     return sorted(set(files))
 
 
@@ -837,9 +858,14 @@ def link_directory(target, source):
     if WINDOWS:
         cmd = Path(os.environ["SystemRoot"]) / "System32/cmd.exe"
         command = 'cmd.exe /D /V:OFF /C mklink /J "%ORBITALS_LINK%" "%ORBITALS_TARGET%"'
-        result = subprocess.run(command, executable=cmd, capture_output=True,
-                                creationflags=subprocess.CREATE_NO_WINDOW,
-                                env=os.environ | {"ORBITALS_LINK": str(target), "ORBITALS_TARGET": str(source)})
+        # No pipes for cmd to keep open. A local junction should be created immediately.
+        try:
+            result = subprocess.run(command, executable=cmd, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    creationflags=subprocess.CREATE_NO_WINDOW, timeout=10,
+                                    env=os.environ | {"ORBITALS_LINK": str(target), "ORBITALS_TARGET": str(source)})
+        except subprocess.TimeoutExpired as error:
+            raise LauncherError("Timed out creating a local junction. Try again on an NTFS volume.") from error
         if result.returncode:
             raise LauncherError("Cannot create a local junction. Use an NTFS volume.")
     else:
@@ -908,9 +934,10 @@ def launch_options(game, run, cache, settings):
         args.append("--vibration=0")
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("SWR_", "NXRT_", "SENTRY_"))}
+    fg = FRAME_GENERATION_ENV.get(settings["upscale"]) if settings.get("frame_generation") else None
     env.update(SWR_GPU="nvn", NXRT_GFX="vulkan", SWR_WINDOW_SIZE=settings["size"],
                NXRT_VK_PRESENT="fifo" if settings["vsync"] and not settings["fps_unlocked"] else "immediate",   # the benchmark: no display cap
-               NXRT_VK_UPSCALE=settings["upscale"].lower(),
+               NXRT_VK_UPSCALE=UPSCALE_ENV[settings["upscale"]],
                NXRT_VK_STRETCH_WIDE=str(int(settings["stretch_wide"])),
                SWR_AUDIO_VOLUME=str(settings["volume"]),
                SWR_FPS_COUNTER=str(int(settings["fps_counter"])),
@@ -921,6 +948,10 @@ def launch_options(game, run, cache, settings):
                # The flight recorder (the last 120 frames and every draw, for F5 / gamectl captures) is a development tool: ~440 MB of host memory
                # and a frame copy each present. Off for players; NXRT_VK_FLIGHT=1 in the environment keeps it
                NXRT_VK_FLIGHT=os.environ.get("NXRT_VK_FLIGHT", "0"))
+    if fg == "fsr" and not WINDOWS and (run / "libliftoff_fg.so").is_file():
+        fg = "amd"   # experimental: AMD's frame interpolation and optical flow built for Linux (tools/fsr3-linux) when the library is installed
+    if fg:
+        env["NXRT_VK_FG"] = fg
     if os.environ.get("ORBITALS_DIAGNOSTICS") == "1":   # the 3D resolution the game draws at in the log (tools/release/bench_report.py)
         env["NXRT_VK_LOG_RES"] = "1"
         for key, pattern in (("SWR_TRACE_SYNC", r"[0-9]+(?::(?:[0-9]+|trace))?"),
@@ -943,6 +974,11 @@ def launch_options(game, run, cache, settings):
         env["NXRT_VK_WB_BASE_DEVICE"] = "1"
     if settings["precise_fma"]:
         env["NXRT_VK_NO_CONTRACT"] = "3"
+    # 0.2 optimizations that are on by default; these switches undo them one by one (for a PC with a driver problem, and for A/B tests)
+    if settings["no_dcc"]:
+        env["NXRT_VK_DCC_LIST"] = "0"           # colour targets without their view-format list: no AMD colour compression (DCC) on them
+    if settings["pass_barrier_every"]:
+        env["NXRT_VK_PASS_BARRIER"] = "1"       # a barrier at every render pass, as before 0.2
     # Keep explicit A/B overrides while filtering other runtime variables from launcher sessions.
     for key in ("NXRT_VK_SHARED_VOLATILE", "NXRT_VK_SUBGROUP32", "NXRT_VK_SHADOW_LAZY",
                 "NXRT_VK_WARP_SYNC", "NXRT_VK_NO_CONTRACT", "NXRT_VK_WB_BASE_DEVICE", "NXRT_VK_CB_RELEASE",
@@ -1062,6 +1098,30 @@ def linux_dependencies(local, components, env, on_progress=lambda event: None, t
         last = events[-1] if events else {}
         raise LauncherError("The local Linux tools could not be set up: " + str(last.get("error") or error or f"exit {code}"))
     return ready
+
+
+def upscaler_files_missing(game_root):
+    """True when FSR / DLSS files that setup fetches (launcher/upscalers.py) or makes (FSR 4 on Linux, launcher/fsr4_linux.py) are not beside the game yet."""
+    from . import fsr4_linux, upscalers
+    if os.environ.get("LIFTOFF_NO_UPSCALER_FILES") == "1":
+        return False
+    return bool(upscalers.plan(game_root, WINDOWS)) or (not WINDOWS and fsr4_linux.wanted(game_root))
+
+
+def build_fsr4_linux(game_root, local, progress=lambda text: None):
+    """FSR 4 for Linux, made on this PC with the Zig compiler (launcher/fsr4_linux.py). Returns an error text, or None when it is there."""
+    from . import fsr4_linux
+    if WINDOWS or not fsr4_linux.wanted(game_root):
+        return None
+    try:
+        zig = linux_kit_zig()
+        if zig is None:
+            zig = linux_dependencies(local or data_home(), ("zig",), dict(os.environ), lambda event: None)["cxx"]
+        fsr4_linux.build(game_root, zig, Path(local or data_home()) / "tools/fsr4up", progress)
+    except (fsr4_linux.BuildError, LauncherError, OSError, KeyError) as error:
+        LOG.warning("event=fsr4_linux_failed error=%s", error)
+        return str(error)
+    return None
 
 
 def linux_kit_zig():
@@ -1197,7 +1257,8 @@ def validate_settings(settings):
             not (320 <= int(width) <= 8192 and 240 <= int(height) <= 8192)):
         raise LauncherError("Enter a valid window size, for example 1280x720.")
     if (settings["mode"] not in graphics.RENDER_MODES or settings["display"] not in {"Windowed", "Borderless"}
-            or settings["upscale"] not in {"Standard", "Sharp", "FSR1"}
+            or settings["upscale"] not in UPSCALE_ENV or settings.get("upscale_quality", "Quality") not in UPSCALE_QUALITY
+            or not isinstance(settings.get("frame_generation", False), bool)
             or not isinstance(settings["stretch_wide"], bool)
             or settings["keyboard"] not in (1, 2) or not 0 <= settings["volume"] <= 100
             or not isinstance(settings["vsync"], bool)
@@ -1205,6 +1266,7 @@ def validate_settings(settings):
             or not isinstance(settings["vibration"], bool)
             or not isinstance(settings["sync_target_fence"], bool) or not isinstance(settings["completion_wake"], bool)
             or not isinstance(settings["wb_base_device"], bool) or not isinstance(settings["precise_fma"], bool)
+            or not isinstance(settings["no_dcc"], bool) or not isinstance(settings["pass_barrier_every"], bool)
             or not isinstance(settings["fps_unlocked"], bool)
             or not isinstance(settings["fps_counter"], bool) or settings["fps_counter_corner"] not in FPS_COUNTER_CORNERS
             or settings["mouse_camera"] is not None and type(settings["mouse_camera"]) is not bool
@@ -1416,7 +1478,8 @@ def install_fraction(step, total, text):
 
 def install_jobs():
     """Compiler jobs for the game's recompilation: one per logical processor the process may use, as many as the free RAM holds
-    (about 0.5 GB a job, 3 GB left to the system), at most 16.
+    (about 0.5 GB a job, 3 GB left to the system and 2.5 GB to the recompiler), at most 16. switchrecomp's MemoryGate also
+    holds back new compilers while less than 1.5 GB is available.
 
     Measured 2026-12-01 on 48 of the 1.0.5 module's files (i7-14650HX held to some of its P-cores by affinity): 4 cores / 4 threads
     258 s with 2 jobs (the old half-the-threads rule) -> 162 s with 4; 4c/8t 161 -> 107 s; 6c/6t 195 -> 125 s; 6c/12t 125 -> 94 s;
@@ -1445,11 +1508,18 @@ def install_jobs():
         except (OSError, KeyError, ValueError):
             pass
     if available is not None:
-        jobs = max(1, min(jobs, int((available / 2**30 - 3) / 0.5)))
+        jobs = min(jobs, memory_jobs(available))
     override = os.environ.get("ORBITALS_COMPILE_JOBS", "")   # advanced: a fixed job count (1-64) for the recompilation
     if override.isdigit() and 1 <= int(override) <= 64:
         jobs = int(override)
     return jobs
+
+
+def memory_jobs(available):
+    """Compiler jobs that `available` bytes of RAM hold: 3 GB left to the system and 2.5 GB to the recompiler itself (its
+    Python holds the analysed game while the jobs run), then 0.5 GB a job. Measured 2026-12-17 with Clang and 16 jobs on
+    game 1.0.5: 0.5 GB resident a job, the parent 2.5 GB. A 32 GB PC (16 GB or more available) keeps 16 jobs."""
+    return max(1, int((available / 2**30 - 5.5) / 0.5))
 
 
 def linux_install_command(game_data, install_dir, game_dir=None):
@@ -1750,8 +1820,9 @@ def copy_compatible_module(game, game_data, stage):
 
 
 def stage_install(source, destination=None, *, from_nup=False, install_dir=None, local=None, task=None,
-                  on_extract=lambda event: None, on_progress=lambda step, total, text: None, reuse_game=None, clang=False):
-    """Run the existing installer in a temporary directory on the final installation volume."""
+                  on_extract=lambda event: None, on_progress=lambda step, total, text: None, reuse_game=None, clang=False, upscaler_files=False):
+    """Run the existing installer in a temporary directory on the final installation volume.
+    upscaler_files: also download the FSR / DLSS files next to the game (launcher/upscalers.py; a failure only leaves them out)."""
     source = Path(source).resolve()
     install_dir = Path(install_dir or REPO / "games").resolve()
     default = install_dir / "Orbitals"
@@ -1819,6 +1890,13 @@ def stage_install(source, destination=None, *, from_nup=False, install_dir=None,
                     for name, target in (("toolchain", install_dir / "toolchain"), ("python", REPO / "python")):
                         if target.is_dir() and not (stage / name).exists():
                             link_directory(stage / name, target)
+                if upscaler_files:
+                    try:
+                        from . import upscalers
+                        upscalers.fetch(stage, lambda fraction, text: on_progress(SETUP_STEPS, SETUP_STEPS, text), kit=REPO)
+                        build_fsr4_linux(stage, local, lambda text: on_progress(SETUP_STEPS, SETUP_STEPS, text))
+                    except Exception:   # optional files: never a reason to fail an installation
+                        LOG.warning("event=upscaler_files_failed", exc_info=True)
                 publish_installation(stage, destination, empty_directory)
             except (OSError, LauncherError) as error:
                 if WINDOWS and (staged_game is not None or (stage / "Orbitals_code.build.json").is_file()
@@ -1858,6 +1936,9 @@ def apply_graphics(run, text, settings):
     """Writes the session's Unreal user config layer (RomFS overlay) and returns Orbitals.ini with the graphics keys."""
     options = graphics_settings(settings)
     _, ini, files = graphics.launch_changes(options)
+    if settings["upscale"] in FRAME_GENERATION_ENV:   # FSR temporal / DLSS: their quality mode sets the 3D size they start from
+        files = dict(files)
+        files[graphics.ENGINE] = f"[SystemSettings]\nr.SecondaryScreenPercentage.GameViewport={UPSCALE_QUALITY[settings.get('upscale_quality', 'Quality')]}\n"
     if settings.get("fps_unlocked"):   # the benchmark mode: Unreal's own frame limits off too (the runtime lifts its 60 Hz display)
         files = dict(files)
         files[graphics.ENGINE] = files.get(graphics.ENGINE, "") + UNLOCKED_ENGINE
@@ -1875,7 +1956,7 @@ def apply_graphics(run, text, settings):
     return text
 
 
-def launch(game, profiles, *, overrides=None, run=None, runtime_override=None):
+def launch(game, profiles, *, overrides=None, run=None, runtime_override=None, lan_session=None):
     from . import code_update
 
     settings = profiles.settings | (overrides or {})
@@ -1901,6 +1982,8 @@ def launch(game, profiles, *, overrides=None, run=None, runtime_override=None):
             code_update.assert_launchable(game, runtime=run / EXE)
             LOG.info("event=runtime_override")
         args, env = launch_options(game, run, cache, settings)
+        if lan_session is not None:
+            lan_session.configure(run / EXE, game.root / DATA, game.ids["main"], env)
         if not WINDOWS and (run / "nxshader").is_dir():
             env, _ = linux_shader_environment(profiles.root, env)
         seed_cache(game, cache)
@@ -1913,8 +1996,8 @@ def launch(game, profiles, *, overrides=None, run=None, runtime_override=None):
         text = re.sub(rf"(?m)^\s*({'|'.join(keys)})\s*=.*$", "", text)
         text = text.rstrip() + f"\nue_fps={fps}\nfov={settings['fov']}\n"
         if layout := BUTTON_LAYOUTS[settings["button_layout"]]:
-            # Layout selects both glyphs and menu convention. Ignore the retired experimental profile checkbox.
-            text += f"button_layout={layout}\nbutton_accept_bottom=1\n"
+            # Xbox and PlayStation select both glyphs and menu convention. Ignore the retired experimental profile checkbox.
+            text += f"button_layout={layout}\n" + ("button_accept_bottom=1\n" if layout in ("xbox", "playstation") else "")
         calibrate = settings["gyro"] != "Off" and settings["gyro_calibrate"]
         if settings["gyro"] != "Off":
             text += (f"gyro={GYRO_MODES[settings['gyro']]}\ngyro_sensitivity_x={settings['gyro_sensitivity_x']:.2f}\n"
@@ -1924,7 +2007,7 @@ def launch(game, profiles, *, overrides=None, run=None, runtime_override=None):
         with (run / "console.log").open("wb") as console:
             process = subprocess.Popen(args, cwd=run, env=env, stdout=console, stderr=subprocess.STDOUT,
                                        stdin=subprocess.DEVNULL)
-    except (LauncherError, OSError):
+    except (ValueError, OSError):
         prune_run_payload(run)
         raise
     if calibrate and profiles.settings["gyro_calibrate"]:   # consume the saved request after one successful start
@@ -1958,6 +2041,14 @@ def prune_run_payload(run):
                 path.unlink()
         except OSError:
             LOG.warning("event=session_cleanup_failed")
+    overlay = run / lan.OVERLAY
+    try:
+        if stat.S_ISDIR(safe_entry(overlay).st_mode) and overlay.resolve().parent == run.resolve():
+            shutil.rmtree(overlay)
+    except FileNotFoundError:
+        pass
+    except (OSError, LauncherError):
+        LOG.warning("event=lan_overlay_cleanup_failed")
 
 
 def import_pc_settings(run, profiles):

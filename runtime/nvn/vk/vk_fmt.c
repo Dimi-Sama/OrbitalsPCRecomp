@@ -191,6 +191,15 @@ VkFormat vkf_unorm_of(VkFormat f) {
     }
 }
 
+VkFormat vkf_srgb_of(VkFormat f) {   // the sRGB twin of a UNORM colour format; f itself otherwise
+    switch (f) {
+    case VK_FORMAT_R8G8B8A8_UNORM: return VK_FORMAT_R8G8B8A8_SRGB;
+    case VK_FORMAT_B8G8R8A8_UNORM: return VK_FORMAT_B8G8R8A8_SRGB;
+    case VK_FORMAT_A8B8G8R8_UNORM_PACK32: return VK_FORMAT_A8B8G8R8_SRGB_PACK32;
+    default: return f;
+    }
+}
+
 void vkf_log_table(void) {
     int exact = 0, conv = 0, fb = 0, none = 0;
     for (int f = 1; f <= 0x9C; f++) {

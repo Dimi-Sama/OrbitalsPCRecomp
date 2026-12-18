@@ -25,16 +25,16 @@
     ],
     "options": [
       {
-        "id": "clang",
-        "label": "Compile with Clang",
+        "id": "gcc",
+        "label": "Compile with GCC instead of Clang",
         "default": false,
-        "note": "Usually compiles faster. Zig is downloaded on first use. Linux also uses Zig automatically when GCC is unavailable.",
-        "args": ["--compiler=clang"]
+        "note": "Clang (Zig, downloaded on first use) compiles the game code in about 40% less time with the same speed in game. GCC is the older choice.",
+        "args": ["--compiler=gcc"]
       },
       {
         "id": "shaders",
         "label": "Prepare the shaders",
-        "default": false,
+        "default": true,
         "note": "About 15 more minutes, so the first playthrough doesn't pause to translate them.",
         "args": ["--shaders"]
       }
@@ -125,12 +125,33 @@
     },
     {
       "id": "upscale", "label": "Upscaling", "in": "args",
-      "help": "How the picture is enlarged to a window bigger than 1080p: smooth, sharp, or AMD FSR 1.",
+      "help": "How the picture is enlarged to a window bigger than 1080p: smooth, sharp, or AMD FSR 1. FSR temporal and DLSS (experimental) rebuild the picture from the game's depth and motion; DLSS needs an RTX card. Setup downloads AMD's and NVIDIA's files.",
       "choices": [
         { "label": "Liftoff profile", "args": [] },
         { "label": "Standard", "args": ["--set=upscale=Standard"] },
         { "label": "Sharp", "args": ["--set=upscale=Sharp"] },
-        { "label": "FSR 1", "args": ["--set=upscale=FSR1"] }
+        { "label": "FSR 1", "args": ["--set=upscale=FSR1"] },
+        { "label": "FSR temporal (experimental)", "args": ["--set=upscale=FSR temporal"] },
+        { "label": "DLSS (experimental)", "args": ["--set=upscale=DLSS"] }
+      ]
+    },
+    {
+      "id": "upscale_quality", "label": "Upscaler quality", "in": "args",
+      "help": "The 3D size FSR temporal and DLSS start from: Quality 1.5x, Balanced 1.7x, Performance 2x. Only used with one of those two.",
+      "choices": [
+        { "label": "Liftoff profile", "args": [] },
+        { "label": "Quality", "args": ["--set=upscale_quality=Quality"] },
+        { "label": "Balanced", "args": ["--set=upscale_quality=Balanced"] },
+        { "label": "Performance", "args": ["--set=upscale_quality=Performance"] }
+      ]
+    },
+    {
+      "id": "frame_generation", "label": "Frame generation (experimental)", "in": "args",
+      "help": "Shows an extra picture between two drawn ones. Needs FSR temporal or DLSS above. AMD or NVIDIA on Windows, Liftoff's own interpolation on Linux.",
+      "choices": [
+        { "label": "Liftoff profile", "args": [] },
+        { "label": "Off", "args": ["--set=frame_generation=false"] },
+        { "label": "On", "args": ["--set=frame_generation=true"] }
       ]
     },
     {
@@ -150,9 +171,10 @@
     },
     {
       "id": "button_layout", "label": "Button layout", "in": "args", "group": "Controls",
-      "help": "Choose the controller icons and menu buttons for this session. Xbox and PlayStation confirm with the bottom button and go back with the right button.",
+      "help": "Choose the controller icons and menu buttons for this session. Automatic follows player 1's controller (PlayStation, Xbox or Nintendo; the Steam Deck counts as Xbox). Xbox and PlayStation confirm with the bottom button and go back with the right button.",
       "choices": [
         { "label": "Liftoff profile", "args": [] },
+        { "label": "Automatic", "args": ["--set=button_layout=Automatic"] },
         { "label": "Nintendo", "args": ["--set=button_layout=Nintendo"] },
         { "label": "Xbox", "args": ["--set=button_layout=Xbox"] },
         { "label": "PlayStation", "args": ["--set=button_layout=PlayStation"] }
@@ -174,6 +196,33 @@
         { "label": "Liftoff profile", "args": [] },
         { "label": "On", "args": ["--set=mouse_camera=true"] },
         { "label": "Off", "args": ["--set=mouse_camera=false"] }
+      ]
+    },
+    {
+      "id": "fps_unlocked", "label": "Unlocked frame rate (benchmark)", "in": "args", "group": "Advanced",
+      "help": "Measures how many frames your PC can make: no 60 FPS cap. The game's speed stays right, the picture can tear and the frame rate varies. Not frame generation.",
+      "choices": [
+        { "label": "Liftoff profile", "args": [] },
+        { "label": "Off", "args": ["--set=fps_unlocked=false"] },
+        { "label": "On", "args": ["--set=fps_unlocked=true"] }
+      ]
+    },
+    {
+      "id": "no_dcc", "label": "Turn off colour compression formats (DCC)", "in": "args", "group": "Advanced",
+      "help": "Undoes a 0.2 optimization that keeps AMD's colour compression on the game's render targets. For an AMD card that shows new colour artifacts.",
+      "choices": [
+        { "label": "Liftoff profile", "args": [] },
+        { "label": "Off", "args": ["--set=no_dcc=false"] },
+        { "label": "On", "args": ["--set=no_dcc=true"] }
+      ]
+    },
+    {
+      "id": "pass_barrier_every", "label": "Barrier at every render pass", "in": "args", "group": "Advanced",
+      "help": "Undoes a 0.2 optimization that leaves out render-pass barriers with nothing to wait for. For a driver that shows missing or flickering effects.",
+      "choices": [
+        { "label": "Liftoff profile", "args": [] },
+        { "label": "Off", "args": ["--set=pass_barrier_every=false"] },
+        { "label": "On", "args": ["--set=pass_barrier_every=true"] }
       ]
     }
   ],

@@ -39,11 +39,23 @@ FORBIDDEN_TEXT = [
     (re.compile(rb'DESKTOP-[A-Z0-9]{7}'), 'a machine name'),
 ]
 # Third-party files with an author's address in their own header: kept as their licenses require
-TEXT_ALLOW = ['runtime/edenvk/*', 'tool/audio_decode/*', 'runtime/oh264/*', 'runtime/opus/*', 'runtime/spvc/*', 'runtime/vp9/*', 'runtime/bcn/*']
+TEXT_ALLOW = ['runtime/edenvk/*', 'tool/audio_decode/*', 'runtime/oh264/*', 'runtime/opus/*', 'runtime/spvc/*', 'runtime/vp9/*', 'runtime/bcn/*',
+              # LAN play: the private address ranges the lobby broadcasts to and a test's example adapters, not a development machine
+              'tools/native_lan/orbitals_lobby.py', 'tests/native_lan/test_lobby.py']
 MAX_FILE = 16 << 20   # bigger files are listed for a human decision
 
 
-def name_reason(path):
+def is_kit_hints(path):
+    return re.fullmatch(r'data/hints/main-[0-9a-f]{32}\.hints', path) is not None
+
+
+def name_reason(path, data=None):
+    # Kit-maintained AOT addresses can ship in their build-specific location.
+    # Keep refusing session hint files and anything beyond the numeric list here.
+    if is_kit_hints(path) and data and re.fullmatch(
+            rb'(?:# guest code addresses reached by the interpreter, main build above \(numbers only\)\r?\n)?'
+            rb'(?:[0-9a-f]{1,16}\r?\n)+', data):
+        return None
     base = path.rsplit('/', 1)[-1]
     if re.fullmatch(r'[0-9a-f]{16}\.(?:ctl|code)', base, re.IGNORECASE):
         return 'NVN2 shader capture'

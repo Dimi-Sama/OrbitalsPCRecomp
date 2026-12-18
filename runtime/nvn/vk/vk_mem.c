@@ -2,6 +2,7 @@
 // nxnative's Metal backend wraps each pool zero-copy (newBufferWithBytesNoCopy, unified memory); a discrete GPU needs copies, and importing guest memory
 // as host memory is what research/01 lesson 10 rules out. Behaviour of pool lookups follows nvn_mtl.m (mtl_pool_add, pool_find); the rest is new.
 #include "vk_mem.h"
+#include "vk_page_cooling.h"
 #include "vk_submit.h"
 #include "vk_flight.h"
 #include "vk_wb_core.h"   // the ring, plans and post room, with no Vulkan in them (tests/test_wb_core.c)
@@ -13,7 +14,10 @@
 
 void dm_guest_write_prepare(void *addr, size_t len);   // host/crash.c: unprotect before the host writes guest memory
 
-enum { PAGE = 4096, GRAN = 2u << 20, HOT_STREAK = 3, HOT_COOL_FRAMES = 240, MAXPOOL = 16384, RUN_MAX = 1024, MAXWIN = 32 };
+// ST_Q: staging allocations in flight. 4096 made loading bursts (page runs + ~750 MB of textures in 5 s) wait for the GPU in
+// vkm_staging whatever the ring size: a 70-110 ms stop at the co-op level's streaming (research/extreme-performance)
+enum { ST_Q = 32768 };
+enum { PAGE = 4096, GRAN = 2u << 20, HOT_STREAK = 3, MAXPOOL = 16384, RUN_MAX = 1024, MAXWIN = 32 };
 enum { SHADOW_PAGES = 16 };
 // A pool larger than the device's largest buffer (AMD: 2 GiB; the game's biggest pool is 3.4 GiB) gets several buffers, windows over it. With sparse
 // binding and aliasing the windows overlap and share the same memory, so any range up to the overlap fits in one of them; otherwise they are side by side.
@@ -38,8 +42,34 @@ typedef struct {
 } pool_t_;
 
 static pool_t_ *g_pool[MAXPOOL]; static int g_npool;
+// research/extreme-performance: the pools' start addresses side by side, for pool_find_route's binary search (it read g_pool[m]->lo
+// through a pointer at each step: 8 % of vkm_use's own time on the Deck). Rebuilt wherever g_pool changes, under g_lk
+static uintptr_t g_pool_lo[MAXPOOL];
+static void pool_lo_rebuild(void) { for (int i = 0; i < g_npool; i++) g_pool_lo[i] = g_pool[i]->lo; }
 static _Atomic uint32_t g_pool_gen = 1;   // moves whenever a pool comes or goes (vkm_use's remembered buffers and offsets are then stale)
 static SRWLOCK g_lk = SRWLOCK_INIT;
+// research/extreme-performance: the pool table lock, read by the translation thread at each use, by the completion thread at each write-back
+// landing and by the recorder, written only when a pool comes or goes. On Linux the SRWLOCK shim is a mutex, so its readers took turns there;
+// a pthread rwlock lets them read together, as Windows' SRW lock does (no condition variable waits on this lock). NXRT_VK_POOL_RWLOCK=0: the mutex.
+// Time blocked on it is counted when the first try fails (vkm_lock_wait_ns: the slow-frame breakdown)
+static _Atomic uint64_t s_lk_wait_ns, s_lk_waits;
+#ifndef _WIN32
+#include <pthread.h>
+static pthread_rwlock_t g_lk_rw = PTHREAD_RWLOCK_INITIALIZER;
+static int lk_rw(void) { static int v = -1; if (v < 0) { const char *e = getenv("NXRT_VK_POOL_RWLOCK"); v = !e || *e != '0'; } return v; }
+static inline void lk_rd(void) { if (!lk_rw()) { if (!TryAcquireSRWLockExclusive(&g_lk)) { uint64_t t = now_ns(); AcquireSRWLockShared(&g_lk); atomic_fetch_add(&s_lk_wait_ns, now_ns() - t); atomic_fetch_add(&s_lk_waits, 1); } return; }
+    if (pthread_rwlock_tryrdlock(&g_lk_rw)) { uint64_t t = now_ns(); pthread_rwlock_rdlock(&g_lk_rw); atomic_fetch_add(&s_lk_wait_ns, now_ns() - t); atomic_fetch_add(&s_lk_waits, 1); } }
+static inline void lk_rd_end(void) { if (lk_rw()) pthread_rwlock_unlock(&g_lk_rw); else ReleaseSRWLockShared(&g_lk); }
+static inline void lk_wr(void) { if (!lk_rw()) { if (!TryAcquireSRWLockExclusive(&g_lk)) { uint64_t t = now_ns(); AcquireSRWLockExclusive(&g_lk); atomic_fetch_add(&s_lk_wait_ns, now_ns() - t); atomic_fetch_add(&s_lk_waits, 1); } return; }
+    if (pthread_rwlock_trywrlock(&g_lk_rw)) { uint64_t t = now_ns(); pthread_rwlock_wrlock(&g_lk_rw); atomic_fetch_add(&s_lk_wait_ns, now_ns() - t); atomic_fetch_add(&s_lk_waits, 1); } }
+static inline void lk_wr_end(void) { if (lk_rw()) pthread_rwlock_unlock(&g_lk_rw); else ReleaseSRWLockExclusive(&g_lk); }
+#else
+static inline void lk_rd(void) { if (!TryAcquireSRWLockShared(&g_lk)) { uint64_t t = now_ns(); AcquireSRWLockShared(&g_lk); atomic_fetch_add(&s_lk_wait_ns, now_ns() - t); atomic_fetch_add(&s_lk_waits, 1); } }
+static inline void lk_rd_end(void) { ReleaseSRWLockShared(&g_lk); }
+static inline void lk_wr(void) { if (!TryAcquireSRWLockExclusive(&g_lk)) { uint64_t t = now_ns(); AcquireSRWLockExclusive(&g_lk); atomic_fetch_add(&s_lk_wait_ns, now_ns() - t); atomic_fetch_add(&s_lk_waits, 1); } }
+static inline void lk_wr_end(void) { ReleaseSRWLockExclusive(&g_lk); }
+#endif
+void vkm_lock_wait(uint64_t *ns, uint64_t *n) { *ns = atomic_load(&s_lk_wait_ns); *n = atomic_load(&s_lk_waits); }
 static uint64_t g_frame = 1;
 static _Atomic uint64_t s_wb_words, s_wb_kept, s_wb_stale, s_wb_merged;
 static uint64_t s_shadow_reads, s_shadow_pages;
@@ -158,12 +188,13 @@ static int g_alias;   // overlapping windows: sparse binding with aliasing (NXRT
 
 static struct {
     VkBuffer buf; vk_alloc mem; uint8_t *map; VkDeviceSize size, head, tail; int wrapped;
-    struct { uint64_t value; int owner; VkDeviceSize begin, end; VkBuffer ovf; vk_alloc ovf_mem; } q[4096]; unsigned qh, qt;   // allocations in order; value 0 until owner commits
+    struct { uint64_t value; int owner; VkDeviceSize begin, end; VkBuffer ovf; vk_alloc ovf_mem; } q[ST_Q]; unsigned qh, qt;   // allocations in order; value 0 until owner commits
     SRWLOCK lk;
 } g_st;
 
 static uint64_t g_budget = 64ull << 20, g_budget_used;
 _Atomic uint64_t g_t_bind, g_n_bind;   // time in sparse binds, with vk_sparse.inc: they wait for the queue
+static int g_batch_upload_stats, g_inline_use_stamp;
 static int g_seen_on = 1;   // gamectl set use_seen 0: every use looks again (a same-run test of vkm_use)
 static _Atomic uint64_t s_up_bytes, s_up_pages, s_up_runs, s_up_ns, s_sync, s_st_bytes, s_st_ovf, s_st_waits, s_wb_bytes, s_uncommitted;
 
@@ -171,7 +202,7 @@ static _Atomic uint64_t s_up_bytes, s_up_pages, s_up_runs, s_up_ns, s_sync, s_st
 static void st_reclaim(void) {   // caller holds g_st.lk
     uint64_t done = atomic_load(&g_vk.tl_done);
     while (g_st.qt != g_st.qh) {
-        unsigned i = g_st.qt % 4096;
+        unsigned i = g_st.qt % ST_Q;
         if (!g_st.q[i].value || g_st.q[i].value > done) break;
         if (g_st.q[i].ovf) { vkDestroyBuffer(g_vk.dev, g_st.q[i].ovf, NULL); vk_free_mem(&g_st.q[i].ovf_mem); g_st.q[i].ovf = VK_NULL_HANDLE; }
         else g_st.tail = g_st.q[i].end;
@@ -185,7 +216,7 @@ int g_vkm_same_epoch;                      // a commit in the middle of an NVN s
 void vkm_committed(int owner, uint64_t value) {
     if (!g_vkm_same_epoch) atomic_fetch_add(&g_sub_epoch, 1);
     AcquireSRWLockExclusive(&g_st.lk);
-    for (unsigned k = g_st.qt; k != g_st.qh; k++) if (!g_st.q[k % 4096].value && g_st.q[k % 4096].owner == owner) g_st.q[k % 4096].value = value;
+    for (unsigned k = g_st.qt; k != g_st.qh; k++) if (!g_st.q[k % ST_Q].value && g_st.q[k % ST_Q].owner == owner) g_st.q[k % ST_Q].value = value;
     ReleaseSRWLockExclusive(&g_st.lk);
 }
 int vks_owner(void);
@@ -197,7 +228,7 @@ void *vkm_staging(VkDeviceSize n, VkDeviceSize align, VkBuffer *buf, VkDeviceSiz
     AcquireSRWLockExclusive(&g_st.lk);
     for (int attempt = 0; attempt < 64; attempt++) {
         st_reclaim();
-        if (g_st.qh - g_st.qt >= 4095) goto wait;
+        if (g_st.qh - g_st.qt >= ST_Q - 1) goto wait;
         VkDeviceSize a = (g_st.head + align - 1) / align * align;
         int ok = 0;
         if (!g_st.wrapped) {   // free space: [head, size) then [0, tail)
@@ -205,7 +236,7 @@ void *vkm_staging(VkDeviceSize n, VkDeviceSize align, VkBuffer *buf, VkDeviceSiz
             else if (n <= g_st.tail) { a = 0; g_st.wrapped = 1; ok = 1; }
         } else if (a + n <= g_st.tail) ok = 1;
         if (ok) {
-            unsigned i = g_st.qh++ % 4096;
+            unsigned i = g_st.qh++ % ST_Q;
             g_st.q[i].value = 0; g_st.q[i].owner = owner; g_st.q[i].begin = a; g_st.q[i].end = a + n; g_st.q[i].ovf = VK_NULL_HANDLE;
             g_st.head = a + n;
             ReleaseSRWLockExclusive(&g_st.lk);
@@ -215,7 +246,7 @@ void *vkm_staging(VkDeviceSize n, VkDeviceSize align, VkBuffer *buf, VkDeviceSiz
         if (n > g_st.size / 2) break;   // too big for the ring: a buffer of its own
     wait:;
         // the ring is full: wait for the oldest committed allocation's submission; when only the recording's own remain, overflow
-        uint64_t v = g_st.qt != g_st.qh ? g_st.q[g_st.qt % 4096].value : 0;
+        uint64_t v = g_st.qt != g_st.qh ? g_st.q[g_st.qt % ST_Q].value : 0;
         if (!v) break;
         ReleaseSRWLockExclusive(&g_st.lk);
         atomic_fetch_add(&s_st_waits, 1);
@@ -225,7 +256,7 @@ void *vkm_staging(VkDeviceSize n, VkDeviceSize align, VkBuffer *buf, VkDeviceSiz
     // Overflow: a host buffer for this submission alone, released with it. One chunk of at least 32 MB serves the rest of the submission: a buffer and an allocation per request
     // was 1,800 allocations a second, and frames of 10 s, while MKW loads
     static struct { VkBuffer b; uint8_t *map; VkDeviceSize used, size; unsigned qi; int owner; } oc;
-    if (oc.b && oc.owner == owner && g_st.qt <= oc.qi && oc.qi != g_st.qh && g_st.q[oc.qi % 4096].ovf == oc.b && !g_st.q[oc.qi % 4096].value) {
+    if (oc.b && oc.owner == owner && g_st.qt <= oc.qi && oc.qi != g_st.qh && g_st.q[oc.qi % ST_Q].ovf == oc.b && !g_st.q[oc.qi % ST_Q].value) {
         VkDeviceSize a2 = (oc.used + align - 1) / align * align;
         if (a2 + n <= oc.size) { oc.used = a2 + n; ReleaseSRWLockExclusive(&g_st.lk); atomic_fetch_add(&s_st_bytes, n); *buf = oc.b; *off = a2; return oc.map + a2; }
     }
@@ -237,7 +268,7 @@ void *vkm_staging(VkDeviceSize n, VkDeviceSize align, VkBuffer *buf, VkDeviceSiz
         VkMemoryRequirements mr; vkGetBufferMemoryRequirements(g_vk.dev, b, &mr);
         if (!vk_alloc_mem(&mr, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &m)) {
             vkBindBufferMemory(g_vk.dev, b, m.mem, m.off); p = m.map;
-            unsigned i = g_st.qh++ % 4096;
+            unsigned i = g_st.qh++ % ST_Q;
             g_st.q[i].value = 0; g_st.q[i].owner = owner; g_st.q[i].begin = g_st.q[i].end = 0; g_st.q[i].ovf = b; g_st.q[i].ovf_mem = m;
             oc.b = b; oc.map = p; oc.used = n; oc.size = chunk; oc.qi = g_st.qh - 1; oc.owner = owner;
         } else { vkDestroyBuffer(g_vk.dev, b, NULL); b = VK_NULL_HANDLE; }
@@ -265,9 +296,9 @@ static pool_t_ *pool_find_route(uintptr_t a, uint64_t len, uint32_t generation, 
         return route->pool;
     }
     int lo = 0, hi = g_npool - 1, hit = -1;
-    while (lo <= hi) { int m = (lo + hi) / 2; if (g_pool[m]->lo <= a) { hit = m; lo = m + 1; } else hi = m - 1; }
+    while (lo <= hi) { int m = (lo + hi) / 2; if (g_pool_lo[m] <= a) { hit = m; lo = m + 1; } else hi = m - 1; }
     if (hit >= 0 && a <= g_pool[hit]->hi && len <= g_pool[hit]->hi - a) {
-        if (route) *route = (pool_route){g_pool[hit], lo < g_npool ? g_pool[lo]->lo : UINTPTR_MAX, seq, generation};
+        if (route) *route = (pool_route){g_pool[hit], lo < g_npool ? g_pool_lo[lo] : UINTPTR_MAX, seq, generation};
         return g_pool[hit];
     }
     for (int i = 0; i < g_npool; i++) if (a >= g_pool[i]->lo && a <= g_pool[i]->hi && len <= g_pool[i]->hi - a) return g_pool[i];
@@ -335,22 +366,22 @@ void vkm_pool_add(const void *mem, uint64_t size) {
     }
     if (p->nwin > 1) VKLOG("memory pool %p+%#llx: %d buffers of up to %llu MB%s (the device's largest buffer is %llu MB)", mem, (unsigned long long)size, p->nwin,
                            (unsigned long long)(w >> 20), ov ? ", overlapping by the same memory" : ", side by side", (unsigned long long)(g_max_buffer >> 20));
-    AcquireSRWLockExclusive(&g_lk);
-    if (g_npool < MAXPOOL) { g_pool[g_npool++] = p; qsort(g_pool, (size_t)g_npool, sizeof *g_pool, pool_cmp); p = NULL; atomic_fetch_add(&g_pool_gen, 1); }
-    ReleaseSRWLockExclusive(&g_lk);
+    lk_wr();
+    if (g_npool < MAXPOOL) { g_pool[g_npool++] = p; qsort(g_pool, (size_t)g_npool, sizeof *g_pool, pool_cmp); pool_lo_rebuild(); p = NULL; atomic_fetch_add(&g_pool_gen, 1); }
+    lk_wr_end();
     if (p) { VKRED("too many memory pools (%d)", MAXPOOL); pool_free(p); return; }
     static int nlog; if (nlog++ < 32) VKLOG("memory pool %p+%#llx: device-local mirror%s", mem, (unsigned long long)size, g_vk.has.sparse_buffer ? ", backed in 2 MB granules on first use" : "");
 }
 
 // The NVN layer tells each pool's flags right after adding it (any backend; a pool this one does not mirror is ignored)
 void vkm_pool_flags(const void *mem, uint32_t flags) {
-    AcquireSRWLockShared(&g_lk);
+    lk_rd();
     for (int i = 0; i < g_npool; i++) if (g_pool[i]->key == mem) { g_pool[i]->nvn_flags = flags; break; }
-    ReleaseSRWLockShared(&g_lk);
+    lk_rd_end();
 }
 static _Atomic uint64_t s_wb_noacc_b;   // write-back bytes into pools the CPU cannot access (measured first; NXRT_VK_WB_NOACCESS=0 skips them)
 static int wb_skip(uint64_t addr, uint64_t len, int count) {   // 1: a GPU write into a CPU_NO_ACCESS pool, which the CPU never reads: no copy back
-    AcquireSRWLockShared(&g_lk); pool_t_ *p = pool_find((uintptr_t)addr, len ? len : 1); int noacc = p && (p->nvn_flags & 1); ReleaseSRWLockShared(&g_lk);
+    lk_rd(); pool_t_ *p = pool_find((uintptr_t)addr, len ? len : 1); int noacc = p && (p->nvn_flags & 1); lk_rd_end();
     if (!noacc) return 0;
     if (count) atomic_fetch_add(&s_wb_noacc_b, len);
     static int keep = -1; if (keep < 0) keep = vkc_int("wb_noaccess", 1);
@@ -359,9 +390,9 @@ static int wb_skip(uint64_t addr, uint64_t len, int count) {   // 1: a GPU write
 uint64_t vkm_wb_noaccess_bytes(void) { return atomic_load(&s_wb_noacc_b); }
 void vkm_pool_del(const void *mem) {
     pool_t_ *p = NULL;
-    AcquireSRWLockExclusive(&g_lk);
-    for (int i = 0; i < g_npool; i++) if (g_pool[i]->key == mem) { p = g_pool[i]; memmove(&g_pool[i], &g_pool[i + 1], (size_t)(g_npool - i - 1) * sizeof *g_pool); g_npool--; atomic_fetch_add(&g_pool_gen, 1); break; }
-    ReleaseSRWLockExclusive(&g_lk);
+    lk_wr();
+    for (int i = 0; i < g_npool; i++) if (g_pool[i]->key == mem) { p = g_pool[i]; memmove(&g_pool[i], &g_pool[i + 1], (size_t)(g_npool - i - 1) * sizeof *g_pool); g_npool--; pool_lo_rebuild(); atomic_fetch_add(&g_pool_gen, 1); break; }
+    lk_wr_end();
     if (p) vk_retire(pool_free_cb, p);   // submissions recorded so far may still read it
 }
 
@@ -380,10 +411,10 @@ static int pool_window(pool_t_ *p, uint64_t addr, uint64_t len, VkBuffer *buf, V
 }
 
 int vkm_addr(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) {
-    AcquireSRWLockShared(&g_lk);
+    lk_rd();
     pool_t_ *p = pool_find((uintptr_t)addr, len ? len : 1);
     int ok = p && pool_window(p, addr, len, buf, off);
-    ReleaseSRWLockShared(&g_lk);
+    lk_rd_end();
     return ok;
 }
 
@@ -440,6 +471,8 @@ static int pool_bind(pool_t_ *p, uint64_t o, uint64_t n) {
 }
 
 // Guest memory is read with a guard: a page that is not mapped any more (a pool the game freed without finalizing) reads as zeros instead of crashing
+static int guest_copy(void *dst, const void *src, size_t n);
+static void guest_copy_v(void *dst, const void *src, size_t n) { guest_copy(dst, src, n); }   // host_copy: the recorder thread's copy, with the same fault guard
 static int guest_copy(void *dst, const void *src, size_t n) {
     NVN_GUARDED(memset(dst, 0, n); return -1);
     memcpy(dst, src, n); NVN_GUARD_END(); return 0;
@@ -486,11 +519,12 @@ static void pool_fill_zero(pool_t_ *p, VkCommandBuffer cb, uint64_t off, uint64_
 
 // Copies the pages among [p0, p1) of pool p whose device copy is behind into cb, until budget bytes; *stop_at (optional) is where it stopped.
 // Order per run (nxnative's): take the stamp, write-protect, then read guest memory: a write after the protection faults and is seen at the next check
+static _Atomic uint64_t s_ps_prot_ns, s_ps_prot_n, s_ps_stage_ns, s_ps_copy_ns, s_ps_vq_ns, s_ps_vq_n, s_ps_cm_pages;   // research: pool_sync's protections, staging, guest reads, VirtualQuery
 static uint64_t pool_sync(pool_t_ *p, uint64_t p0, uint64_t p1, VkCommandBuffer cb, uint64_t budget, uint64_t *stop_at) {
     if (!p->span) p->span = nvn_dirty_span((const void *)p->lo, p->hi - p->lo);
     if (p1 > p->npages) p1 = p->npages;
     copy_batch b; b.n = 0; b.src = b.dst = VK_NULL_HANDLE;
-    uint64_t queued = 0, t0 = now_ns(), pg = p0;
+    uint64_t queued = 0, pages = 0, runs = 0, t0 = now_ns(), pg = p0;
     while (pg < p1 && queued < budget) {
         if (!(pg & 63) && pg + 64 <= p1 && group_clean(p, pg)) { pg += 64; continue; }
         if (!page_needs(p, pg)) {
@@ -521,9 +555,16 @@ static uint64_t pool_sync(pool_t_ *p, uint64_t p0, uint64_t p1, VkCommandBuffer 
         // regions, which the tracker's protections split finely: in gameplay it was 70 % of the render thread's time. Pages seen committed are remembered
         // (a pool's memory stays committed while the pool exists) and only a run that starts on a page not known yet is asked about
         uint64_t known = run0; while (known < pg && p->committed[known]) known++;
-        MEMORY_BASIC_INFORMATION mi;
+        MEMORY_BASIC_INFORMATION mi; int vq_ = 0;
+        if (known <= run0) {   // research: the platform's commit map first (Linux), the slow question only when it does not know
+            extern unsigned long long plat_vm_committed_run(unsigned long long a, unsigned long long max_pages);
+            static int cm = -1; if (cm < 0) cm = vkc_int("commit_map", 1);
+            unsigned long long kc = cm ? plat_vm_committed_run((unsigned long long)(p->base + run0 * PAGE), pg - run0) : 0;
+            if (kc) { known = run0 + kc; memset(p->committed + run0, 1, (size_t)kc); s_ps_cm_pages += kc; }
+            else { uint64_t tv_ = now_ns(); vq_ = VirtualQuery((const void *)(p->base + run0 * PAGE), &mi, sizeof mi) != 0; s_ps_vq_ns += now_ns() - tv_; s_ps_vq_n++; }
+        }
         if (known > run0) pg = known;   // the known part now, the rest in the next run
-        else if (VirtualQuery((const void *)(p->base + run0 * PAGE), &mi, sizeof mi)) {
+        else if (vq_) {
             uint64_t rend = ((uintptr_t)mi.BaseAddress + mi.RegionSize - p->base) / PAGE;
             int readable = mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD));
             if (rend < pg) pg = rend > run0 ? rend : run0 + 1;
@@ -542,21 +583,37 @@ static uint64_t pool_sync(pool_t_ *p, uint64_t p0, uint64_t p1, VkCommandBuffer 
         for (uint64_t q0 = run0; q0 < pg; ) {   // protect the pages that are not hot
             if (p->hot[q0]) { q0++; continue; }
             uint64_t q1 = q0; while (q1 < pg && !p->hot[q1]) q1++;
-            if (p->span) nvn_dirty_protect_span(p->span, (const void *)(p->base + q0 * PAGE), (size_t)((q1 - q0) * PAGE));
+            if (p->span) { uint64_t tp_ = now_ns(); nvn_dirty_protect_span(p->span, (const void *)(p->base + q0 * PAGE), (size_t)((q1 - q0) * PAGE)); s_ps_prot_ns += now_ns() - tp_; s_ps_prot_n++; }
             q0 = q1;
         }
         VkBuffer sb; VkDeviceSize so;
+        uint64_t ts_ = now_ns();
         uint8_t *dst = vkm_staging(n, 16, &sb, &so);
+        s_ps_stage_ns += now_ns() - ts_;
         if (!dst) { pg = run0; break; }
-        guest_copy(dst, (const void *)(p->base + off), (size_t)n);
+        uint64_t tc_ = now_ns();
+        { int vkd_host_copy(VkCommandBuffer, void *, const void *, size_t, void (*)(void *, const void *, size_t));
+          if (!vkd_host_copy(cb, dst, (const void *)(p->base + off), (size_t)n, guest_copy_v)) guest_copy(dst, (const void *)(p->base + off), (size_t)n); }
+        s_ps_copy_ns += now_ns() - tc_;
         { uint32_t ep = atomic_load(&g_sub_epoch); for (uint64_t k = run0; k < pg; k++) { p->up[k] = stamp; p->hot_at[k] = ep; } }
         batch_put(&b, p, cb, sb, so, off, n);
         queued += n;
-        atomic_fetch_add(&s_up_pages, pg - run0); atomic_fetch_add(&s_up_runs, 1);
+        if (g_batch_upload_stats) {
+            pages += pg - run0;
+            runs++;
+        } else {
+            atomic_fetch_add(&s_up_pages, pg - run0);
+            atomic_fetch_add(&s_up_runs, 1);
+        }
     }
     batch_flush(&b, cb);
     if (stop_at) *stop_at = pg;
-    atomic_fetch_add(&s_up_bytes, queued); atomic_fetch_add(&s_up_ns, now_ns() - t0);
+    if (runs) {
+        atomic_fetch_add_explicit(&s_up_pages, pages, memory_order_relaxed);
+        atomic_fetch_add_explicit(&s_up_runs, runs, memory_order_relaxed);
+    }
+    if (queued || !g_batch_upload_stats) atomic_fetch_add(&s_up_bytes, queued);
+    atomic_fetch_add(&s_up_ns, now_ns() - t0);
     return queued;
 }
 
@@ -572,8 +629,21 @@ void vkm_use_counts(uint64_t *calls, uint64_t *hits, uint64_t *synced) { *calls 
 uint64_t vkm_use_keymiss(void) { return s_use_keymiss; }
 uint32_t vkm_pool_gen(void) { return atomic_load(&g_pool_gen); }
 uint64_t vkm_up_ns(void) { return atomic_load(&s_up_ns); }
+void vkm_ps_split(uint64_t *prot, uint64_t *nprot, uint64_t *stage, uint64_t *copy, uint64_t *vq) { *prot = s_ps_prot_ns; *nprot = s_ps_prot_n; *stage = s_ps_stage_ns; *copy = s_ps_copy_ns; *vq = s_ps_vq_ns; }
+void vkm_slow_counters(uint64_t *st_bytes, uint64_t *st_waits, uint64_t *st_ovf, uint64_t *up_bytes) { *st_bytes = atomic_load(&s_st_bytes); *st_waits = atomic_load(&s_st_waits); *st_ovf = atomic_load(&s_st_ovf); *up_bytes = atomic_load(&s_up_bytes); }   // research: slow-frame breakdown (vk_replay.c)
 static uint64_t s_use_cyc; static int g_use_ph = -1;   // NXRT_VK_PHASES: cycles inside vkm_use (the replay thread's only)
 uint64_t vkm_use_cycles(void) { return s_use_cyc; }
+static inline uint64_t use_stamp(void) {
+    return g_inline_use_stamp ? atomic_load(&nvn_dirty_generation) : nvn_dirty_now();
+}
+typedef struct { uint64_t addr, len, gen; uint32_t ep, pgen; VkBuffer buf; VkDeviceSize off; } l0_ent;
+static __thread l0_ent t_l0[64];
+static uint64_t s_use_l0;
+uint64_t vkm_use_l0_hits(void) { return s_use_l0; }
+typedef struct { uint64_t page, seq; uint32_t pgen; pool_t_ *p; } pm_ent;
+static _Thread_local pm_ent t_pm[64];
+static uint64_t s_pm_hit;   // page_memo hits (the recording thread's)
+uint64_t vkm_pm_hits(void) { return s_pm_hit; }
 static int vkm_use_(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off);
 int vkm_use(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) {
     if (g_use_ph < 0) g_use_ph = vkc_int("phases", 0);
@@ -589,17 +659,59 @@ static int vkm_use_(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *of
         if (!g_seen) abort();
     }
     s_use_calls++;
-    unsigned h = (unsigned)((((addr >> 4) * 0x9E3779B97F4A7C15ull) ^ (len * 0x85EBCA6Bull)) >> 32) & g_seen_mask;
-    if (g_seen[h].addr != addr || g_seen[h].len != len) s_use_keymiss++;
+    // research/xperf-phase4 NXRT_VK_USE_TRACE=<file>: (addr, len) of the recording thread's calls, 3.3 M of them (~60 frames) from the 170th second,
+    // for the offline replay of the g_seen table designs (perf-xtreme/p4-seen-bench)
+    { static FILE *tf; static int st = -1; static uint64_t n, t0;
+      if (st < 0) { const char *e = getenv("NXRT_VK_USE_TRACE"); st = e ? 1 : 0; if (e) { tf = fopen(e, "wb"); t0 = now_ns(); } }
+      if (st == 1 && tf && vks_recording_seq_here() && now_ns() - t0 > 170000000000ull) {
+          uint64_t r[2] = {addr, len}; fwrite(r, 8, 2, tf); if (++n == 3300000) { fclose(tf); tf = NULL; st = 2; } } }
+    // research/extreme-performance: L0, the ranges this thread validated last, direct-mapped in 64 entries that stay in L1. A hit needs
+    // the very condition of g_seen's "current" case below (same submission epoch, no guest write anywhere since, same pool
+    // generation), so it answers exactly as g_seen would, without g_seen's cache miss (40 % of vkm_use's own time on the Deck,
+    // where the 458 KB table does not fit in L2). NXRT_VK_USE_L0=0 turns it off
+    static int l0_on = -1; if (l0_on < 0) l0_on = vkc_int("use_l0", 0);   // off: -1.9 % FPS and +0.8 ms translation on the laptop (q3), no gain on the Deck (q1z1)
+    unsigned l0i = (unsigned)((addr >> 6) ^ (addr >> 14) ^ len) & 63;
+    uint64_t l0_seq = l0_on ? vks_recording_seq_here() : 0;
+    if (l0_seq && g_use_fast && g_seen_on) {
+        l0_ent *e = &t_l0[l0i];
+        if (e->addr == addr && e->len == len && e->buf && e->pgen == atomic_load_explicit(&g_pool_gen, memory_order_acquire) &&
+            e->ep == atomic_load(&g_sub_epoch) && e->gen == use_stamp()) {
+            s_use_hit++; s_use_l0++;
+            if (buf) *buf = e->buf;
+            if (off) *off = e->off;
+            return 1;
+        }
+    }
+    // research/xperf-phase5 page_memo=1: Unreal's per-draw uniforms are new ranges every draw (324 k distinct in 3.3 M calls) but they fill the same
+    // pages one after the other. A thread-local memo of 64 pages (the pool each was found in, in this recording and pool generation) answers a range
+    // inside one such page with the very test of the one-page fast path below (no GPU write pending, page_needs false), without g_seen's cache miss,
+    // the route lookup or the pool lock. Anything else goes the usual way, which fills the memo
+    static int pm_on = -1; if (pm_on < 0) pm_on = vkc_int("page_memo", 0);
     uint64_t seq = vks_recording_seq_here();
     int recording = seq != 0;
     uint32_t pgen = atomic_load_explicit(&g_pool_gen, memory_order_acquire);
+    uint64_t pm_page = addr & ~(uint64_t)(PAGE - 1); pm_ent *pm = NULL;
+    if (pm_on && recording && g_use_fast == 1 && g_seen_on && len && ((addr + len - 1) & ~(uint64_t)(PAGE - 1)) == pm_page) {
+        pm = &t_pm[(pm_page / PAGE) & 63];
+        if (pm->page == pm_page && pm->seq == seq && pm->pgen == pgen) {
+            pool_t_ *p = pm->p; uint64_t o = addr - p->base, pg = o / PAGE; int k = win_for(p, o, len);
+            if (k >= 0 && pg < p->npages && !atomic_load(&p->gpu_pending[pg]) && !page_needs(p, pg)) {
+                s_use_hit++; s_pm_hit++;
+                if (buf) *buf = p->buf[k];
+                if (off) *off = o - p->win_lo[k];
+                return 1;
+            }
+        }
+    }
+    unsigned h = (unsigned)((((addr >> 4) * 0x9E3779B97F4A7C15ull) ^ (len * 0x85EBCA6Bull)) >> 32) & g_seen_mask;
+    if (g_seen[h].addr != addr || g_seen[h].len != len) s_use_keymiss++;
     if (recording && g_use_fast && g_seen_on && g_seen[h].addr == addr && g_seen[h].len == len && g_seen[h].pgen == pgen && g_seen[h].buf) {
-        uint64_t now = nvn_dirty_now(); uint32_t ep = atomic_load(&g_sub_epoch);
+        uint64_t now = use_stamp(); uint32_t ep = atomic_load(&g_sub_epoch);
         // the same range synced before: still current if nothing was written anywhere since (in this submission), or if none of its own pages needs a copy: page_needs
         // looks at each page's own stamp, and a hot page needs one copy per submission. Game threads write all the time, and there are 6 submissions a frame: the
         // whole-memory test alone missed most uses. NXRT_VK_USE_FAST=2: only within a submission (as at first)
-        int ok = g_seen[h].ep == ep && g_seen[h].gen == now;
+        int current = g_seen[h].ep == ep && g_seen[h].gen == now;
+        int ok = current;
         if (!ok && g_seen[h].ep != ep && g_use_fast == 2) g_seen[h].pool = NULL;
         if (!ok && g_seen[h].pool) {   // what pool_sync would look at: each page against the stamp of its own copy (pgen above: the pool is still there)
             pool_t_ *p = g_seen[h].pool; uint64_t p0 = (addr - p->base) / PAGE, p1 = (addr + (len ? len : 1) - p->base + PAGE - 1) / PAGE;
@@ -607,7 +719,11 @@ static int vkm_use_(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *of
         }
         if (ok) {
             s_use_hit++;
-            g_seen[h].gen = now; g_seen[h].ep = ep;
+            if (!current || !g_inline_use_stamp) {
+                g_seen[h].gen = now;
+                g_seen[h].ep = ep;
+            }
+            if (l0_seq) t_l0[l0i] = (l0_ent){addr, len, now, ep, pgen, g_seen[h].buf, g_seen[h].off};
             if (buf) *buf = g_seen[h].buf;
             if (off) *off = g_seen[h].off;
             return 1;
@@ -624,30 +740,42 @@ static int vkm_use_(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *of
         p = route->pool;
         ok = pool_window(p, addr, len, buf, off);
     } else {
-        AcquireSRWLockShared(&g_lk);
+        lk_rd();
         pgen = atomic_load_explicit(&g_pool_gen, memory_order_relaxed);
         p = pool_find_route((uintptr_t)addr, span, pgen, route, seq);
         ok = p && pool_window(p, addr, len, buf, off);
-        ReleaseSRWLockShared(&g_lk);
+        lk_rd_end();
     }
     if (!ok) return 0;
     if (!recording) return 1;
-    uint32_t ep = atomic_load(&g_sub_epoch); uint64_t gen = nvn_dirty_now();
+    if (pm) { pm->page = pm_page; pm->seq = seq; pm->pgen = pgen; pm->p = p; }
+    uint32_t ep = atomic_load(&g_sub_epoch); uint64_t gen = use_stamp();
     if (g_seen_on && g_seen[h].addr == addr && g_seen[h].len == len && g_seen[h].pgen == pgen &&
         g_seen[h].ep == ep && g_seen[h].gen == gen) return 1;
     uint64_t p0 = (addr - p->base) / PAGE;
     uint64_t p1 = (addr + (len ? len : 1) - p->base + PAGE - 1) / PAGE;
     // A new uniform range often shares a page that an earlier binding already uploaded. Pending GPU writes
     // still go through pool_sync, which can merge CPU writes made while the GPU owns the page.
-    if (g_use_fast == 1 && g_seen_on && p1 == p0 + 1 && p1 <= p->npages &&
-        !atomic_load(&p->gpu_pending[p0]) && !page_needs(p, p0)) {
+    // research/xperf-phase4: the trace of the co-op route (p4-seen-bench) has 324 k distinct ranges in 3.3 M calls: Unreal's per-draw uniforms move
+    // every frame, so most slot misses are new ranges, and each new range in a page not yet copied this submission ran its own pool_sync (~7.3 k a frame).
+    // use_multi=1: a range of up to 16 pages that are all clean is a hit too (only one page was before). sync_ahead=N (pages, power of two): the sync
+    // covers the aligned block of N pages around the range; pool_sync still copies only the pages that need it, and a hot page copied ahead is copied
+    // again in the next submission by the same rule (page_needs), so nothing the GPU reads is older than before
+    static int multi = -1, ahead = -1; if (multi < 0) { multi = vkc_int("use_multi", 0); ahead = vkc_int("sync_ahead", 0); if (ahead & (ahead - 1)) ahead = 0; }
+    int clean = 0;
+    if (g_use_fast == 1 && g_seen_on && p1 <= p->npages && (p1 == p0 + 1 || (multi && p1 - p0 <= 16))) {
+        clean = 1; for (uint64_t pg = p0; pg < p1 && clean; pg++) clean = !atomic_load(&p->gpu_pending[pg]) && !page_needs(p, pg); }
+    if (clean) {
         s_use_hit++;
     } else {
         atomic_fetch_add(&s_sync, 1); s_use_synced++;
-        pool_sync(p, p0, p1, vks_upload_cb(), UINT64_MAX, NULL);
-        gen = nvn_dirty_now();
+        uint64_t s0 = p0, s1 = p1;
+        if (ahead > 1) { s0 = p0 & ~(uint64_t)(ahead - 1); s1 = (p1 + ahead - 1) & ~(uint64_t)(ahead - 1); if (s1 > p->npages) s1 = p->npages; if (s1 < p1) s1 = p1; }
+        pool_sync(p, s0, s1, vks_upload_cb(), UINT64_MAX, NULL);
+        gen = use_stamp();
     }
     g_seen[h] = (seen_t){.addr = addr, .len = len, .gen = gen, .ep = ep, .pgen = pgen, .buf = *buf, .off = *off, .pool = p};
+    if (l0_seq) t_l0[l0i] = (l0_ent){addr, len, gen, ep, pgen, *buf, *off};
     return 1;
 }
 
@@ -658,7 +786,7 @@ uint64_t vkm_sync_all(void) {
     VkCommandBuffer cb = vks_upload_cb();
     if (!cb) return 0;
     uint64_t total = 0, scanned = 0;
-    AcquireSRWLockShared(&g_lk);
+    lk_rd();
     for (int k = 0; k < g_npool && vkm_budget_left() && scanned < g_scan_pages; k++) {
         int i = (g_rr + k) % g_npool;
         pool_t_ *p = g_pool[i];
@@ -669,7 +797,7 @@ uint64_t vkm_sync_all(void) {
         if (p->cursor) { g_rr = i; break; }   // continue in this pool next time
         g_rr = (i + 1) % g_npool;
     }
-    ReleaseSRWLockShared(&g_lk);
+    lk_rd_end();
     atomic_fetch_add(&s_sync, 1);
     return total;
 }
@@ -677,7 +805,7 @@ uint64_t vkm_sync_all(void) {
 // GPU writes in flight over [a, a+len): +1 when recorded, -1 when their bytes have reached guest memory. The pages are copied again from guest memory after
 // that (the write back stamps them), which also brings in anything the CPU wrote beside the GPU's bytes
 static void gpu_pending(uint64_t a, uint64_t len, int d) {
-    AcquireSRWLockShared(&g_lk);
+    lk_rd();
     pool_t_ *p = pool_find((uintptr_t)a, len);
     if (p && len) {
         uint64_t page = (a - p->base) / PAGE, end = (a + len - 1 - p->base) / PAGE + 1;
@@ -723,7 +851,7 @@ static void gpu_pending(uint64_t a, uint64_t len, int d) {
             }
         }
     }
-    ReleaseSRWLockShared(&g_lk);
+    lk_rd_end();
 }
 
 // ---------- GPU writes back to guest memory ----------
@@ -774,7 +902,7 @@ static void wr_land(wb_t *w) {
         dm_guest_write_prepare(g + i, (size_t)(e - i) * 4);
         uint64_t i0 = i;
         for (; i < e; i++) if (a[i] != b[i]) { g[i] = a[i]; changed++; } else if (g[i] != a[i]) kept++;
-        AcquireSRWLockShared(&g_lk);
+        lk_rd();
         { pool_t_ *p = pool_find((uintptr_t)w->addr, w->len);
           if (p) {
               uint64_t off = w->addr + 4 * i0 - p->base;
@@ -784,7 +912,7 @@ static void wr_land(wb_t *w) {
                   for (uint64_t j = i0; j < e; j++) if (a[j] != b[j]) sp[j - i0] = a[j];
               }
           } }
-        ReleaseSRWLockShared(&g_lk);
+        lk_rd_end();
     }
     atomic_fetch_add(&s_wb_words, changed); atomic_fetch_add(&s_wb_kept, kept);
     if (w->len & 3) { uint8_t *d = (uint8_t *)(uintptr_t)w->addr; const uint8_t *ab = (const uint8_t *)a, *bb = (const uint8_t *)b; dm_guest_write_prepare(d + (w->len & ~3ull), 3); for (uint64_t i = w->len & ~3ull; i < w->len; i++) if (ab[i] != bb[i]) d[i] = ab[i]; }
@@ -847,13 +975,13 @@ static int wd_land(wb_t *w) {
         uint64_t i0 = 64 * blk + (uint64_t)__builtin_ctzll(m), i1 = 64 * blk + 64 - (uint64_t)__builtin_clzll(m);
         dm_guest_write_prepare(g + i0, (size_t)(i1 - i0) * 4);
         for (uint64_t mm = m; mm; mm &= mm - 1) { int j = __builtin_ctzll(mm); g[64 * blk + j] = a[j]; changed++; }
-        AcquireSRWLockShared(&g_lk);
+        lk_rd();
         { pool_t_ *p = pool_find((uintptr_t)w->addr, w->len);
           if (p) { uint64_t cpg = UINT64_MAX; uint32_t *sp = NULL;
               for (uint64_t mm = m; mm; mm &= mm - 1) { int j = __builtin_ctzll(mm); uint64_t off = w->addr + 4 * (64 * blk + j) - p->base;
                   if (off / PAGE != cpg) { cpg = off / PAGE; sp = shadow_page(p, cpg); }
                   if (sp) sp[(off % PAGE) / 4] = a[j]; } } }
-        ReleaseSRWLockShared(&g_lk);
+        lk_rd_end();
     }
     atomic_fetch_add(&s_wb_words, changed); atomic_fetch_add(&s_wd_ranges, 1); atomic_fetch_add(&s_wd_blocks, n);
     return 1;
@@ -1113,9 +1241,9 @@ void vkm_cpu_also(uint64_t addr, uint64_t len, const void *data, int fill, uint3
 // ---------- Frames, statistics ----------
 void vkm_stats(vkm_stats_t *s) {
     memset(s, 0, sizeof *s);
-    AcquireSRWLockShared(&g_lk);
+    lk_rd();
     for (int i = 0; i < g_npool; i++) { s->pools++; s->pool_bytes += g_pool[i]->hi - g_pool[i]->lo; s->bound_bytes += g_pool[i]->bound; s->sparse_pools += g_pool[i]->sparse; s->hot_pages += g_pool[i]->hot_n; }
-    ReleaseSRWLockShared(&g_lk);
+    lk_rd_end();
     s->up_bytes = atomic_load(&s_up_bytes); s->up_pages = atomic_load(&s_up_pages); s->up_runs = atomic_load(&s_up_runs); s->up_ns = atomic_load(&s_up_ns);
     s->sync_calls = atomic_load(&s_sync); s->staging_bytes = atomic_load(&s_st_bytes); s->staging_overflow = atomic_load(&s_st_ovf); s->staging_waits = atomic_load(&s_st_waits);
     s->writeback_bytes = atomic_load(&s_wb_bytes); s->wb_words = atomic_load(&s_wb_words); s->wb_kept = atomic_load(&s_wb_kept); s->wb_stale = atomic_load(&s_wb_stale); s->wb_merged = atomic_load(&s_wb_merged); s->uncommitted_pages = atomic_load(&s_uncommitted);
@@ -1126,10 +1254,20 @@ void vkm_stats(vkm_stats_t *s) {
 void vkm_frame_tick(uint64_t frame) {
     static vkm_stats_t prev; static uint64_t prev_frame, t_prev;
     g_frame = frame + 1; g_budget_used = 0; g_seen_on = vkc_int("use_seen", 1);
-    if (frame % HOT_COOL_FRAMES == 0) {   // hot pages cool down: protected again at their next copy; written again, they come back within HOT_STREAK frames
-        AcquireSRWLockShared(&g_lk);
-        for (int i = 0; i < g_npool; i++) { pool_t_ *p = g_pool[i]; for (uint64_t k = 0; k < p->npages; k++) if (p->hot[k]) { p->hot[k] = 0; p->up[k] = 0; p->streak[k] = 0; } p->hot_n = 0; }   // copied (and protected) again at the next sync
-        ReleaseSRWLockShared(&g_lk);
+    static int stagger = -1;
+    if (stagger < 0) {
+        stagger = vkc_int("stagger_cooling", 0) == 1;
+        if (stagger) VKLOG("spreading hot page checks across %d frames (NXRT_VK_STAGGER_COOLING)", VKM_COOL_PERIOD);
+    }
+    if (stagger || frame % VKM_COOL_PERIOD == 0) {
+        lk_rd();
+        for (int i = 0; i < g_npool; i++) {
+            pool_t_ *p = g_pool[i];
+            if (p->hot_n)
+                p->hot_n -= vkm_cool_pages(p->base, p->npages, frame, p->hot,
+                                          p->streak, p->up, stagger);
+        }
+        lk_rd_end();
     }
     if (frame % 60 || frame == prev_frame) return;
     vkm_stats_t s; vkm_stats(&s);
@@ -1155,19 +1293,29 @@ void vkm_frame_tick(uint64_t frame) {
     if (g_wbr.reused) VKLOG("wb_coalesce per frame: %.1f ranges (%.1f MB) left to an earlier comparison", (double)g_wbr.reused / df, g_wbr.reused_bytes / 1048576.0 / df);
     memset(&g_wbr, 0, sizeof g_wbr);
     prev = s; prev_frame = frame; t_prev = now;
-    { pool_t_ *top[4] = {0}; AcquireSRWLockShared(&g_lk);
+    { pool_t_ *top[4] = {0}; lk_rd();
       for (int i = 0; i < g_npool; i++) { pool_t_ *q = g_pool[i]; for (int k = 0; k < 4; k++) if (!top[k] || q->up_b > top[k]->up_b) { for (int j = 3; j > k; j--) top[j] = top[j - 1]; top[k] = q; break; } }
       for (int k = 0; k < 4; k++) if (top[k] && top[k]->up_b >> 20) VKLOG("  pool %#llx+%llu MB: %llu MB uploaded since the last line (never copied %llu, hot %llu), span %d, %llu hot pages", (unsigned long long)top[k]->lo, (unsigned long long)(top[k]->size >> 20),
           (unsigned long long)(top[k]->up_b >> 20), (unsigned long long)(top[k]->up_never >> 20), (unsigned long long)(top[k]->up_hot >> 20), top[k]->span != NULL, (unsigned long long)top[k]->hot_n);
       for (int i = 0; i < g_npool; i++) g_pool[i]->up_b = g_pool[i]->up_never = g_pool[i]->up_hot = 0;
-      ReleaseSRWLockShared(&g_lk); }
+      lk_rd_end(); }
 }
 
 int vkm_init(void) {
+    g_batch_upload_stats = vkc_int("batch_upload_stats", 0) == 1;
+    g_inline_use_stamp = vkc_int("inline_use_stamp", 0) == 1;
+    if (g_batch_upload_stats || g_inline_use_stamp)
+        VKLOG("memory diagnostics: batch upload statistics %d, inline use stamp %d",
+              g_batch_upload_stats, g_inline_use_stamp);
     InitializeSRWLock(&g_st.lk);
     const char *e = getenv("NXRT_VK_UPLOAD_MB"); if (e && atoi(e) > 0) g_budget = (uint64_t)atoi(e) << 20;
     e = getenv("NXRT_VK_SCAN_PAGES"); if (e && atoi(e) > 0) g_scan_pages = (uint64_t)atoi(e);
     VkDeviceSize ring = g_budget < (16u << 20) ? (16u << 20) : g_budget > (256u << 20) ? (256u << 20) : g_budget;
+    { // research/extreme-performance: 512 MB where the host heap is large (>= 12 GB): with the 32768-entry queue the co-op level's streaming
+      // stop went from 150-300 ms to ~50 ms on the laptop (a 256 MB ring still filled). NXRT_VK_STAGING_MB still decides when set
+      VkDeviceSize host = 0; for (uint32_t i = 0; i < g_vk.memp.memoryHeapCount; i++) if (!(g_vk.memp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && g_vk.memp.memoryHeaps[i].size > host) host = g_vk.memp.memoryHeaps[i].size;
+      if (g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) for (uint32_t i = 0; i < g_vk.memp.memoryHeapCount; i++) if (g_vk.memp.memoryHeaps[i].size > host) host = g_vk.memp.memoryHeaps[i].size;
+      if (host >= (12ull << 30) && ring < (512u << 20)) ring = 512u << 20; }
     e = getenv("NXRT_VK_STAGING_MB"); if (e && atoi(e) > 0) ring = (VkDeviceSize)atoi(e) << 20;
     g_usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
               VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
@@ -1201,12 +1349,12 @@ int vkm_init(void) {
 }
 
 void vkm_shutdown(void) {
-    AcquireSRWLockExclusive(&g_lk);
+    lk_wr();
     for (int i = 0; i < g_npool; i++) pool_free(g_pool[i]);
     g_npool = 0;
-    ReleaseSRWLockExclusive(&g_lk);
+    lk_wr_end();
     AcquireSRWLockExclusive(&g_st.lk);
-    for (unsigned k = g_st.qt; k != g_st.qh; k++) { unsigned i = k % 4096; if (g_st.q[i].ovf) { vkDestroyBuffer(g_vk.dev, g_st.q[i].ovf, NULL); vk_free_mem(&g_st.q[i].ovf_mem); } }
+    for (unsigned k = g_st.qt; k != g_st.qh; k++) { unsigned i = k % ST_Q; if (g_st.q[i].ovf) { vkDestroyBuffer(g_vk.dev, g_st.q[i].ovf, NULL); vk_free_mem(&g_st.q[i].ovf_mem); } }
     g_st.qt = g_st.qh = 0;
     if (g_st.buf) { vkDestroyBuffer(g_vk.dev, g_st.buf, NULL); vk_free_mem(&g_st.mem); g_st.buf = VK_NULL_HANDLE; }
     ReleaseSRWLockExclusive(&g_st.lk);

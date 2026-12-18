@@ -14,6 +14,8 @@
 #endif
 const char* g_runtime_version=SWR_RUNTIME_VERSION;
 #include "rt.h"
+#include "native_lan.h"
+#include "lan_link.h"
 #include "audio.h"
 #include "orbitals_buttons.h"
 #include <stdatomic.h>
@@ -118,10 +120,10 @@ static PMutex g_vt_m; static int g_vt_mi;
 static u64 g_vt_ar, g_vt_av, g_vt_lastfr; static double g_vt_s=1.0, g_vt_fr=0;   /* anchor + rate */
 static volatile u64 g_vt_max;
 
-static u64 guest_ns_raw(u64 r){ return g_vt_av+(u64)((double)(r-g_vt_ar)*g_vt_s); }
+static u64 guest_ns_raw(u64 r){ return g_vt_av+(u64)((double)(r>g_vt_ar ? r-g_vt_ar : 0)*g_vt_s); }
 
 u64 guest_ns(void){
-  u64 r=plat_ns()-g_t0, v;
+  u64 r=lan_play_clock()-g_t0, v;
   if(!g_vt_mi){ v=r; } else { pm_lock(&g_vt_m); v=guest_ns_raw(r); pm_unlock(&g_vt_m); }
   u64 m=__atomic_load_n(&g_vt_max,__ATOMIC_RELAXED);
   while(v>m){ if(__atomic_compare_exchange_n(&g_vt_max,&m,v,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED)) return v; }
@@ -133,7 +135,7 @@ static void vt_frame(void);
 void swr_vt_frame(void){ vt_frame(); }
 static void vt_frame(void){
   if(!g_vt_mi) return;
-  u64 r=plat_ns()-g_t0; pm_lock(&g_vt_m);
+  pm_lock(&g_vt_m); u64 r=lan_play_clock()-g_t0;
   /* count CPU work too: a CPU bound game can take 50ms per frame while the GPU thread only needs 8ms. wall clock
      frame times include the game's own waits (30fps games mostly), so those don't go in */
   { extern u64 gpu_busy_ns(void); u64 b=gpu_busy_ns(),cpu=plat_thread_cpu_ns(); static u64 lb; static __thread u64 last_cpu;
@@ -146,8 +148,8 @@ static void vt_frame(void){
   vt_rebase(r,s); pm_unlock(&g_vt_m); }
 
 void vt_set(int on){
-  if(!g_vt_mi){ pm_init(&g_vt_m); u64 r=plat_ns()-g_t0; g_vt_ar=r; g_vt_av=r; g_vt_s=1.0; g_vt_mi=1; }
-  pm_lock(&g_vt_m); vt_rebase(plat_ns()-g_t0,1.0); g_vt_fr=0; g_vt_lastfr=0; pm_unlock(&g_vt_m);
+  if(!g_vt_mi){ pm_init(&g_vt_m); u64 r=lan_play_clock()-g_t0; g_vt_ar=r; g_vt_av=r; g_vt_s=1.0; g_vt_mi=1; }
+  pm_lock(&g_vt_m); vt_rebase(lan_play_clock()-g_t0,1.0); g_vt_fr=0; g_vt_lastfr=0; pm_unlock(&g_vt_m);
   g_vt_on= on && g_opt_rec_smooth; }
 
 /* vsync ticks on guest time */
@@ -169,7 +171,9 @@ static void vsync_tick_vt(void){
 u64 g_tick_hz=19200000;
 u64 swr_ns_to_ticks(u64 ns){ return ns/1000000000ull*g_tick_hz+(ns%1000000000ull)*g_tick_hz/1000000000ull; }
 u64 swr_guest_ticks(void){ return swr_ns_to_ticks(guest_ns()); }
-static u64 rt_ticks(void){ return swr_guest_ticks(); }
+/* Guest counter reads can wait. The Vulkan worker also samples this clock
+   through swr_guest_ticks(), and must remain free to drain submitted work. */
+static u64 rt_ticks(void){ lan_guest_checkpoint(); return swr_guest_ticks(); }
 
 void swr_fpcr_apply(CPU* c){
   /* SWR_TRACE_FPCR=1: the first 16 distinct FPCR values the game writes (FZ bit 24, DN 25, AHP 26, RMode 22-23) */
@@ -202,6 +206,9 @@ RtAPI g_rtapi={swr_svc,rt_undef,rt_note_hint,rt_ticks,rt_brk,rt_fpcr,rt_sev,rt_w
 /* SWR_MODULE_INTERFACE_END */
 
 /* ============================================================ system errors */
+#ifndef _WIN32
+#include <dlfcn.h>   /* dladdr: which library a crash is in */
+#endif
 void crash_report(void* host_pc, void* fault, int sig){
   KThread* t=kthread_cur();
   u64 ga=(u64)((u8*)fault-g_mem);
@@ -209,6 +216,8 @@ void crash_report(void* host_pc, void* fault, int sig){
   { extern void mem_report(char*,int); char mr[200]; mem_report(mr,sizeof mr); logf_(0,"  memory: %s\n",mr);
 #ifdef _WIN32
     { extern char __ImageBase; u64 b=(u64)(size_t)&__ImageBase, p=(u64)(size_t)host_pc; if(p>=b && p<b+0x10000000ull) logf_(0,"  in the runtime itself (exe offset +%llx), thread %s\n",(unsigned long long)(p-b), kthread_cur()? "of the game" : "of the runtime (GPU, audio or window)"); }
+#else
+    { Dl_info di; if(host_pc && dladdr(host_pc,&di) && di.dli_fname) logf_(0,"  in %s +%llx (%s)\n",di.dli_fname,(unsigned long long)((u8*)host_pc-(u8*)di.dli_fbase),di.dli_sname? di.dli_sname : "no symbol"); }
 #endif
     if(ga && ga<0x1000000ull) logf_(0,"  the address is a null pointer plus an offset: the game probably got NULL from its allocator (out of memory?). If the game needs more memory than the console's 3.2 GB (Tears of the Kingdom), try memory_gb=6 in the .ini; older games can break with it, so leave it at 0 for those\n"); }
   if(g_mod){ /* closest recompiled fn below host pc */
@@ -248,6 +257,9 @@ static void ini_apply(const char* k, const char* v){
       long height=strtol(v,&end,10);
       g_opt_display_h= !*end && (height==1440 || height==1620 || height==1800 || height==2160)? (int)height : 0;
       g_opt_display_w=g_opt_display_h*16/9;
+      if(!strcmp(v,"1280x800")){ g_opt_display_w=1280; g_opt_display_h=800; }
+      if(!strcmp(v,"1920x1200")){ g_opt_display_w=1920; g_opt_display_h=1200; }
+      if(!strcmp(v,"2560x1600")){ g_opt_display_w=2560; g_opt_display_h=1600; }
       if(!strcmp(v,"2560x1080")){ g_opt_display_w=2560; g_opt_display_h=1080; }
       if(!strcmp(v,"3440x1440")){ g_opt_display_w=3440; g_opt_display_h=1440; }
       if(!strcmp(v,"3840x1080")){ g_opt_display_w=3840; g_opt_display_h=1080; }
@@ -343,7 +355,7 @@ typedef struct { const char* title; const IniOpt* o; } IniSec;
 
 static const IniOpt INI_DISPLAY[]={
   {"docked","0","1 = TV mode (1920x1080 / 1600x900 games), 0 = handheld mode (1280x720)"},
-  {"display_resolution","0","TV resolution: 0 = default, 1440 / 1620 / 1800 / 2160 = 16:9, 2560x1080 / 3440x1440 / 3840x1080 / 5120x1440 = experimental ultrawide"},
+  {"display_resolution","0","TV resolution: 0 = default, 1440 / 1620 / 1800 / 2160 = 16:9, 1280x800 / 1920x1200 / 2560x1600 = 16:10, 2560x1080 / 3440x1440 / 3840x1080 / 5120x1440 = experimental ultrawide"},
   {"fov","100","Gameplay field of view in percent of the game's own: 70 to 150 (also in the F10 menu)"},
   {"ultrawide_fov","1","Wider than 16:9 (display_resolution): 1 = keep the vertical view and show more at the sides, 0 = the game's own (crops top and bottom)"},
   {"fullscreen","1","1 = start in fullscreen (F11 or Alt+Enter toggles it in game)"},
@@ -352,11 +364,12 @@ static const IniOpt INI_DISPLAY[]={
   {NULL,NULL,NULL}};
 
 static const IniOpt INI_INPUT[]={
-  {"button_layout","nintendo","Orbitals prompts (restart required): nintendo, xbox, playstation"},
-  {"button_accept_bottom","0","With xbox/playstation: 1 = bottom accept, right back; jump stays on the bottom button"},
+  {"button_layout","auto","Orbitals prompts (restart required): auto (follows the controller), nintendo, xbox, playstation"},
+  {"button_accept_bottom","auto","1 = bottom accept (X on a PlayStation pad), right back, jump stays on the bottom button; auto = on when the first controller at start is not a Nintendo one; 0 = off"},
   {"mouse_right_stick","0","Mouse controls the right stick. F2 toggles mouse capture. IJKL also controls the right stick."},
   {"mouse_sensitivity","1.00","Mouse sensitivity: F1 10%..500% goes from 5x to 1250x speed, on a curve so 100% stays close to before"},
   {"mouse_invert","0","Mouse inversion: 0 = normal, 1 = horizontal, 2 = vertical, 3 = both"},
+  {"keyboard_layout","natural","Keyboard keys: natural = Space jump, Shift dash, E interact, F, R, Tab; classic = the older X Z C V / Q E layout"},
   {"keyboard_player","1","Keyboard and mouse: 1 = player 1, 2 = player 2 when player 1 has a gamepad"},
   {"gyro","off","Orbitals gyro aiming (motion sensors of a DualSense or other SDL pad): off, always, aim = while the left trigger is held"},
   {"gyro_sensitivity_x","1.5","Gyro horizontal sensitivity: camera degrees per degree the controller turns"},
@@ -371,7 +384,7 @@ static const IniOpt INI_INPUT[]={
 
 static const IniOpt INI_GRAPHICS[]={
   {"resolution","1","Internal 3D resolution: 1 = native, 2 = double, 0.75 / 0.5 = faster (applies live)"},
-  {"scene_resolution","0","Orbitals 3D resolution (F1): 0 = game or launcher setting, 540 / 720 / 900 / 1080 = scene height"},
+  {"scene_resolution","0","Orbitals 3D resolution (F1): 0 = game or launcher setting, 270-1080 = scene height (F1 cycles 540 / 720 / 900 / 1080)"},
   {"dynamic_resolution","0","1 = lower the resolution automatically when the GPU can't keep up (down to dynamic_resolution_min)"},
   {"dynamic_resolution_min","0.6","Lowest internal resolution allowed by dynamic_resolution"},
   {"game_dynamic_resolution","0","1 = let the game lower its own resolution like on the console (0 = always full resolution)"},
@@ -599,6 +612,10 @@ int swr_main(int argc, char** argv){
     return 0;
   }
   split_path(argv[0]);
+#ifdef SWR_LAN_TEST_SIDECAR
+  /* The optional test executable shares the installed game module and data. */
+  if(!strcmp(g_exename,"Orbitals_Sync") || !strcmp(g_exename,"Orbitals_Wait")) strcpy(g_exename,"Orbitals");
+#endif
   if(argc==2 && !strcmp(argv[1],"--check-code")){
     if(load_code() || g_mod->abi!=SWR_MODULE_ABI){
       fprintf(stderr,"Incompatible or missing recompiled code. Update or recompile the game.\n");
@@ -624,6 +641,7 @@ int swr_main(int argc, char** argv){
     const char* value=separator+1;
     backend_ini(key,value);
     if(!strcmp(key,"docked")) g_opt_docked=atoi(value);
+    if(!strcmp(key,"display_resolution")) ini_apply(key,value);
     if(!strcmp(key,"fps_limit")){
       g_opt_fps=atoi(value);
       if(g_opt_fps!=30 && g_opt_fps<60 && g_opt_fps!=0) g_opt_fps=60;
@@ -651,6 +669,7 @@ int swr_main(int argc, char** argv){
   if(g_mod->init) g_mod->init(&g_rtapi);
   load_hints();
   if(loader_load()) fatal("Could not load the game executables from %sexefs/",g_datadir);
+  if (argc==2 && !strcmp(argv[1],"--check-lan")) return native_lan_check();
   orbitals_scene_init();
   { /* npdm SystemResourceSize; newer SDKs only init their VM allocator when > 0 */
     extern u64 g_sysres_size; char q[1200]; snprintf(q,sizeof q,"%sexefs/main.npdm",g_datadir); FILE* f=fopen(q,"rb");
@@ -660,6 +679,7 @@ int swr_main(int argc, char** argv){
   for(u32 i=0;i<g_mod->nmods;i++) orbitals_buttons_install(&g_mod->mods[i]);
   gpu_init();
   { extern void hle_install(void); hle_install(); }
+  if (!native_lan_install()) fatal("Native LAN initialization failed. See the runtime log for details.");
   { extern void orbitals_camera_install(void); orbitals_camera_install(); }
   video_init(g_mod->title? g_mod->title : g_exename);
   { extern void plat_prof_start(int); if(g_opt_prof){ plat_prof_start(0); LOG("profile: active (profile.txt every 10 s)\n"); } }
@@ -669,6 +689,14 @@ int swr_main(int argc, char** argv){
   u64 next=plat_ns(); int tick=0;
   while(!g_quit){
     video_poll(); hid_update(); vsync_tick_vt(); orbitals_scene_poll();
+    native_lan_tick();
+    /* A host can return to the title menu without exiting the process.
+       A confirmed end follows the normal window-close cleanup on the joiner. */
+    if(lan_world_enabled() && native_lan_finished(orbitals_lan_camera())){
+      static u64 finish_at;
+      if(!finish_at) finish_at=plat_ns()+1500000000ull;
+      if(plat_ns()>=finish_at){ LOG("LAN: returning joiner to launcher\n"); g_quit=1; }
+    }
 #if defined(SWR_RECORD_AUDIO)
     {extern void rec_watchdog(void); rec_watchdog(); }
 #endif
@@ -686,9 +714,9 @@ int swr_main(int argc, char** argv){
     { extern int g_opt_diag; if(g_opt_diag && (tick==60*20 || tick==60*40)){ extern void gpu_gl_dump_rts(void); gpu_gl_dump_rts(); } }
     /* after jumping out of a driver crash the driver can keep a lock it never lets go of, and the game just stops
        with no image. the shader is on the skip list already, so close with a message instead of hanging forever */
-    { extern volatile int g_driver_recovered; static int lf=-1, still; if(!g_driver_recovered || g_frames!=lf){ lf=g_frames; still=0; }
+    { extern volatile int g_driver_recovered; static int lf=-1, still; if(!g_driver_recovered || g_frames!=lf || lan_guest_held()){ lf=g_frames; still=0; }
       else if(++still==60*8) fatal("The video driver crashed while compiling a shader and stopped responding.\nThat shader is on the skip list now, open the game again: from now on this game compiles\nits shaders in a separate process, so a driver crash can't stop it.\n(if it keeps happening, update the video driver)"); }
-    { static int last_frames=-1, still=0, dumps=0; if(g_frames!=last_frames){ last_frames=g_frames; still=0; }
+    { static int last_frames=-1, still=0, dumps=0; if(g_frames!=last_frames || lan_guest_held()){ last_frames=g_frames; still=0; }
       /* the first dump after 6 s: people close a frozen game before 15 */
       else if(++still==60*(dumps? 15 : 6) && dumps<4){ int sec= dumps? 15 : 6; dumps++; still=0; extern void kernel_dump_threads_stall(void);
         extern void gpu_report_no_image(int);
@@ -696,6 +724,7 @@ int swr_main(int argc, char** argv){
     next+=16666667ull; u64 now=plat_ns(); if(next>now) plat_sleep_ns((i64)(next-now)); else if(now-next>100000000ull) next=now;
   }
   hid_rumble_stop();
+  native_lan_stop();
   save_hints(); { extern void gpu_gl_rec_finish(void); gpu_gl_rec_finish(); } LOG("Exit.\n"); fflush(NULL);
 #if defined(_WIN32)
   TerminateProcess(GetCurrentProcess(),0);   /* don't join the guest threads */

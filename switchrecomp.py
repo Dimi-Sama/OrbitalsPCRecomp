@@ -138,15 +138,26 @@ def write_if_changed(p, text):
     return True
 
 
+def split_units(funcs, order, chunk_instrs):
+    """Cut the functions into compilation units whose boundaries depend on the functions around them, not on how many
+    instructions came before. A unit ends after a function chosen by its address (about one in four, once the unit holds
+    the target size) or when it holds twice the target. Adding or removing a function then changes the unit it
+    belongs to and the next boundary stays where it was, so the object cache keeps every other unit."""
+    chunks = []; cur = []; n = 0
+    for a in order:
+        f = funcs[a]; cur.append(f); n += len(f.addrs)
+        anchor = n >= chunk_instrs and ((a >> 2) * 0x9E3779B1 & 0xFFFFFFFF) >> 20 & 3 == 0
+        if anchor or n >= chunk_instrs * 2:
+            chunks.append(cur); cur = []; n = 0
+    if cur: chunks.append(cur)
+    return chunks
+
+
 def gen_module(prog, mods, npdm, outdir, title, chunk_instrs, say):
     funcs = prog.funcs
     order = sorted(funcs)
     # split by instruction count
-    chunks = []; cur = []; n = 0
-    for a in order:
-        f = funcs[a]; cur.append(f); n += len(f.addrs)
-        if n >= chunk_instrs: chunks.append(cur); cur = []; n = 0
-    if cur: chunks.append(cur)
+    chunks = split_units(funcs, order, chunk_instrs)
     files = []
     t0 = time.time()
     for ci, ch in enumerate(chunks):
@@ -154,11 +165,14 @@ def gen_module(prog, mods, npdm, outdir, title, chunk_instrs, say):
         # only prototype what this chunk references
         refs = set(re.findall(r'\bF_[0-9A-F]+\b', text))
         protos = ''.join('void %s(CPU* RESTRICT c, u64 e);\n' % r for r in sorted(refs))
-        p = os.path.join(outdir, 'code_%03d.c' % ci)
+        p = os.path.join(outdir, 'code_%08X.c' % ch[0].start)   # named by its first function: a unit keeps its name, and its cached object, when others come and go
         write_if_changed(p, '#include "cpu.h"\n' + protos + text + '\n')
         files.append(p)
         if ci % 20 == 0 or ci == len(chunks) - 1:
             say('  C generated: %d/%d chunks (%.0fs)' % (ci + 1, len(chunks), time.time() - t0))
+    for stale in Path(outdir).glob('code_*.c'):   # units of an earlier generation that no longer exist
+        if str(stale) not in files and os.path.join(outdir, stale.name) not in files:
+            stale.unlink()
     # main module: tables + interpreter
     ents = []
     for a in order:
@@ -208,6 +222,14 @@ def module_cflags(cc, opt, target_win, extra_flags=()):
     # -march=native) GCC would otherwise fuse them into one rounding; the fused guest instructions use fma() explicitly (cpu.h)
     flags = ['-O' + opt, '-fno-strict-aliasing', '-fwrapv', '-ffp-contract=off', '-w', '-I', RT, '-foptimize-sibling-calls',
              '-fno-semantic-interposition']
+    # GCC at -O2: five passes that cost a quarter of the compile time on the generated code and gave no measurable speed (#62:
+    # full build 34 -> 26 min with 6 jobs; route on 2 cores 43.1 FPS either way, same pictures)
+    if opt == '2' and 'gcc' in os.path.basename(cc).lower() and not is_zig(cc):
+        flags += ['-fno-gcse', '-fno-tree-pre', '-fno-tree-vrp', '-fno-thread-jumps', '-fno-schedule-insns2']
+    # Clang through the kit's zig: caps on LLVM's time in very large functions, the same code out (Longshot's ir_unit_flags, #62).
+    # -6 % compile time on the generated code; FPS on the scripted route unchanged
+    if is_zig(cc):
+        flags += ['-mllvm', '-rotation-max-header-size=0', '-mllvm', '-cgpp-huge-func=1000', '-mllvm', '-grow-region-complexity-budget=1000']
     if not target_win:
         flags += ['-fPIC', '-fvisibility=hidden']
     return flags + list(extra_flags)
@@ -280,6 +302,24 @@ DISCOVER_MARKS = (0xd503233f, 0xd503237f, 0xd503245f, 0xd50324df)
 DISCOVER_PADDING = (0x00000000, 0xd503201f)   # zero words, NOP
 
 
+# ---- Functions shipped with the kit: the entries the interpreter reached while the game was played, for one exact main build ----
+# data/hints/main-<build id>.hints holds guest code addresses only (numbers; no instruction, name or other content of the game), so
+# that a first compilation already has what an installation would otherwise learn by playing and recompiling.
+BUNDLED_HINTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'hints')
+
+
+def bundled_hints_path(main_build_id_hex):
+    return os.path.join(BUNDLED_HINTS, 'main-%s.hints' % main_build_id_hex)
+
+
+def bundled_hints(mods):
+    """The kit's list for the executable in mods (nothing when the kit has none for that build)."""
+    for m in mods:
+        if m.name == 'main':
+            return read_hints(bundled_hints_path(bytes(m.build_id).hex()))
+    return []
+
+
 def discovery_key(mods):
     return ' '.join('%s:%s' % (m.name, bytes(m.build_id).hex()) for m in mods)
 
@@ -312,6 +352,7 @@ def discover_entries(prog, mods):
 def build_hints(recorded, mods, cache_path, say=lambda s: None):
     """The hints a build uses: the ones this installation recorded while playing and the functions discovered in its executable
     (cached in cache_path for this exact executable; the first time costs one more analysis)."""
+    recorded = sorted(set(recorded) | set(bundled_hints(mods)))
     key = discovery_key(mods)
     found = read_discovered(cache_path, key)
     if found is None:
@@ -342,7 +383,7 @@ def write_discovered(path, key, entries):
 
 
 def generation_environment():
-    flags = [name for name in ('SWR_A64_NO_INLINE_SIMD', 'SWR_NO_BUILTIN_PATCHES') if os.environ.get(name)]
+    flags = [name for name in ('SWR_A64_NO_INLINE_SIMD', 'SWR_NO_BUILTIN_PATCHES', 'SWR_NO_HOST_ROUTINES', 'SWR_NO_FUSED_FLAGS') if os.environ.get(name)]
     return {'generation_flags': flags} if flags else {}
 
 
@@ -365,8 +406,10 @@ def module_identity_file(build, inputs):
     return path
 
 
-def orbitals_inputs(exefs, romfs, hints, target_win, compiler, extra_flags=(), *, compiler_environment=None):
-    cc = 'x86_64-w64-mingw32-gcc' if target_win else 'gcc'
+def orbitals_inputs(exefs, romfs, hints, target_win, compiler, extra_flags=(), *, compiler_environment=None, cc=None):
+    # cc: the compiler the options are for. The flags module_cflags records depend on it (zig's Clang gets LLVM caps, GCC loses five
+    # passes), so what is compared with a module's saved inputs has to name the compiler that built it
+    cc = cc or ('x86_64-w64-mingw32-gcc' if target_win else 'gcc')
     return {'contract': module_build.runtime_contract(), 'game': module_build.game_inputs(exefs, romfs),
             'title': 'Orbitals', 'chunk': DEFAULT_CHUNK, 'interp_only': False, 'hints': hints,
             'options': module_options(cc, DEFAULT_OPT, target_win, extra_flags), 'compiler': compiler,
@@ -402,6 +445,54 @@ def module_compiler_environment(cc, opt, target_win, flags, compiler):
     return module_build.digest([objects, inputs])
 
 
+def available_memory():
+    """bytes of RAM the system can give without paging (Windows: ullAvailPhys, Linux: MemAvailable), None when unknown"""
+    try:
+        if os.name == 'nt':
+            import ctypes
+
+            class MemoryStatus(ctypes.Structure):
+                _fields_ = [('length', ctypes.c_uint32), ('load', ctypes.c_uint32)] + [(n, ctypes.c_uint64) for n in
+                            ('total', 'available', 'pt', 'pa', 'vt', 'va', 'ex')]
+            m = MemoryStatus(); m.length = ctypes.sizeof(m)
+            return m.available if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)) else None
+        with open('/proc/meminfo', encoding='ascii') as f:
+            for line in f:
+                if line.startswith('MemAvailable:'):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+class MemoryGate:
+    """Starts a compiler only while the system still has `floor` bytes of RAM available, or when none is running (so the
+    build always moves on). The job count is chosen once, from the RAM free at the start (launcher/core.install_jobs);
+    this covers what changes later: a browser or the game's own shader preparation taking RAM during a long build.
+    A Clang job holds about 0.5 GB resident, 1-1.5 GB committed (i7-14650HX, 16 jobs, game 1.0.5).
+    SWR_COMPILE_MEM_FLOOR_MB=0 turns it off."""
+    def __init__(self, say, floor=None):
+        import threading
+        mb = os.environ.get('SWR_COMPILE_MEM_FLOOR_MB', '')
+        self.floor = (int(mb) if mb.isdigit() else 1536) * 2**20 if floor is None else floor
+        self.cond = threading.Condition(); self.running = 0; self.waits = 0; self.say = say
+
+    def __enter__(self):
+        with self.cond:
+            while self.floor and self.running:
+                avail = available_memory()
+                if avail is None or avail >= self.floor: break
+                if not self.waits:
+                    self.say('  low memory (%.1f GB available): fewer compilers at once until it frees up' % (avail / 2**30))
+                self.waits += 1
+                self.cond.wait(timeout=1.0)
+            self.running += 1
+
+    def __exit__(self, *exc):
+        with self.cond:
+            self.running -= 1; self.cond.notify_all()
+
+
 def compile_all(files, cc, opt, outdir, target_win, jobs, say, extra_flags=(), *, object_cache=None, compiler=None):
     flags = module_cflags(cc, opt, target_win, extra_flags)
     # Custom switches can inject inputs outside the standard header set (e.g.
@@ -412,6 +503,7 @@ def compile_all(files, cc, opt, outdir, target_win, jobs, say, extra_flags=(), *
         cache.mkdir(parents=True, exist_ok=True)
     context = object_cache_context(cc, flags, compiler) if cache else None
     t0 = time.time()
+    gate = MemoryGate(say)
 
     def one(src):
         path = Path(src).resolve()
@@ -426,23 +518,30 @@ def compile_all(files, cc, opt, outdir, target_win, jobs, say, extra_flags=(), *
         os.close(fd)
         try:
             stable_path = [] if is_tcc(cc) else ['-ffile-prefix-map=%s=.' % path.parent]
-            err = run_cc([cc, *flags, *stable_path, '-c', str(path), '-o', tmp], cc)
+            with gate:
+                err = run_cc([cc, *flags, *stable_path, '-c', str(path), '-o', tmp], cc)
             if err is None:
                 replace_retry(tmp, obj)
             return obj, err, False
         finally:
             Path(tmp).unlink(missing_ok=True)
 
-    objs, hits = [], 0
+    # The largest files first (#62): one that starts late runs alone at the end while the other jobs sit idle. Measured on
+    # Orbitals' 1043 files, 0.4 % less wall time with 6 jobs, 1.8 % with 16, 2.8 % with 32 (file size predicts the compile time
+    # as well as a per-function estimate did). Only the order of the work changes: the objects keep the files' order for the link.
+    order = sorted(range(len(files)), key=lambda i: -os.path.getsize(files[i]))
+    objs, hits = [None] * len(files), 0
     with ThreadPoolExecutor(max_workers=jobs) as ex:
-        for n, (obj, err, reused) in enumerate(ex.map(one, files), 1):
+        for n, (i, (obj, err, reused)) in enumerate(zip(order, ex.map(lambda i: one(files[i]), order)), 1):
             if err:
                 ex.shutdown(cancel_futures=True)
                 raise SystemExit('Compilation failed:\n' + err[-4000:])
-            objs.append(obj)
+            objs[i] = obj
             hits += reused
             if n % 10 == 0 or n == len(files):
                 say('  compiled %d/%d (%.0fs, %d reused)' % (n, len(files), time.time() - t0, hits))
+    if gate.waits:
+        say('  waited for memory %d times' % gate.waits)
     say('Object cache: %d reused, %d compiled (%.2fs)' % (hits, len(files) - hits, time.time() - t0))
     return objs
 
@@ -573,6 +672,8 @@ def build_runtime(cc, out, target_win, backend, say, opt='2'):
     vp = os.path.join(RT, 'vp9', 'win' if target_win else 'lin')
     vp9 = os.path.isfile(os.path.join(vp, 'libvpx.a')) and backend in ('win32', 'x11', 'headless')
     cmd = [cc] + ([] if target_win else ['-std=gnu17']) + ([] if is_tcc(cc) else ['-ffile-prefix-map=' + HERE + '=.']) + ['-O' + opt, '-w', '-fno-strict-aliasing', '-Wl,-S', '-I', RT, '-I', os.path.join(RT, 'bcn'), '-I', os.path.join(RT, 'spvc'), '-I', os.path.join(RT, 'oh264', 'include'), '-I', os.path.join(RT, 'opus', 'include')] + srcs + ['-o', out]
+    cmd += os.environ.get('RT_EXTRA', '').split()
+    cmd += os.environ.get('RT_LINK_EXTRA', '').split()
     cmd += ['-DSWR_RELEASE="%s"' % release_id()]   # the log's first line (bug reports): the release and the commit it was built from
     cmd += ['-DSWR_CODE_CONTRACT="%s"' % module_build.runtime_contract()]
     if target_win and backend == 'win32': cmd += ['-DSWR_RECORD_AUDIO']
@@ -592,7 +693,9 @@ def build_runtime(cc, out, target_win, backend, say, opt='2'):
     if gl or h264 or edenvk:
         # static on Linux too, so the runtime doesn't depend on the libstdc++ version of the distro
         cmd += ['-lstdc++'] if target_win else ['-Wl,-Bstatic', '-lstdc++', '-Wl,-Bdynamic', '-static-libgcc']
+    cmd += [os.path.join(RT, 'native_lan.c'), os.path.join(RT, 'lan_link.c')]
     if target_win:
+        cmd += ['-lws2_32', '-lbcrypt']
         cmd += ['-static', '-lgdi32', '-lwinmm', '-luser32', '-lopengl32', '-lcomdlg32', '-lshell32', '-mwindows' if backend == 'win32' else '-mconsole']
         if backend == 'win32': cmd += ['-lmfplat', '-lmfreadwrite', '-lmfuuid', '-lole32']
     else:
@@ -758,7 +861,7 @@ def main():
                 return 1
         inputs = orbitals_inputs(source / 'exefs', source / 'romfs', hints,
                                  target_win, compiler, flags,
-                                 compiler_environment=module_compiler_environment(cc, a.O, target_win, flags, compiler))
+                                 compiler_environment=module_compiler_environment(cc, a.O, target_win, flags, compiler), cc=cc)
         return 0 if saved['inputs'] == inputs and module_build.verified_module(module, saved, inputs['contract']) else 1
     say('SwitchRecomp - use your own copy of the game. No games or keys included.')
     try:

@@ -93,6 +93,7 @@ void plat_thread_low_priority(void){ extern int plat_ncpu(void); SetThreadPriori
 
 void plat_thread_high_priority(void){ SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_ABOVE_NORMAL); }
 
+u64 plat_thread_cpu_of(void* h){ FILETIME c,e,k,u; if(!h || !GetThreadTimes((HANDLE)h,&c,&e,&k,&u)) return 0; return ((((u64)k.dwHighDateTime<<32)|k.dwLowDateTime)+(((u64)u.dwHighDateTime<<32)|u.dwLowDateTime))*100; }
 u64 plat_thread_cpu_ns(void){ FILETIME c,e,k,u; if(!GetThreadTimes(GetCurrentThread(),&c,&e,&k,&u)) return 0; return ((((u64)k.dwHighDateTime<<32)|k.dwLowDateTime)+(((u64)u.dwHighDateTime<<32)|u.dwLowDateTime))*100; }
 
 u64 plat_process_cpu_ns(void){ FILETIME c,e,k,u; if(!GetProcessTimes(GetCurrentProcess(),&c,&e,&k,&u)) return 0; return ((((u64)k.dwHighDateTime<<32)|k.dwLowDateTime)+(((u64)u.dwHighDateTime<<32)|u.dwLowDateTime))*100; }
@@ -123,6 +124,7 @@ int plat_ww_collect(u8* base, u64 size, void (*cb)(u64)){
    the vectored handler below. only real use counts against the limit then. */
 #define LAZY_MAX 64
 static struct { u8* p; u64 n; } g_lazy[LAZY_MAX]; static volatile LONG g_nlazy;
+u64 plat_vm_committed_run(u64 a, u64 max_pages){ (void)a; (void)max_pages; return 0; }   /* research (Linux only): VirtualQuery is used on Windows */
 int plat_vm_commit(u8* p, u64 size){ if(VirtualAlloc(p,size,MEM_COMMIT,PAGE_READWRITE)) return 0;
   if(getenv("SWR_NO_LAZY")) return -1;
   LONG i=InterlockedIncrement(&g_nlazy)-1; if(i>=LAZY_MAX){ InterlockedDecrement(&g_nlazy); return -1; }
@@ -627,6 +629,7 @@ int plat_text_input(const u16* def, u16* out, int max){
 #else
 /* ------------------------------------------------------------------ POSIX */
 #include <sys/mman.h>
+#include <stdatomic.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <dirent.h>
@@ -688,7 +691,19 @@ int plat_ww_collect(u8* base, u64 size, void (*cb)(u64)){ (void)base; (void)size
 u8* plat_vm_reserve(u64 size){ void* p=mmap(NULL,size,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE,-1,0); return p==MAP_FAILED? NULL : (u8*)p; }
 
 void plat_vm_readonly(u8* p, u64 size){ mprotect(p,size,PROT_READ); }
-int plat_vm_commit(u8* p, u64 size){ return mprotect(p,size,PROT_READ|PROT_WRITE); }
+/* research/extreme-performance: which guest pages are committed, one bit a page over [0, AS_SIZE), so the renderer can skip VirtualQuery
+   (process_vm_readv over 1,024 pages: 160 ms in one frame on the Deck while the game's memory faults). Only a positive answer is trusted:
+   a page whose bit is clear is asked about the slow way. Set after the mprotect that commits, cleared before the one that decommits */
+static _Atomic u64* _Atomic g_cbits;
+static _Atomic u64* cbits(void){ _Atomic u64* b=atomic_load(&g_cbits); if(b) return b;
+  void* m=mmap(NULL,AS_SIZE/4096/8,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE,-1,0); if(m==MAP_FAILED) return NULL;
+  _Atomic u64* z=NULL; if(!atomic_compare_exchange_strong(&g_cbits,&z,(_Atomic u64*)m)){ munmap(m,AS_SIZE/4096/8); return z; } return (_Atomic u64*)m; }
+static void cbits_set(u64 a, u64 n, int on){ if(!n || a>=AS_SIZE) return; if(a+n>AS_SIZE) n=AS_SIZE-a; _Atomic u64* b=cbits(); if(!b) return;
+  u64 p0=a/4096, p1=(a+n+4095)/4096; if(!on){ p0=a/4096; } else { p0=(a+4095)/4096; p1=(a+n)/4096; }   /* set: whole pages only; clear: any page touched */
+  for(u64 q=p0;q<p1;q++){ if(on) atomic_fetch_or(&b[q>>6],1ull<<(q&63)); else atomic_fetch_and(&b[q>>6],~(1ull<<(q&63))); } }
+u64 plat_vm_committed_run(u64 a, u64 max_pages){ _Atomic u64* b=atomic_load(&g_cbits); if(!b || a>=AS_SIZE || (a&4095)) return 0;
+  u64 q=a/4096, n=0; while(n<max_pages && q+n<AS_SIZE/4096 && (atomic_load_explicit(&b[(q+n)>>6],memory_order_relaxed)>>((q+n)&63)&1)) n++; return n; }
+int plat_vm_commit(u8* p, u64 size){ int r=mprotect(p,size,PROT_READ|PROT_WRITE); if(!r) cbits_set((u64)(uintptr_t)p,size,1); return r; }
 /* renderer=vulkan (the NVN layer): the game's addresses become the host's. Linux keeps the exe and libraries far above
    128 GB, so the range is normally free; MAP_FIXED_NOREPLACE never takes over a mapping that is there */
 int plat_identity_early(void){
@@ -703,7 +718,7 @@ int plat_identity_early(void){
     else LOG("memory: page 0 mapped (NULL reads give 0)\n"); }
   g_identity_mem=1; return 1; }
 
-void plat_vm_decommit(u8* p, u64 size){ madvise(p,size,MADV_DONTNEED); mprotect(p,size,PROT_NONE); }
+void plat_vm_decommit(u8* p, u64 size){ cbits_set((u64)(uintptr_t)p,size,0); madvise(p,size,MADV_DONTNEED); mprotect(p,size,PROT_NONE); }
 
 void* plat_dl_open(const char* path){ return dlopen(path,RTLD_NOW|RTLD_LOCAL); }
 
@@ -809,6 +824,7 @@ static void samp_handler(int s, siginfo_t* si, void* uc){ (void)s; (void)si;
 #endif
   sem_post(&g_samp_sem); }
 void* plat_thread_self(void){ HostThread* h=malloc(sizeof *h); if(h) h->t=pthread_self(); return h; }
+u64 plat_thread_cpu_of(void* p){ HostThread* h=p; clockid_t cid; struct timespec ts; if(!h || pthread_getcpuclockid(h->t,&cid) || clock_gettime(cid,&ts)) return 0; return (u64)ts.tv_sec*1000000000ull+ts.tv_nsec; }
 
 void plat_thread_forget(void* h){ free(h); }
 

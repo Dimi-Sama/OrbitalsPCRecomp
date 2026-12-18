@@ -3,6 +3,7 @@
 // git.ryujinx.app) was read for which of them a Switch GPU's SPIR-V commonly uses.
 #include "vk_internal.h"
 #include "vk_flight.h"
+#include "vk_fsrfg.h"
 #include "vk_subgroups.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -86,6 +87,8 @@ int vk_dev_open(const vk_dev_opts *o, const char *const *inst_exts, uint32_t n_i
     if (g_vk.up) return 0;
     InitializeSRWLock(&g_vk.qlock);
     vk_am_init();   // NXRT_VK_AFTERMATH=1: before the instance and the device, as the SDK asks
+    { int vk_dlss_pre_instance(void); vk_dlss_pre_instance(); }
+    uint32_t vk_dlss_extra_exts(int device, const char *const **out);   // NXRT_VK_UPSCALE=dlss: the instance through the DLSS module (vk_dlss.c)
     if (vkf_load_global()) { VKRED("no Vulkan loader (vulkan-1.dll): the Vulkan renderer cannot start"); return -1; }
     uint32_t iv = VK_API_VERSION_1_0; if (vkEnumerateInstanceVersion) vkEnumerateInstanceVersion(&iv);
     if (iv < VK_API_VERSION_1_3) { VKRED("the Vulkan loader is version %u.%u, 1.3 is needed", VK_API_VERSION_MAJOR(iv), VK_API_VERSION_MINOR(iv)); return -1; }
@@ -98,6 +101,8 @@ int vk_dev_open(const vk_dev_opts *o, const char *const *inst_exts, uint32_t n_i
     if (has_ext(ie, nie, VK_EXT_DEBUG_UTILS_EXTENSION_NAME)) { exts[ne++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME; g_vk.has.debug_utils = 1; }
     if (!o->headless && has_ext(ie, nie, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME) && has_ext(ie, nie, VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME)) {
         exts[ne++] = VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME; exts[ne++] = VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME; g_vk.has.surface_maint1 = 1; }
+    { const char *const *x; uint32_t n = vk_dlss_extra_exts(0, &x);   // the DLSS module's own (NGX on Linux)
+      for (uint32_t i = 0; i < n && ne < 30; i++) { int dup = 0; for (uint32_t k = 0; k < ne; k++) dup |= !strcmp(exts[k], x[i]); if (!dup && has_ext(ie, nie, x[i])) exts[ne++] = x[i]; } }
     free(ie);
     const char *layers[1]; uint32_t nl = 0;
     if (o->validation) {
@@ -153,6 +158,7 @@ int vk_dev_open(const vk_dev_opts *o, const char *const *inst_exts, uint32_t n_i
     if (fam < 0) { VKRED("%s has no graphics + compute queue", g_vk.props.deviceName); free(qf); return -1; }
     g_vk.qfam = (uint32_t)fam;
     int q_sparse = (qf[fam].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT) != 0;
+    uint32_t fam_queues = qf[fam].queueCount;
     free(qf);
 
     // Features: core 1.0-1.3, then the optional extensions' structures
@@ -189,6 +195,7 @@ int vk_dev_open(const vk_dev_opts *o, const char *const *inst_exts, uint32_t n_i
         {VK_EXT_DEVICE_MEMORY_REPORT_EXTENSION_NAME, NULL, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEVICE_MEMORY_REPORT_FEATURES_EXT, sizeof(VkPhysicalDeviceDeviceMemoryReportFeaturesEXT), &h->mem_report},
         {VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME, NULL, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR, sizeof(VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR), &h->pipe_exec},   // NXRT_VK_PIPE_STATS only (vk_pipe.c)
         {VK_EXT_DEVICE_FAULT_EXTENSION_NAME, NULL, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT, sizeof(VkPhysicalDeviceFaultFeaturesEXT), &h->device_fault},   // vk_lost's report
+        {VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME, NULL, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR, sizeof(VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR), &h->compute_derivatives},   // FSR 4's INT8 networks (fsr4up-vk)
     };
     enum { NEF = sizeof ef / sizeof *ef };
     // Extensions without a feature structure
@@ -233,6 +240,9 @@ int vk_dev_open(const vk_dev_opts *o, const char *const *inst_exts, uint32_t n_i
     }
     if (h->checkpoints && ck && !strcmp(ck, "all")) h->checkpoints = 2;
     if (h->amd_marker && ck && !strcmp(ck, "all")) h->amd_marker = 2;
+    { const char *const *x; uint32_t n = vk_dlss_extra_exts(1, &x);
+      for (uint32_t i = 0; i < n && nd < 60; i++) { int dup = 0; for (uint32_t k = 0; k < nd; k++) dup |= !strcmp(dexts[k], x[i]);
+          if (!dup && has_ext(de, nde, x[i])) dexts[nd++] = x[i]; else if (!dup) VKLOG("dlss: the device lacks %s", x[i]); } }
     int am_cfg = vk_am_on() && has_ext(de, nde, VK_NV_DEVICE_DIAGNOSTICS_CONFIG_EXTENSION_NAME);
     if (am_cfg) dexts[nd++] = VK_NV_DEVICE_DIAGNOSTICS_CONFIG_EXTENSION_NAME;
     else if (vk_am_on()) VKRED("Aftermath: no VK_NV_device_diagnostics_config on this device: dumps without shader debug info or shader error reporting");
@@ -304,8 +314,9 @@ int vk_dev_open(const vk_dev_opts *o, const char *const *inst_exts, uint32_t n_i
     g_vk.f11.pNext = g_vk.f12.pNext = g_vk.f13.pNext = NULL;
     VkPhysicalDeviceFeatures2 enf = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f11, en};
 
-    float prio = 1.0f;
-    VkDeviceQueueCreateInfo qci = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, g_vk.qfam, 1, &prio};
+    float prio[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    uint32_t nqueues = vkfg_queues_wanted(fam_queues);   // frame generation (vk_fsrfg.c) needs three more queues of this family
+    VkDeviceQueueCreateInfo qci = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, g_vk.qfam, nqueues, prio};
     VkDeviceCreateInfo dci2 = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &enf, 0, 1, &qci, 0, NULL, nd, dexts, NULL};
     VkDeviceDeviceMemoryReportCreateInfoEXT mri = {VK_STRUCTURE_TYPE_DEVICE_DEVICE_MEMORY_REPORT_CREATE_INFO_EXT, &enf, 0, mr_cb, NULL};
     if (getenv("NXRT_VK_MEMREPORT")) { if (g_vk.has.mem_report) { InitializeSRWLock(&g_mr_lk); g_mr = calloc(MR_N, sizeof *g_mr); dci2.pNext = &mri; } else VKLOG("no VK_EXT_device_memory_report here"); }
@@ -316,6 +327,9 @@ int vk_dev_open(const vk_dev_opts *o, const char *const *inst_exts, uint32_t n_i
     if (vkf_load_device(g_vk.dev)) { VKRED("the Vulkan device lacks core entry points"); return -1; }
     { void vkd_install(void); vkd_install(); }   // NXRT_VK_DEFER=1: the replay's commands recorded on a thread of their own (vk_defer.c)
     vkGetDeviceQueue(g_vk.dev, g_vk.qfam, 0, &g_vk.q);
+    g_vk.fg_queues = nqueues;
+    for (uint32_t i = 1; i < nqueues; i++) vkGetDeviceQueue(g_vk.dev, g_vk.qfam, i, &g_vk.fgq[i - 1]);
+    { void vk_dlss_post_device(void); vk_dlss_post_device(); }
     VkSemaphoreTypeCreateInfo tci = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, NULL, VK_SEMAPHORE_TYPE_TIMELINE, 0};
     VkSemaphoreCreateInfo sci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &tci, 0};
     if (vkCreateSemaphore(g_vk.dev, &sci, NULL, &g_vk.tl) != VK_SUCCESS) { VKRED("cannot create the GPU timeline semaphore"); return -1; }

@@ -1,12 +1,16 @@
 // The swapchain and the present thread (vk_present.h; docs/m5-vulkan.md §2.3). Behaviour follows nxnative's present queue (nvn_mtl.m present_enqueue,
 // mtl_present_wait: a ticket per present, the game's acquire waits for its texture's last ticket); the Vulkan side is written from the specification.
 #include "vk_present.h"
+#include "vk_load_watch.h"
+#include "../../lan_link.h"
 #include "vk_flight.h"
 #include "vk_shot.h"
 #include "vk_submit.h"
 #include "vk_window.h"
 #include "../host/nvn_present_history.h"
 #include "present_vert.h"
+#include "vk_fsrfg.h"
+#include "vk_fgn.h"
 #include "present_frag.h"
 #include "fps_glyphs.h"
 #include "../../settings_choices.h"
@@ -17,8 +21,13 @@
 #include <string.h>
 
 enum { PQ = 4, NFR = 3, TRING = 256, STAT_N = 300 };
-typedef struct { uint64_t serial, wait_value; double period; int crop[4], has_crop, flip; uint64_t t_enq, frame; const void *native; uint64_t frame_number, submitted_tick; char *capture_path; } pq_item;
-typedef struct { VkCommandPool pool; VkCommandBuffer cb; VkSemaphore acq; VkFence fence; VkDescriptorSet ds, ov_ds; VkBuffer ov_buf; vk_alloc ov_mem; int used; } frame_t;
+typedef struct { uint64_t serial, wait_value; double period; int crop[4], has_crop, flip; uint64_t t_enq, frame; const void *native; uint64_t frame_number, submitted_tick; char *capture_path; int fg_slot; } pq_item;
+typedef struct {
+    VkCommandPool pool; VkCommandBuffer cb; VkSemaphore acq; VkFence fence; VkDescriptorSet ds, ov_ds;
+    VkBuffer ov_buf; vk_alloc ov_mem; int used;
+    VkBuffer load_buf; vk_alloc load_mem; unsigned load_width; int load_format;
+    uint64_t load_ns, load_present;
+} frame_t;
 // The FPS counter is blended into the present pass, including borderless fullscreen.
 enum { OVW = 512, OVH = 128 };
 typedef struct { VkImage image; VkImageView view; VkSemaphore ready; } present_image;
@@ -27,6 +36,7 @@ static struct {
     VkSurfaceKHR surf; VkSwapchainKHR sc; VkFormat fmt; VkExtent2D ext; VkPresentModeKHR mode; int want_mode;
     uint32_t nimg; present_image *images; uint32_t resize_seen; int stale;
     frame_t fr[NFR]; int fi;
+    int load_enabled, load_warned; uint64_t load_next; LoadWatch load_state;
     VkPipeline pipe; VkFormat pipe_fmt; VkPipelineLayout pl; VkDescriptorSetLayout dsl; VkDescriptorPool dp; VkSampler samp;
     VkImage dummy; VkImageView dummy_view; vk_alloc dummy_mem;
     pq_item q[PQ]; uint64_t in, read, done; SRWLOCK lk; CONDITION_VARIABLE cv;
@@ -47,6 +57,7 @@ static struct {
 } g_p;
 static _Atomic int g_vsync_request = -1;
 static _Atomic int g_upscale_request = -1;
+static _Atomic uint64_t g_fg_extra;   // pictures that frame generation showed between the game's own: the FPS counter adds them
 static _Atomic unsigned g_fps_config;   // bit 2 enables the counter, bits 0 and 1 select its corner
 static struct {
     uint32_t pixels[OVW * OVH];
@@ -127,14 +138,42 @@ static void fps_text(int fps, int size) {
     g_fps.dirty = 1;
 }
 
+// Reuse the counter texture while controls are held after a paired load.
+// Compact 5x7 rows for "LAN WAIT", independent of the user's FPS setting.
+static void draw_lan_wait(int scale) {
+    static const uint8_t rows[8][7] = {
+        {16,16,16,16,16,16,31}, {14,17,17,31,17,17,17}, {17,25,25,21,19,19,17}, {0},
+        {17,17,17,21,21,21,10}, {14,17,17,31,17,17,17}, {31,4,4,4,4,4,31}, {31,4,4,4,4,4,4}
+    };
+    g_fps.width = 51 * scale;
+    g_fps.height = 11 * scale;
+    g_fps.font_size = -scale;
+    g_fps.dirty = 1;
+    for (int y = 0; y < g_fps.height; ++y) {
+        for (int x = 0; x < g_fps.width; ++x) {
+            int col = x / scale - 2, row = y / scale - 2;
+            int ink = col >= 0 && col < 47 && row >= 0 && row < 7 &&
+                      (rows[col / 6][row] & (32 >> (1 + col % 6)));
+            g_fps.pixels[y * g_fps.width + x] = ink ? 0xffffffffu : 0xe0201711u;
+        }
+    }
+}
+
 static int fps_overlay(void) {
+    if (lan_load_gate() == 2) {
+        int scale = (int)g_p.ext.height / 360 + 1;
+        if (scale > 8) scale = 8;
+        if (!g_fps.width || g_fps.font_size != -scale) draw_lan_wait(scale);
+        g_fps.sample_ns = 0;
+        return 0;
+    }
     unsigned config = atomic_load(&g_fps_config);
     if (!(config & 4)) {
         g_fps.sample_ns = 0;
         g_fps.width = 0;
         return -1;
     }
-    uint64_t now = now_ns(), count = atomic_load(&g_p.count);
+    uint64_t now = now_ns(), count = atomic_load(&g_p.count) + atomic_load(&g_fg_extra);
     int fps = g_fps.fps;
     if (!g_fps.sample_ns) {
         fps = -1;
@@ -186,11 +225,12 @@ static int make_pipeline(VkFormat fmt) {
     VkPipelineRenderingCreateInfo ri = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, 0, 1, &fmt, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED};
     VkGraphicsPipelineCreateInfo pci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &ri, 0, 2, st, &vi, &ia, NULL, &vp, &rs, &ms, NULL, &cb, &ds, g_p.pl,
                                         VK_NULL_HANDLE, 0, VK_NULL_HANDLE, -1};
-    VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pci, NULL, &g_p.pipe);
+    vkpc_use_begin(); VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pci, NULL, &g_p.pipe); vkpc_use_end();
     if (g_p.ov_pipe) { vkDestroyPipeline(g_vk.dev, g_p.ov_pipe, NULL); g_p.ov_pipe = VK_NULL_HANDLE; }
     if (r == VK_SUCCESS) {
         pci.pColorBlendState = &ocb;
-        if (vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pci, NULL, &g_p.ov_pipe) != VK_SUCCESS) { g_p.ov_pipe = VK_NULL_HANDLE; VKLOG("present: no overlay pipeline (the FPS counter stays hidden)"); }
+        vkpc_use_begin(); VkResult ovr = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pci, NULL, &g_p.ov_pipe); vkpc_use_end();
+        if (ovr != VK_SUCCESS) { g_p.ov_pipe = VK_NULL_HANDLE; VKLOG("present: no overlay pipeline (the FPS counter stays hidden)"); }
     }
     void vkpc_note_created(int n); vkpc_note_created(g_p.ov_pipe ? 2 : 1);
     vkDestroyShaderModule(g_vk.dev, vs, NULL); vkDestroyShaderModule(g_vk.dev, fs, NULL);
@@ -252,6 +292,7 @@ static int make_swapchain(void) {
         free(m);
     }
     uint32_t nimg = caps.minImageCount < 3 ? 3 : caps.minImageCount;
+    if (vkn_wanted() && nimg < 4) nimg = 4;   // frame generation shows two pictures for each of the game's (vk_fgn.c)
     if (caps.maxImageCount && nimg > caps.maxImageCount) nimg = caps.maxImageCount;
     VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | (caps.supportedUsageFlags & (VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT));
     VkCompositeAlphaFlagBitsKHR alpha = caps.supportedCompositeAlpha & (0u - caps.supportedCompositeAlpha);
@@ -261,18 +302,22 @@ static int make_swapchain(void) {
     VkSwapchainKHR sc = VK_NULL_HANDLE;
     // a resize: the old images and semaphores may still be in use by the last presentation, which no fence covers: let the queue drain (rare)
     AcquireSRWLockExclusive(&g_vk.qlock); vkQueueWaitIdle(g_vk.q); ReleaseSRWLockExclusive(&g_vk.qlock);
-    r = vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &sc);
+    // Frame generation (NXRT_VK_FG=fsr): AMD's swapchain, made once and recreated in place after that; any failure leaves the plain swapchain
+    if (vkfg_swapchain_active()) { uint32_t fw, fh; vkfg_display_size(&fw, &fh); if (fw != ext.width || fh != ext.height) { AcquireSRWLockExclusive(&g_vk.qlock); vkQueueWaitIdle(g_vk.q); ReleaseSRWLockExclusive(&g_vk.qlock); destroy_swapchain_views(); vkfg_destroy_swapchain(); g_p.sc = VK_NULL_HANDLE; ci.oldSwapchain = VK_NULL_HANDLE; } }
+    VkResult fgr = vkfg_wanted() ? vkfg_create_swapchain(&ci, &sc, 0, 0) : VK_ERROR_INITIALIZATION_FAILED;
+    int fg_sc = fgr == VK_SUCCESS;
+    r = fg_sc ? VK_SUCCESS : vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &sc);
     destroy_swapchain_views();
-    if (g_p.sc) vkDestroySwapchainKHR(g_vk.dev, g_p.sc, NULL);
+    if (g_p.sc && !(fg_sc && sc == g_p.sc)) { if (vkfg_swapchain_active() && !fg_sc) vkfg_destroy_swapchain(); else if (!vkfg_swapchain_active()) vkDestroySwapchainKHR(g_vk.dev, g_p.sc, NULL); }
     g_p.sc = VK_NULL_HANDLE;
     if (r == VK_ERROR_OUT_OF_DATE_KHR) return 1;
     if (r != VK_SUCCESS) { VKRED("vkCreateSwapchainKHR %ux%u failed (%d)", ext.width, ext.height, r); return -1; }
     g_p.sc = sc; g_p.ext = ext; g_p.fmt = format.format;
-    r = vkGetSwapchainImagesKHR(g_vk.dev, sc, &nimg, NULL);
+    r = vkfg_swapchain_active() ? vkfg_get_images(sc, &nimg, NULL) : vkGetSwapchainImagesKHR(g_vk.dev, sc, &nimg, NULL);
     if (r != VK_SUCCESS || !nimg) goto fail;
     VkImage *handles = calloc(nimg, sizeof *handles);
     if (!handles) goto fail;
-    r = vkGetSwapchainImagesKHR(g_vk.dev, sc, &nimg, handles);
+    r = vkfg_swapchain_active() ? vkfg_get_images(sc, &nimg, handles) : vkGetSwapchainImagesKHR(g_vk.dev, sc, &nimg, handles);
     if (r == VK_SUCCESS) g_p.images = calloc(nimg, sizeof *g_p.images);
     if (!g_p.images) { free(handles); goto fail; }
     g_p.nimg = nimg;
@@ -294,12 +339,14 @@ static int make_swapchain(void) {
          g_p.fmt == VK_FORMAT_A2B10G10R10_UNORM_PACK32);
     if (make_pipeline(g_p.fmt)) goto fail;
     g_p.stale = 0;
+    vkfg_note_display(ext.width, ext.height, g_p.nimg);
+    vkn_note_swapchain(ext.width, ext.height, g_p.fmt, g_p.nimg);
     VKLOG("swapchain %ux%u, %u images, format %d, color space %d, %s", ext.width, ext.height, g_p.nimg, g_p.fmt, format.colorSpace,
           g_p.mode == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : g_p.mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate" : "FIFO (vsync)");
     return 0;
 fail:
     VKRED("could not initialize swapchain images or pipeline (%d)", r);
-    destroy_swapchain_views(); vkDestroySwapchainKHR(g_vk.dev, g_p.sc, NULL); g_p.sc = VK_NULL_HANDLE;
+    destroy_swapchain_views(); if (vkfg_swapchain_active()) vkfg_destroy_swapchain(); else vkDestroySwapchainKHR(g_vk.dev, g_p.sc, NULL); g_p.sc = VK_NULL_HANDLE;
     return -1;
 }
 
@@ -467,6 +514,82 @@ static int splash_make(void) {
     return r;
 }
 
+// Read only 26 short scanlines, reusing the fence already required before
+// recording another frame into this slot. No full capture or extra GPU wait.
+static void load_consume(frame_t *f) {
+    if (!f->load_width) return;
+    LoadWatch *s = &g_p.load_state;
+    int change = load_sample(s, f->load_ns, f->load_present, f->load_mem.map,
+                             f->load_width, f->load_format, lan_world_enabled());
+    f->load_width = 0;
+    if (change) {
+        lan_load_card(change);
+        uint64_t stamp = change == -2 ? f->load_ns : s->first_ns;
+        uint64_t frame = change == -2 ? f->load_present : s->first_present;
+        VKLOG("loading card %s present %llu at %llu ms", change == 1 ? "start" : change == -1 ? "end" : "gap",
+              (unsigned long long)frame, (unsigned long long)((stamp - t0_ns) / 1000000));
+    }
+}
+
+static int load_prepare(frame_t *f, VkRect2D rect, uint32_t scene) {
+    if (!g_p.load_enabled) return 0;
+    uint64_t now = now_ns();
+    if (!scene && now < g_p.load_next) return 0;
+    // Once a pair is loading, narrow the exit detection delay. Other scenes
+    // keep the cheap 8 Hz scan. The frame fence still determines readback time.
+    g_p.load_next = now + (lan_world_enabled() && g_p.load_state.active ? 32000000ull : 125000000ull);
+    unsigned w = rect.extent.width * 2 / 5;
+    if (!g_p.cap_ok || w < 80 || w > LOAD_WIDTH || rect.extent.height < 180 ||
+        rect.offset.x < 0 || rect.offset.y < 0 ||
+        rect.offset.x + rect.extent.width > g_p.ext.width ||
+        rect.offset.y + rect.extent.height > g_p.ext.height) {
+        if (!g_p.load_warned) VKLOG("loading card unsupported viewport or transfer format");
+        g_p.load_warned = 1;
+        return 0;
+    }
+    if (!f->load_buf) {
+        VkBufferCreateInfo bc = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, LOAD_WIDTH * LOAD_ROWS * 4,
+                                VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL};
+        VkMemoryRequirements mr;
+        VkBuffer buffer = VK_NULL_HANDLE;
+        if (vkCreateBuffer(g_vk.dev, &bc, NULL, &buffer) != VK_SUCCESS) goto fail;
+        vkGetBufferMemoryRequirements(g_vk.dev, buffer, &mr);
+        VkMemoryPropertyFlags visible = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        if (vk_alloc_mem(&mr, visible | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0, &f->load_mem) &&
+            vk_alloc_mem(&mr, visible, 0, &f->load_mem)) {
+            vkDestroyBuffer(g_vk.dev, buffer, NULL);
+            goto fail;
+        }
+        if (!f->load_mem.map || vkBindBufferMemory(g_vk.dev, buffer, f->load_mem.mem, f->load_mem.off) != VK_SUCCESS) {
+            vkDestroyBuffer(g_vk.dev, buffer, NULL);
+            vk_free_mem(&f->load_mem);
+            goto fail;
+        }
+        f->load_buf = buffer;
+    }
+    return 1;
+fail:
+    g_p.load_enabled = 0;
+    VKLOG("loading card unavailable, allocation failed");
+    return 0;
+}
+
+static void load_record(frame_t *f, VkImage image, VkRect2D rect) {
+    VkBufferImageCopy rows[LOAD_ROWS];
+    unsigned w = rect.extent.width * 2 / 5;
+    for (unsigned i = 0; i < LOAD_ROWS; ++i) {
+        int32_t x = rect.offset.x + (int32_t)((rect.extent.width - w) / 2);
+        int32_t y = rect.offset.y + (int32_t)load_row(rect.extent.height, i);
+        rows[i] = (VkBufferImageCopy){i * w * 4, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                      {x, y, 0}, {w, 1, 1}};
+    }
+    vkCmdCopyImageToBuffer(f->cb, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, f->load_buf, LOAD_ROWS, rows);
+    f->load_format = g_p.fmt == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ? LOAD_RGB10 :
+                     (g_p.fmt == VK_FORMAT_B8G8R8A8_UNORM || g_p.fmt == VK_FORMAT_B8G8R8A8_SRGB) ?
+                     LOAD_BGRA8 : LOAD_RGBA8;
+}
+
+
 static int present_one(const pq_item *it) {
     int requested_mode = atomic_load(&g_vsync_request);
     if (requested_mode >= 0 && requested_mode != g_p.want_mode) {
@@ -477,9 +600,13 @@ static int present_one(const pq_item *it) {
     if (!g_p.sc) return 1;
     vkf_poll();
     frame_t *f = &g_p.fr[g_p.fi]; g_p.fi = (g_p.fi + 1) % NFR;
-    if (f->used) { vkWaitForFences(g_vk.dev, 1, &f->fence, VK_TRUE, UINT64_MAX); vkResetFences(g_vk.dev, 1, &f->fence); }
+    if (f->used) {
+        if (vkWaitForFences(g_vk.dev, 1, &f->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return -1;
+        load_consume(f);
+        vkResetFences(g_vk.dev, 1, &f->fence);
+    }
     uint64_t a0 = now_ns(); uint32_t idx = 0;
-    VkResult r = vkAcquireNextImageKHR(g_vk.dev, g_p.sc, 250000000ull, f->acq, VK_NULL_HANDLE, &idx);
+    VkResult r = vkfg_swapchain_active() ? vkfg_acquire(g_p.sc, 250000000ull, f->acq, VK_NULL_HANDLE, &idx) : vkAcquireNextImageKHR(g_vk.dev, g_p.sc, 250000000ull, f->acq, VK_NULL_HANDLE, &idx);
     g_p.acq_ns += now_ns() - a0;
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
         f->used = 0;
@@ -543,10 +670,12 @@ static int present_one(const pq_item *it) {
     vkResetCommandPool(g_vk.dev, f->pool, 0);
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL};
     vkBeginCommandBuffer(f->cb, &bi);
+    int fg_prepared = vkfg_active();
+    if (fg_prepared) vkfg_present_prepare(f->cb, it->serial ? it->fg_slot : -1, (int32_t)vp.x, (int32_t)vp.y, (uint32_t)vw, (uint32_t)vh);   // frame generation: this picture's depth and motion
     int ow = 0, oh = 0, ox = 0, oy = 0;
     int corner = it->serial && g_p.ov_pipe && g_p.ov_view && f->ov_ds && f->ov_buf ? fps_overlay() : -1;
     if (corner >= 0) {
-        int margin = g_fps.font_size / 2;
+        int margin = g_fps.font_size < 0 ? 12 : g_fps.font_size / 2;
         if ((uint32_t)(g_fps.width + 2 * margin) <= g_p.ext.width &&
             (uint32_t)(g_fps.height + 2 * margin) <= g_p.ext.height) {
             ow = g_fps.width; oh = g_fps.height;
@@ -608,11 +737,29 @@ static int present_one(const pq_item *it) {
     int sync_capture = atomic_load(&g_p.cap_want);
     int cap = (it->capture_path || sync_capture) && g_p.cap_ok && capture_buffer((size_t)g_p.ext.width * g_p.ext.height * 4);
     int fl = have && g_p.cap_ok && vkf_wants();
-    if (cap || fl) {
+    uint32_t scene = g_p.load_enabled && have && it->serial ? lan_scene_probe() : 0;
+    int watch = have && it->serial && load_prepare(f, sc, scene);
+    // Frame generation without a vendor library (vk_fgn.c): this finished picture is kept, and the one half way between it and the one before goes first
+    int full = !it->has_crop || it->crop[2] <= 0 || it->crop[3] <= 0 || (have && it->crop[0] == 0 && it->crop[1] == 0 && it->crop[2] == (int)src.w && it->crop[3] == (int)src.h);
+    { static int said; if (vkn_on() && it->serial && !said++) VKLOG("frame generation: the game's picture %ux%u, crop %d (%d,%d %dx%d), flipped %d, cap_ok %d", have ? src.w : 0, have ? src.h : 0, it->has_crop, it->crop[0], it->crop[1], it->crop[2], it->crop[3], it->flip, g_p.cap_ok); }
+    int fgn = have && it->serial && full && g_p.cap_ok && vkn_on() && !vkfg_swapchain_active();
+    int fgn_mode = 0;
+    if (cap || fl || watch || fgn) {
         vk_image_barrier(f->cb, img->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                          VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        if (fgn) {
+            fgn_mode = vkn_copy_picture(f->cb, img->image, g_p.fmt, g_p.ext, it->fg_slot, sc, it->flip);
+            if (fgn_mode == 2) {   // NXRT_VK_FG_ONLY_GENERATED=1: the interpolated picture takes the real one's place (screenshots show it)
+                vk_image_barrier(f->cb, img->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                 VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+                vkn_record_check(f->cb, img->view, g_p.ext, g_p.fmt);
+                vk_image_barrier(f->cb, img->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+            }
+        }
         VkBufferImageCopy c = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {g_p.ext.width, g_p.ext.height, 1}};
         if (cap) vkCmdCopyImageToBuffer(f->cb, img->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_p.cap_buf, 1, &c);
+        if (watch) load_record(f, img->image, sc);
         if (fl) vkf_present(f->cb, img->image, g_p.ext, g_p.pipe_fmt, it->frame);
         vk_image_barrier(f->cb, img->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                          VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, 0, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, 0);
@@ -632,8 +779,42 @@ static int present_one(const pq_item *it) {
     while (it->wait_value && atomic_load(&g_vk.tl_submitted) < it->wait_value && !atomic_load(&g_vk.lost)) { vks_flush(); if (atomic_load(&g_vk.tl_submitted) < it->wait_value) Sleep(1); }
     AcquireSRWLockExclusive(&g_vk.qlock);
     r = vkQueueSubmit2(g_vk.q, 1, &si, f->fence);
-    VkResult pr = r == VK_SUCCESS ? vkQueuePresentKHR(g_vk.q, &pi) : r;
+    int gated = 0;
+    if (r == VK_SUCCESS && scene && watch) {
+        // Normal readback is several frames late. For a paired story only,
+        // inspect this very image before handing it to the compositor.
+        // Never hold the queue lock across a GPU or network wait.
+        ReleaseSRWLockExclusive(&g_vk.qlock);
+        if (vkWaitForFences(g_vk.dev, 1, &f->fence, VK_TRUE, 200000000ull) == VK_SUCCESS &&
+            load_scene_visible(f->load_mem.map, sc.extent.width * 2 / 5, f->load_format))
+            gated = lan_wait_scene(scene);
+        AcquireSRWLockExclusive(&g_vk.qlock);
+    }
+    if (fgn_mode == 1 && r == VK_SUCCESS) {   // the extra picture: its own swapchain image, drawn after the real one's copy was made, presented first
+        ReleaseSRWLockExclusive(&g_vk.qlock);
+        int ectx = 0; VkSemaphore es = vkn_extra_begin(&ectx);
+        if (es) {
+            uint32_t idx2 = 0; VkResult ar = vkAcquireNextImageKHR(g_vk.dev, g_p.sc, 100000000ull, es, VK_NULL_HANDLE, &idx2);
+            if (ar == VK_SUCCESS || ar == VK_SUBOPTIMAL_KHR) {
+                present_image *i2 = &g_p.images[idx2];
+                if (!vkn_extra_submit(ectx, i2->image, i2->view, i2->ready, g_p.ext, g_p.fmt)) {
+                    VkPresentInfoKHR p2 = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, NULL, 1, &i2->ready, 1, &g_p.sc, &idx2, NULL};
+                    AcquireSRWLockExclusive(&g_vk.qlock);
+                    VkResult xr = vkQueuePresentKHR(g_vk.q, &p2);
+                    ReleaseSRWLockExclusive(&g_vk.qlock);
+                    if (xr == VK_SUCCESS || xr == VK_SUBOPTIMAL_KHR) atomic_fetch_add(&g_fg_extra, 1);
+                    if (xr == VK_ERROR_OUT_OF_DATE_KHR || xr == VK_SUBOPTIMAL_KHR) g_p.stale = 1;
+                    uint64_t half = vkn_half_interval_ns();   // a swapchain that does not wait for the display shows both at once: the real one waits half a game frame
+                    if (g_p.mode != VK_PRESENT_MODE_FIFO_KHR && half) { uint64_t t1 = now_ns(); while (now_ns() - t1 < half) { if (half - (now_ns() - t1) > 2000000) Sleep(1); } }
+                }
+            } else if (ar == VK_ERROR_OUT_OF_DATE_KHR) g_p.stale = 1;
+        }
+        AcquireSRWLockExclusive(&g_vk.qlock);
+    }
+    VkResult pr = r == VK_SUCCESS ? (vkfg_swapchain_active() ? vkfg_present(g_vk.q, &pi) : vkQueuePresentKHR(g_vk.q, &pi)) : r;
+    if (fg_prepared) vkfg_present_done();
     ReleaseSRWLockExclusive(&g_vk.qlock);
+    if (gated && (pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR)) lan_scene_submitted(scene);
     f->used = r == VK_SUCCESS;
     if (r != VK_SUCCESS) { VKRED("present submit failed (%d)", r); vk_lost("a present", r); return -1; }
     if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR) g_p.stale = 1;
@@ -643,6 +824,11 @@ static int present_one(const pq_item *it) {
         VKRED("queue present failed (%d)", pr);
         vk_lost("a present", pr);
         return -1;
+    }
+    if (watch) {
+        f->load_ns = now_ns();
+        f->load_present = g_p.read;
+        f->load_width = sc.extent.width * 2 / 5;
     }
     if (!g_splash.on && !atomic_load(&g_p.count)) VKLOG("first game present accepted %.2f s after presentation init (source %s)", (now_ns() - t0_ns) / 1e9,
                                                      have ? "available" : "missing");
@@ -708,12 +894,16 @@ static unsigned __stdcall present_main(void *arg) {
             else { sleep_until(last_present - 500000); }
             last_present += per;
         }
+        // Wait outside both the present queue lock and the Vulkan queue lock.
+        // The LAN front end can release this even when guest threads are parked.
+        uint32_t story_load = lan_before_present();
         int r = present_one(&it);
         if (r == 1) r = present_one(&it);   // the swapchain was out of date: once more at the new size
         free(it.capture_path);
         if (r) { if (!atomic_fetch_add(&g_p.dropped, 1)) VKLOG("present %llu dropped (no usable swapchain: %d)", (unsigned long long)n, r); finish_item(n, &it, 1); continue; }
         uint64_t now = now_ns();
         atomic_fetch_add(&g_p.count, 1); atomic_fetch_add(&g_vk.presents, 1);
+        if (story_load) lan_after_present(story_load);
         stats(now);
         finish_item(n, &it, 0);
     }
@@ -722,6 +912,11 @@ static unsigned __stdcall present_main(void *arg) {
 
 int vkp_init(int mode) {
     t0_ns = now_ns();
+    const char *watch = getenv("SWR_LAN_SYNC");
+    const char *role = getenv("SWR_LAN_ROLE");
+    g_p.load_enabled = role && (!strcmp(role, "host") || !strcmp(role, "join")) &&
+                       watch && !strcmp(watch, "1");
+    if (g_p.load_enabled) VKLOG("loading card detector enabled");
     InitializeSRWLock(&g_p.lk); InitializeConditionVariable(&g_p.cv);
     g_p.want_mode = mode;
     if (vkw_create_surface(g_vk.inst, &g_p.surf)) return -1;
@@ -814,12 +1009,13 @@ void vkp_shutdown(void) {
     WaitForSingleObject(g_p.thread, 5000); CloseHandle(g_p.thread); g_p.thread = NULL; atomic_store(&g_vk.presenting, 0);
     AcquireSRWLockExclusive(&g_vk.qlock); vkQueueWaitIdle(g_vk.q); ReleaseSRWLockExclusive(&g_vk.qlock);
     for (int i = 0; i < NFR; i++) { frame_t *f = &g_p.fr[i]; vkDestroyCommandPool(g_vk.dev, f->pool, NULL); vkDestroySemaphore(g_vk.dev, f->acq, NULL); vkDestroyFence(g_vk.dev, f->fence, NULL);
+                                    if (f->load_buf) { vkDestroyBuffer(g_vk.dev, f->load_buf, NULL); vk_free_mem(&f->load_mem); }
                                     if (f->ov_buf) { vkDestroyBuffer(g_vk.dev, f->ov_buf, NULL); vk_free_mem(&f->ov_mem); } }
     if (g_p.ov_pipe) vkDestroyPipeline(g_vk.dev, g_p.ov_pipe, NULL);
     if (g_p.ov_view) vkDestroyImageView(g_vk.dev, g_p.ov_view, NULL);
     if (g_p.ov_img) { vkDestroyImage(g_vk.dev, g_p.ov_img, NULL); vk_free_mem(&g_p.ov_mem); }
     destroy_swapchain_views();
-    if (g_p.sc) vkDestroySwapchainKHR(g_vk.dev, g_p.sc, NULL);
+    if (vkfg_swapchain_active()) vkfg_destroy_swapchain(); else if (g_p.sc) vkDestroySwapchainKHR(g_vk.dev, g_p.sc, NULL);
     if (g_p.pipe) vkDestroyPipeline(g_vk.dev, g_p.pipe, NULL);
     vkDestroyPipelineLayout(g_vk.dev, g_p.pl, NULL); vkDestroyDescriptorPool(g_vk.dev, g_p.dp, NULL); vkDestroyDescriptorSetLayout(g_vk.dev, g_p.dsl, NULL);
     vkDestroySampler(g_vk.dev, g_p.samp, NULL); vkDestroyImageView(g_vk.dev, g_p.dummy_view, NULL); vkDestroyImage(g_vk.dev, g_p.dummy, NULL); vk_free_mem(&g_p.dummy_mem);
@@ -841,6 +1037,7 @@ uint64_t vkp_enqueue(uint64_t serial, double period, uint64_t wait_value, const 
     { extern uint64_t vk_game_frame(void); memset(it, 0, sizeof *it); it->frame = vk_game_frame(); } it->serial = serial; it->period = period; it->wait_value = wait_value; it->flip = flip; it->t_enq = now_ns();
     it->native = native; it->frame_number = frame_number; it->submitted_tick = submitted_tick;
     it->capture_path = capture_path;
+    it->fg_slot = vkfg_frame_take();   // the depth and motion the replay built for this picture (-1: none)
     if (crop) { memcpy(it->crop, crop, sizeof it->crop); it->has_crop = 1; }
     uint64_t tk = ++g_p.in;
     WakeAllConditionVariable(&g_p.cv);

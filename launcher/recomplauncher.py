@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from . import VERSION, code_update, core, nup
-from .core import (DATA, DEFAULT_SETTINGS, EXE, LOG, MODULE, WINDOWS, InstallFinalizationError, InstallationLinksMissing,
+from .core import (DATA, DEFAULT_SETTINGS, EXE, LOG, MODULE, REPO, WINDOWS, InstallFinalizationError, InstallationLinksMissing,
                    LauncherError, Profiles, atomic_output, build_ids,
                    carry_saves, detect_installation, finish_session, install_fraction, installation, instance_lock,
                    install_workspace, json_bytes, launch, prepare_shaders, read_local,
@@ -92,6 +92,17 @@ def setup_tail(games):
         say(line[:200])
 
 
+def upscaler_files(game_dir):
+    """The FSR / DLSS files next to the game (a no-op when they are there; a failure is only said)."""
+    try:
+        from . import upscalers
+        result = upscalers.fetch(game_dir, lambda fraction, text: progress(0.99, text), kit=REPO)
+        for name, why in result["failed"]:
+            say(f"Upscaler file {name} not downloaded: {why}")
+    except Exception as error:
+        say(f"Upscaler files not downloaded: {error}")
+
+
 def shaders(game, profiles):
     if shader_preparation(game, profiles):
         return
@@ -108,7 +119,7 @@ def shaders(game, profiles):
 
 def prepare(args, game_dir, profiles):
     games = game_dir.parent
-    clang = None if args.compiler is None else args.compiler == "clang"
+    clang = args.compiler != "gcc"   # Clang unless --compiler=gcc (#62)
     info = build_info(game_dir)
     given = args.game or info.get("source")
     if not given:
@@ -215,7 +226,7 @@ def prepare(args, game_dir, profiles):
             else:
                 staged = stage_install(source, destination, install_dir=games, local=profiles.root, on_progress=step,
                                        from_nup=from_nup, on_extract=extracting, reuse_game=current if from_nup else None,
-                                       clang=bool(clang))
+                                       clang=bool(clang), upscaler_files=True)
             if from_nup and nup.game_fingerprint(source) != source_info["nup_base"]:
                 raise LauncherError("The NUP changed during installation. Choose it again and retry.")
             if resuming and current and current.saves.is_dir():
@@ -237,6 +248,7 @@ def prepare(args, game_dir, profiles):
             if isinstance(error, LauncherError):
                 setup_tail(games)
             raise
+    upscaler_files(game_dir)
     progress(1, "Ready to play")
     return 0
 
@@ -285,7 +297,7 @@ def find_quiver_game(game_dir, profiles):
     return detect_installation()
 
 
-def main(argv, *, open_liftoff=None):
+def main(argv, *, open_liftoff=None, quiver_compat=False):
     parser = argparse.ArgumentParser(prog="launcher", description="Set up or play Orbitals without opening Liftoff.")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--prepare", action="store_true", help="install from your own copy")
@@ -304,9 +316,10 @@ def main(argv, *, open_liftoff=None):
     data = args.data.resolve()
     local = data / "launcher"
     game_dir = data / "games" / "Orbitals"
-    # Quiver reads the same play manifest and passes these variables without the
-    # version variable that identifies RecompLauncher's own prepare/play protocol.
-    quiver = args.play and os.environ.get("RECOMPLAUNCHER") == "1" and not os.environ.get("RECOMPLAUNCHER_VERSION")
+    # Quiver can omit the play flag and the variables from the managed launch protocol.
+    quiver = args.play and (quiver_compat or (
+        os.environ.get("RECOMPLAUNCHER") == "1" and not os.environ.get("RECOMPLAUNCHER_VERSION")
+    ))
     try:
         with instance_lock(local), setup_logging(local):
             if os.path.lexists(game_dir.parent) and not stat.S_ISDIR(safe_entry(game_dir.parent).st_mode):

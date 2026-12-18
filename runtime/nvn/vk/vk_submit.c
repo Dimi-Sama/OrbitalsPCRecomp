@@ -17,7 +17,7 @@ typedef struct {
     VkCommandPool pool; VkCommandBuffer up, main;
     int up_used;
     int deferred; _Atomic int recorded;   // vk_defer.c records its commands; recorded: the recorder has ended its buffers (only then may it go to the queue)
-    uint64_t value, t_commit, t_submit;   // t_submit: handed to the queue (SWR_TRACE)
+    uint64_t value, t_commit, t_submit, t_q;   // t_submit: handed to the queue (SWR_TRACE); t_q: the same, always (research: latency)
     unsigned long long trace_commit;     // trace clock at the end of recording
     uint64_t take_seq;   // when it was taken for recording (vks_take_seq): vk_retire waits for every slot taken before it to be committed
     postq_t posts;   // of post_t; room reserved before a dispatch for its landings (vks_post_reserve)
@@ -67,7 +67,7 @@ static int slot_take(void) {
     for (;;) {
         for (int i = 0; i < NSLOT; i++) if (g_slot[i].state == S_FREE) {
             slot_t *s = &g_slot[i];
-            s->state = S_RECORDING; s->up_used = 0; s->value = 0; s->t_submit = 0; s->take_seq = atomic_fetch_add(&g_take_seq, 1) + 1; postq_reset(&s->posts); s->posts.esz = sizeof(post_t); s->deferred = 0; atomic_store(&s->recorded, 0);
+            s->state = S_RECORDING; s->up_used = 0; s->value = 0; s->t_submit = 0; s->t_q = 0; s->take_seq = atomic_fetch_add(&g_take_seq, 1) + 1; postq_reset(&s->posts); s->posts.esz = sizeof(post_t); s->deferred = 0; atomic_store(&s->recorded, 0);
             { VTR0();
               vkResetCommandPool(g_vk.dev, s->pool, g_vk.cb_keep ? 0 : VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT);
               VTR1("vkResetCommandPool"); }   // kept, 32 pools held a frame's worth each in device memory: over 1 GB past our own count. g_vk.cb_keep (vk_dev.c) says where keeping wins
@@ -104,8 +104,11 @@ static void flush_locked(void) {
     AcquireSRWLockExclusive(&g_vk.qlock);
     if (vtr0_) for (int k = 0; k < n; k++)
         swr_trace_span("Vulkan commit to queue submit", batch[k]->trace_commit);
+    uint64_t tq0_ = now_ns();
     VkResult r = vkQueueSubmit2(g_vk.q, (uint32_t)n, si, VK_NULL_HANDLE);
+    uint64_t tq1_ = now_ns();
     ReleaseSRWLockExclusive(&g_vk.qlock);
+    { static int nl; if (tq1_ - tq0_ > 20000000ull && nl++ < 2000) VKLOG("long queue submit: %.1f ms for %d submissions (research)", (tq1_ - tq0_) / 1e6, n); }
     VTR1("vkQueueSubmit2");
     if (r != VK_SUCCESS) {
         VKRED("vkQueueSubmit2 failed (%d) for %d submissions up to %llu", r, n, (unsigned long long)last);
@@ -114,7 +117,7 @@ static void flush_locked(void) {
     }
     for (int k = 0; k < n; k++) {
         batch[k]->state = S_SUBMITTED;
-        batch[k]->t_submit = vtr0_;
+        batch[k]->t_submit = vtr0_; batch[k]->t_q = tq1_;
     }
     atomic_store(&g_vk.tl_submitted, last);
     atomic_fetch_add(&g_qsubs, 1);
@@ -134,6 +137,14 @@ static void post_run(post_t *p) {
 }
 
 // The completion thread: waits for the oldest submitted value, applies its effects in order, frees its slot; flushes submissions held back too long
+// research/xperf-phase5: where a submission's latency goes, summed per submission: commit -> queue submit (cq), queue submit -> completion seen (qd), effects (fx)
+static _Atomic uint64_t g_lat_n, g_lat_cq, g_lat_qd, g_lat_fx;
+void vks_latency_report(void) {
+    static uint64_t pn, pcq, pqd, pfx; uint64_t n = atomic_load(&g_lat_n), cq = atomic_load(&g_lat_cq), qd = atomic_load(&g_lat_qd), fx = atomic_load(&g_lat_fx);
+    if (n > pn) VKLOG("submission latency (research), last 5 s: %llu submissions; commit to queue %.2f ms, queue to completion seen %.2f ms, effects %.2f ms (means)",
+                      (unsigned long long)(n - pn), (cq - pcq) / 1e6 / (n - pn), (qd - pqd) / 1e6 / (n - pn), (fx - pfx) / 1e6 / (n - pn));
+    pn = n; pcq = cq; pqd = qd; pfx = fx;
+}
 static unsigned __stdcall completion_main(void *arg) {
     (void)arg;
     SetThreadDescription(GetCurrentThread(), L"vk completion");
@@ -171,8 +182,26 @@ static unsigned __stdcall completion_main(void *arg) {
             if (idx < 0) break;
             slot_t *s = &g_slot[idx];
             if (s->t_submit) swr_trace_span("submission from queue submit to completion seen", s->t_submit);
-            { VTR0();
-              for (size_t i = 0; i < s->posts.n && !atomic_load(&g_vk.lost); i++) post_run(&((post_t *)s->posts.v)[i]);
+            { VTR0(); uint64_t te0_ = now_ns();
+              struct { void *fn; int kind; uint64_t ns, n; } top_[8]; int ntop_ = 0;
+              for (size_t i = 0; i < s->posts.n && !atomic_load(&g_vk.lost); i++) {
+                  post_t *pp_ = &((post_t *)s->posts.v)[i]; uint64_t tp0_ = now_ns(); post_run(pp_); uint64_t dt_ = now_ns() - tp0_;
+                  void *key_ = pp_->kind == 3 ? (void *)pp_->fn : NULL; int j_ = 0;
+                  for (; j_ < ntop_; j_++) if (top_[j_].fn == key_ && top_[j_].kind == pp_->kind) break;
+                  if (j_ == ntop_ && ntop_ < 8) { top_[ntop_].fn = key_; top_[ntop_].kind = pp_->kind; top_[ntop_].ns = 0; top_[ntop_].n = 0; ntop_++; }
+                  if (j_ < ntop_) { top_[j_].ns += dt_; top_[j_].n++; } }
+              uint64_t te1_ = now_ns();
+              if (te1_ - te0_ > 20000000ull) for (int j_ = 0; j_ < ntop_; j_++) if (top_[j_].ns > 2000000ull) {   // research: which effect took the time
+                  extern int plat_addr_base(unsigned long long a, char *name, int n, unsigned long long *off); char nm_[64] = "-"; unsigned long long of_ = 0;
+                  if (top_[j_].fn) plat_addr_base((unsigned long long)(uintptr_t)top_[j_].fn, nm_, sizeof nm_, &of_);
+                  VKLOG("late completion effect (research): kind %d %s+%llx: %.1f ms in %llu", top_[j_].kind, nm_, of_, top_[j_].ns / 1e6, (unsigned long long)top_[j_].n); }
+              if (te1_ - te0_ > 20000000ull) { extern _Atomic uint64_t g_mirror_prep_ns, g_mirror_write_ns, g_mirror_bytes; static uint64_t pp_, pw_, pb_; uint64_t a_ = g_mirror_prep_ns, b_ = g_mirror_write_ns, c_ = g_mirror_bytes;
+                  VKLOG("late completion (research): texture mirrors since the last such line: unprotect %.1f ms, block-linear writes %.1f ms, %.1f MB", (a_ - pp_) / 1e6, (b_ - pw_) / 1e6, (c_ - pb_) / 1048576.0); pp_ = a_; pw_ = b_; pb_ = c_; }
+              { static int nl; if ((te1_ - te0_ > 20000000ull || (s->t_q && te0_ - s->t_q > 100000000ull)) && nl++ < 2000)   // research: where a late fence comes from
+                  VKLOG("late completion (research): value %llu, submitted %.1f ms after its commit, seen done %.1f ms after the submit, effects %.1f ms (%zu posts)",
+                        (unsigned long long)s->value, s->t_q && s->t_commit ? (s->t_q - s->t_commit) / 1e6 : -1.0, s->t_q ? (te0_ - s->t_q) / 1e6 : -1.0, (te1_ - te0_) / 1e6, s->posts.n); }
+              { atomic_fetch_add(&g_lat_n, 1); if (s->t_q && s->t_commit) atomic_fetch_add(&g_lat_cq, s->t_q - s->t_commit);
+                if (s->t_q) atomic_fetch_add(&g_lat_qd, te0_ - s->t_q); atomic_fetch_add(&g_lat_fx, te1_ - te0_); }
               VTR1("completion effects (write-backs, events)"); }
             if (atomic_load(&g_vk.lost)) break;
             AcquireSRWLockExclusive(&g_lk);
@@ -293,17 +322,22 @@ uint64_t vks_commit(void) {
 
 // Who waits for the GPU: time per call site, a line every 5 s (vk_tex.c vkt_log_stats)
 _Atomic uint64_t g_t_gpuwait;
-typedef struct { void *pc[3]; uint64_t ns, n; } wait_site;
+typedef struct { void *pc[3]; uint64_t ns, n, mx; } wait_site;
 static wait_site g_ws[16]; static SRWLOCK g_ws_lk = SRWLOCK_INIT;
 static void wait_note(uint64_t ns) {
     void *bt[6] = {0}; USHORT nb = RtlCaptureStackBackTrace(1, 6, bt, NULL); if (nb < 2) return;
     AcquireSRWLockExclusive(&g_ws_lk);
-    for (int i = 0; i < 16; i++) { wait_site *w = &g_ws[i]; if (!w->n || !memcmp(w->pc, bt + 1, sizeof w->pc)) { memcpy(w->pc, bt + 1, sizeof w->pc); w->ns += ns; w->n++; break; } }
+    for (int i = 0; i < 16; i++) { wait_site *w = &g_ws[i]; if (!w->n || !memcmp(w->pc, bt + 1, sizeof w->pc)) { memcpy(w->pc, bt + 1, sizeof w->pc); w->ns += ns; w->n++; if (ns > w->mx) w->mx = ns; break; } }
     ReleaseSRWLockExclusive(&g_ws_lk);
 }
 void vks_wait_report(void) {
     uintptr_t base = (uintptr_t)GetModuleHandleA(NULL); AcquireSRWLockExclusive(&g_ws_lk);
-    for (int i = 0; i < 16; i++) { wait_site *w = &g_ws[i]; if (w->n && w->ns > 20000000) VKLOG("GPU waits, last 5 s: %.0f ms in %llu waits from exe+%llx exe+%llx exe+%llx", w->ns / 1e6, (unsigned long long)w->n, (unsigned long long)((uintptr_t)w->pc[0] - base), (unsigned long long)((uintptr_t)w->pc[1] - base), (unsigned long long)((uintptr_t)w->pc[2] - base)); }
+    for (int i = 0; i < 16; i++) { wait_site *w = &g_ws[i]; if (w->n && w->ns > 20000000) {
+        // research/extreme-performance: each caller as module+offset (dladdr on Linux, where the exe base above is not the image's)
+        extern int plat_addr_base(unsigned long long a, char *name, int n, unsigned long long *off);
+        char nm[3][48]; unsigned long long of[3];
+        for (int k = 0; k < 3; k++) { of[k] = (unsigned long long)((uintptr_t)w->pc[k] - base); snprintf(nm[k], sizeof nm[k], "exe"); if (w->pc[k]) plat_addr_base((unsigned long long)(uintptr_t)w->pc[k], nm[k], sizeof nm[k], &of[k]); }
+        VKLOG("GPU waits, last 5 s: %.0f ms in %llu waits (longest %.0f ms) from %s+%llx %s+%llx %s+%llx", w->ns / 1e6, (unsigned long long)w->n, w->mx / 1e6, nm[0], of[0], nm[1], of[1], nm[2], of[2]); } }
     memset(g_ws, 0, sizeof g_ws); ReleaseSRWLockExclusive(&g_ws_lk);
 }
 int vks_wait(uint64_t fence, uint64_t timeout_ns) {

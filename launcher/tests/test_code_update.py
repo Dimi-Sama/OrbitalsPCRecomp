@@ -41,7 +41,8 @@ class CodeUpdateTest(unittest.TestCase):
 
     def stamp(self, **overrides):
         self.write_runtime(self.game.exe, "old")
-        inputs = sw.orbitals_inputs(self.game.exefs, self.game.romfs, [], core.WINDOWS, {"version": "gcc test"})
+        cc = overrides.pop("cc", None)   # the compiler whose options the module records ("zig" for Clang)
+        inputs = sw.orbitals_inputs(self.game.exefs, self.game.romfs, [], core.WINDOWS, {"version": "gcc test"}, cc=cc)
         inputs.update(overrides)
         fingerprint = build.digest(inputs)
         self.module.write_bytes((build.MODULE_MARKER + inputs["contract"] + "\0" +
@@ -106,9 +107,25 @@ class CodeUpdateTest(unittest.TestCase):
         self.stamp(contract="e" * 64)
         self.assertEqual(update.plan(self.game), update.RECOMPILE)
 
+    def test_a_clang_module_is_compared_with_the_options_of_the_compiler_that_built_it(self):
+        """Since #62 zig's Clang gets LLVM caps and GCC loses five passes: a module saved with the Clang options is current for a
+        kit whose compiler is not at hand, and one saved with GCC's options under a Clang driver is not."""
+        clang = {"driver": "zig-cc", "version": "Clang test"}
+        self.stamp(cc="zig", compiler=clang, compiler_environment=None)
+        self.assertIn("-rotation-max-header-size=0", self.recorded_flags())
+        self.assertEqual(update.plan(self.game), update.FAST)
+        self.stamp(compiler=clang, compiler_environment=None)
+        self.assertNotIn("-rotation-max-header-size=0", self.recorded_flags())
+        self.assertEqual(update.plan(self.game), update.RECOMPILE)
+        self.stamp()   # a GCC module keeps working as before
+        self.assertEqual(update.plan(self.game), update.FAST)
+
+    def recorded_flags(self):
+        return build.read_manifest(self.module)["inputs"]["options"]["compile"]
+
     @unittest.skipIf(core.WINDOWS, "Linux Clang builds")
     def test_native_clang_module_can_be_reused(self):
-        self.stamp(compiler={"driver": "zig-cc", "version": "Clang test"}, compiler_environment="test")
+        self.stamp(cc="zig", compiler={"driver": "zig-cc", "version": "Clang test"}, compiler_environment="test")
         with self.game.exe.open("ab") as stream:
             stream.write(b"\x000.1.7 1234567\x00")
         with patch.object(sw, "compiler_identity", side_effect=AssertionError("Quick update must not need a compiler")):
@@ -118,6 +135,8 @@ class CodeUpdateTest(unittest.TestCase):
     def test_cross_build_still_checks_the_cross_recipe(self):
         recipe = build.source_hash(("tools/steamdeck/cross/build.py",))
         options = sw.module_options("gcc", sw.DEFAULT_OPT, False, ())
+        # what tools/steamdeck/cross/build.py records: "gcc" without the GCC-only flags
+        options = options | {"compile": [flag for flag in options["compile"] if flag not in update.CROSS_DROPPED_FLAGS]}
         compiler = {"driver": "zig-cc", "version": "cross test"}
         self.stamp(compiler=compiler, options=options | {"cross_recipe": recipe})
         self.assertEqual(update.plan(self.game), update.FAST)

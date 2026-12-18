@@ -1,3 +1,5 @@
+import os
+os.environ.setdefault("LIFTOFF_NO_UPSCALER_FILES", "1")   # no test downloads the vendors' files
 # Orbitals PC Recomp, a work based on SwitchRecomp by MZ Labs. GNU AGPL v3.0 with the additional terms of NOTICE.txt (LICENSE.txt).
 """The launcher window itself: every page is built once, with no game installed and with a fixture installation.
 
@@ -190,6 +192,21 @@ class LauncherWindowTest(LauncherWindow):
         app.skip_shaders()
         self.assertIsNone(app.card())
 
+    def test_the_title_screen_offers_to_optimize_what_can_still_run_faster(self):
+        app = self.window()
+        app.skip_shaders()
+        status = {"available": True, "new": 3, "discovered_missing": 0, "compiled": 100, "level": None}
+        with patch.object(ui.core, "optimization_status", side_effect=lambda game: dict(status)):
+            self.assertEqual(app.card().title, "The game code can run faster")
+            app.skip_optimize()
+            self.assertIsNone(app.card())           # declined: not asked again for the same list
+            status["new"] = 4                       # the kit or a session brought more
+            self.assertEqual(app.card().title, "The game code can run faster")
+            with patch.object(app, "optimize_game") as run:
+                app.optimize_now()
+                run.assert_called_once_with(ask=False)   # no question: the installed module's own level and compiler
+        self.assertIsNone(app.card())
+
     def test_a_failed_long_job_is_a_card_with_its_retry(self):
         app = self.window()
         tried = []
@@ -234,9 +251,8 @@ class LauncherWindowTest(LauncherWindow):
         install = self.buttons(app.page)["Install"]
         self.assertTrue(install.instate(["!disabled"]))
         compiler = next(w for w in self.every(app.page) if w.winfo_class() == "TCombobox")
-        self.assertEqual(compiler.get(), "GCC")
-        self.assertEqual(tuple(compiler.cget("values")), ("GCC", "Clang"))
-        compiler.current(1)
+        self.assertEqual(compiler.get(), "Clang")
+        self.assertEqual(tuple(compiler.cget("values")), ("Clang", "GCC"))
         native = self.root / "game"
         build_fixture(native)
         with (native / core.EXE).open("ab") as image:
@@ -245,7 +261,7 @@ class LauncherWindowTest(LauncherWindow):
 
         go_on = threading.Event()
 
-        def setup(source, destination, *, from_nup, local, task, on_extract, on_progress, clang, reuse_game=None):
+        def setup(source, destination, *, from_nup, local, task, on_extract, on_progress, clang, reuse_game=None, upscaler_files=False):
             self.assertEqual(source, holder / "game")
             self.assertEqual(destination, app.install_target.resolve())
             self.assertFalse(from_nup)
@@ -292,9 +308,9 @@ class LauncherWindowTest(LauncherWindow):
         self.assertEqual(app.source(), archive)
         self.assertTrue(app.source_is_nup())
 
-        def setup(source, destination, *, from_nup, local, task, on_extract, on_progress, clang, reuse_game=None):
+        def setup(source, destination, *, from_nup, local, task, on_extract, on_progress, clang, reuse_game=None, upscaler_files=False):
             self.assertTrue(from_nup)
-            self.assertFalse(clang)
+            self.assertTrue(clang)   # the default (#62)
             on_extract(core.NupProgress("Extracting and verifying game data", 1, 2))
             while not task.stopped:
                 time.sleep(0.02)
@@ -439,7 +455,7 @@ class LauncherWindowTest(LauncherWindow):
         layout = self.row(app, "Button layout")
         motion = self.row(app, "Gyro")
         calibrate = self.row(app, "Calibrate on next gyro launch")
-        self.assertEqual((layout.get(), motion.get()), ("Nintendo", "Off"))
+        self.assertEqual((layout.get(), motion.get()), ("Automatic", "Off"))
         self.assertFalse(calibrate.on)
         layout.take("Xbox")
         self.assertEqual(motion.on, core.WINDOWS)
@@ -450,7 +466,7 @@ class LauncherWindowTest(LauncherWindow):
         first = app.profiles.active
         app.flush()
         app.profiles.create("Another player")
-        self.assertEqual(layout.get(), "Nintendo")
+        self.assertEqual(layout.get(), "Automatic")
         app.profiles.select(first)
         self.assertEqual(layout.get(), "Xbox")
         self.assertEqual(app.profiles.settings["gyro_calibrate"], core.WINDOWS)
@@ -474,7 +490,7 @@ class LauncherWindowTest(LauncherWindow):
         app.show("Graphics")
         aspect = self.row(app, "Aspect ratio")
         resolution = self.row(app, "TV resolution")
-        self.assertEqual(aspect.choices(), ["16:9", "21:9", "32:9"])
+        self.assertEqual(aspect.choices(), ["16:9", "16:10", "21:9", "32:9"])
         self.assertEqual(aspect.get(), "21:9")
         self.assertEqual(resolution.choices(), ["2560×1080 (ultrawide)", "3440×1440 (ultrawide)"])
 
@@ -493,6 +509,10 @@ class LauncherWindowTest(LauncherWindow):
         self.assertEqual(resolution.get(), "1440p")
         self.assertEqual(self.row(app, "Window size").get(), "1280x800")
         resolution.take("1080p (console)")
+        aspect.take("16:10")
+        self.assertEqual(resolution.choices(), ["1280×800", "1920×1200", "2560×1600"])
+        self.assertEqual(resolution.get(), "1920×1200")
+        self.assertEqual(self.row(app, "Window size").get(), "1280x800")
         aspect.take("32:9")
         self.assertEqual(resolution.get(), "3840×1080 (32:9)")
 

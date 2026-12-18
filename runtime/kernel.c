@@ -4,6 +4,14 @@
 /* HLE kernel: handles, objects, guest threads (1:1 with host threads), sync (events, mutex/condvar, address
    arbiter) and the SVCs games really call */
 #include "rt.h"
+#include "lan_link.h"
+#include <stdatomic.h>
+u64 plat_thread_cpu_of(void* host);
+#ifdef _WIN32
+#define TRY_PM_LOCK(m) TryAcquireSRWLockExclusive(&(m)->l)
+#else
+#define TRY_PM_LOCK(m) (pthread_mutex_trylock(&(m)->l)==0)
+#endif
 
 PMutex g_klock;
 static PMutex g_arb_lk;
@@ -81,18 +89,32 @@ static void waiter_add(KObj* o, KThread* t){
 static void waiter_del(KObj* o, KThread* t){
   for(int i=0;i<o->nwait;i++) if(o->waiters[i]==t){ o->waiters[i]=o->waiters[--o->nwait]; return; } }
 
-static void wake(KThread* t, int result){ t->woken=1; t->wait_result=result; pc_signal(&t->cv); }
+/* SWR_KSTATS=1 (research/extreme-performance): every 5 s, SVC counts and time per SVC number, how long threads waited
+   to take the kernel lock g_klock, and the wake latency (wake() until the woken thread runs again). Off: one load per SVC */
+int g_kstats=-1;
+static _Atomic u64 ks_n[256], ks_ns[256], ks_lock_n, ks_lock_wait_ns, ks_lock_contended, ks_wake_n, ks_wake_ns, ks_wake_max;
+static inline void klock_stat(PMutex* m){
+  if(g_kstats>0 && m==&g_klock){
+    if(TRY_PM_LOCK(m)){ atomic_fetch_add_explicit(&ks_lock_n,1,memory_order_relaxed); return; }
+    u64 t0=plat_ns(); pm_lock(m); u64 d=plat_ns()-t0;
+    atomic_fetch_add_explicit(&ks_lock_n,1,memory_order_relaxed); atomic_fetch_add_explicit(&ks_lock_contended,1,memory_order_relaxed);
+    atomic_fetch_add_explicit(&ks_lock_wait_ns,d,memory_order_relaxed); return; }
+  pm_lock(m); }
+static void wake(KThread* t, int result){ t->woken=1; t->wait_result=result; if(g_kstats>0) t->wake_ns=plat_ns(); pc_signal(&t->cv); }
 
 static void kobj_signal_nl(KObj* o){ for(int i=0;i<o->nwait;i++) wake(o->waiters[i],0); }
 
 void kobj_signal(KObj* o){ pm_lock(&g_klock); kobj_signal_nl(o); pm_unlock(&g_klock); }
 
 /* call with the lock held. 1 = woken, 0 = timeout */
+static void wake_lat(KThread* t){ if(g_kstats>0 && t->wake_ns){ u64 d=plat_ns()-t->wake_ns; t->wake_ns=0;
+  atomic_fetch_add_explicit(&ks_wake_n,1,memory_order_relaxed); atomic_fetch_add_explicit(&ks_wake_ns,d,memory_order_relaxed);
+  u64 m=atomic_load_explicit(&ks_wake_max,memory_order_relaxed); while(d>m && !atomic_compare_exchange_weak(&ks_wake_max,&m,d)){} } }
 static int sleep_nl(KThread* t, i64 timeout){
-  if(timeout<0){ while(!t->woken) pc_wait(&t->cv,&g_klock,-1); return 1; }
+  if(timeout<0){ while(!t->woken) pc_wait(&t->cv,&g_klock,-1); wake_lat(t); return 1; }
   u64 end=plat_ns()+(u64)timeout;
   while(!t->woken){ u64 now=plat_ns(); if(now>=end) return 0; pc_wait(&t->cv,&g_klock,(i64)(end-now)); }
-  return 1; }
+  wake_lat(t); return 1; }
 
 /* ============================================================ events */
 static int ev_sig(KObj* o){ return ((KEvent*)o)->signaled; }
@@ -147,7 +169,15 @@ static void thread_body(void* p){
 
 void kthread_start(KThread* t){
   t->state=1;
-  if(plat_thread(thread_body,t,(size_t)64<<20)) fatal("could not create a system thread");
+  size_t host_stack=(size_t)64<<20;
+  const char* setting=getenv("SWR_HOST_THREAD_STACK_MB");
+  if(setting && *setting){
+    char* end=NULL; unsigned long mb=strtoul(setting,&end,10);
+    if(*end || (mb!=64 && mb!=128 && mb!=256 && mb!=512))
+      fatal("SWR_HOST_THREAD_STACK_MB must be 64, 128, 256 or 512");
+    host_stack=(size_t)mb<<20;
+  }
+  if(plat_thread(thread_body,t,host_stack)) fatal("could not create a system thread");
 }
 
 /* the stall report samples a thread through its host handle for ~130 ms; a thread that exits in the meantime waits
@@ -157,7 +187,7 @@ static void host_lock(void){ while(__atomic_exchange_n(&g_host_lk,1,__ATOMIC_ACQ
 static void host_unlock(void){ __atomic_store_n(&g_host_lk,0,__ATOMIC_RELEASE); }
 
 void svc_exit_thread(KThread* t){
-  pm_lock(&g_klock); t->state=2; kobj_signal_nl(&t->o); pm_unlock(&g_klock);
+  klock_stat(&g_klock); t->state=2; kobj_signal_nl(&t->o); pm_unlock(&g_klock);
   host_lock(); plat_thread_forget(__atomic_exchange_n(&t->host,(void*)0,__ATOMIC_ACQ_REL)); host_unlock();
   LOGV("[thread %llu] exits\n",(unsigned long long)t->id);
   plat_thread_exit();
@@ -264,7 +294,7 @@ static void heal_note(const char* what, u64 addr, u32 v){
 
 static u32 svc_arbitrate_lock(KThread* t, u32 owner, u64 addr, u32 tag){
   if(addr&3) return R_BADADDR;
-  pm_lock(&g_klock);
+  klock_stat(&g_klock);
   u32 v=__atomic_load_n(U32(addr),__ATOMIC_SEQ_CST);
   if(v!=(owner|HANDLE_WAIT)){ pm_unlock(&g_klock); return 0; }
   if(owner_is_stale_nl(v,addr)){
@@ -278,10 +308,10 @@ static u32 svc_arbitrate_lock(KThread* t, u32 owner, u64 addr, u32 tag){
 
 static u32 svc_arbitrate_unlock(u64 addr){
   if(addr&3) return R_BADADDR;
-  pm_lock(&g_klock); unlock_nl(addr); pm_unlock(&g_klock); return 0; }
+  klock_stat(&g_klock); unlock_nl(addr); pm_unlock(&g_klock); return 0; }
 
 static u32 svc_wait_cv(KThread* t, u64 maddr, u64 key, u32 tag, i64 timeout){
-  pm_lock(&g_klock);
+  klock_stat(&g_klock);
   /* Publish the waiter before a guest can acquire the released mutex. */
   if(timeout!=0) __atomic_store_n(U32(key),1,__ATOMIC_SEQ_CST);
   unlock_nl(maddr);
@@ -297,7 +327,7 @@ static u32 svc_wait_cv(KThread* t, u64 maddr, u64 key, u32 tag, i64 timeout){
 static void arb_note(u8 op, KThread* t, u64 addr, u32 type, i32 value, i64 arg, u32 res, i32 before, int waiters);
 
 static u32 svc_signal_cv(KThread* caller, u64 key, i32 count){
-  pm_lock(&g_klock);
+  klock_stat(&g_klock);
   int n=0;
   while(count<=0 || n<count){
     KThread* w=wl_best(3,key); if(!w) break;
@@ -317,7 +347,7 @@ static u32 svc_signal_cv(KThread* caller, u64 key, i32 count){
 /* per frame sweep for mutex waiters stuck behind a bogus owner, or whose waiters bit got cleared (then the owner
    unlocks without calling us) */
 void kernel_heal_mutexes(void){
-  pm_lock(&g_klock);
+  klock_stat(&g_klock);
   for(int guard=0; guard<64; guard++){
     int changed=0;
     for(KThread* w=g_mwait; w; w=w->next_waiter){
@@ -379,7 +409,7 @@ static void arb_note(u8 op, KThread* t, u64 addr, u32 type, i32 value, i64 arg, 
 
 static u32 svc_wait_addr(KThread* t, u64 addr, u32 type, i32 value, i64 timeout){
   if(addr&3) return R_BADADDR;
-  pm_lock(&g_klock);
+  klock_stat(&g_klock);
   i32* p=(i32*)GP(addr);
   i32 cur=__atomic_load_n(p,__ATOMIC_SEQ_CST);
   switch(type){
@@ -403,7 +433,7 @@ static void wake_addr_nl(u64 addr, i32 count){
 static u32 svc_signal_addr(u64 addr, u32 type, i32 value, i32 count){
   if(addr&3) return R_BADADDR;
   { static int said[3]; if(type<3 && !said[type]){ said[type]=1; LOG("kernel: SignalToAddress type %u in use\n",type); } }
-  pm_lock(&g_klock);
+  klock_stat(&g_klock);
   i32* p=(i32*)GP(addr);
   if(type==1){ i32 exp=value; if(!__atomic_compare_exchange_n(p,&exp,value+1,0,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST)){ pm_unlock(&g_klock); return R_BADSTATE; } }
   else if(type==2){
@@ -426,7 +456,7 @@ static u32 svc_wait_sync(KThread* t, u64 hptr, u32 n, i64 timeout, u32* out_idx)
   if(n>64) return R_OUTOFRANGE;
   KObj* objs[64]; u32 hs[64];
   for(u32 i=0;i<n;i++) hs[i]=gr32(hptr+i*4);
-  pm_lock(&g_klock);
+  klock_stat(&g_klock);
   for(u32 i=0;i<n;i++){ objs[i]=h_get_nl(hs[i]); if(!objs[i] || !objs[i]->is_signaled){ pm_unlock(&g_klock); if(!objs[i]){ static u32 nw; if(nw++<20 || !(nw&0xFFFF)) WARN("WaitSynchronization: invalid handle %x (%u times)\n",hs[i],nw); } return R_BADHANDLE; } }
   if(t->cancel){ t->cancel=0; pm_unlock(&g_klock); return R_CANCELLED; }
   u64 end= timeout<0? 0 : plat_ns()+(u64)timeout;
@@ -655,6 +685,11 @@ static void controller_support(CPU* c, u64 info, u64 arg){
   }
   int first=__atomic_load_n(&g_pad1_connected,__ATOMIC_ACQUIRE);
   int second=__atomic_load_n(&g_pad2_connected,__ATOMIC_ACQUIRE);
+  if(min>=2 && first && !second){   /* co-op asked with one gamepad: the keyboard and mouse join as player 2 instead of the applet cancelling forever (idea from Starfall) */
+    backend_ini("keyboard_player","2");
+    second=1;
+    LOG("hid: %d players asked with one gamepad: keyboard and mouse are player 2 now (F10 > Keyboard player)\n",min);
+  }
   u32 selected=second && !first ? 1u : hid_primary_npad();
   int count=first && second && selected!=0x20u && max>=2 ? 2 : 1;
   int ok=count>=min;
@@ -893,22 +928,47 @@ extern KShmem* kshmem_new(u64 size, const char* name);
 static void swr_svc_(CPU* c, u32 imm);
 
 void swr_svc(CPU* c, u32 imm){
+  /* Cooperate before entering the kernel, never under a service lock. */
+  lan_guest_checkpoint();
   u64 a0=c->x[0],a1=c->x[1],a2=c->x[2];
   u64 a3=c->x[3];
   /* SWR_TRACE_WAITS=<s0>-<s1>: every wait of the game (SleepThread, WaitSynchronization, WaitProcessWideKeyAtomic,
      WaitForAddress) that lasted 50 ms or more and ended between s0 and s1 seconds of the run: thread, svc, duration,
      timeout asked, return address in the game, first handle / address. To see what a stall waits for */
-  static int tw=-1; static double tw0, tw1; static u64 tw_base;
-  if(tw<0){ const char* e=getenv("SWR_TRACE_WAITS"); tw=0; if(e && sscanf(e,"%lf-%lf",&tw0,&tw1)==2){ tw=1; tw_base=plat_ns(); } }
+  /* SWR_TRACE_WAITS_MIN_US: the shortest wait logged (50 ms by default) */
+  static int tw=-1; static double tw0, tw1; static u64 tw_base, tw_min=50000000ull;
+  if(tw<0){ const char* e=getenv("SWR_TRACE_WAITS"); tw=0; if(e && sscanf(e,"%lf-%lf",&tw0,&tw1)==2){ tw=1; tw_base=plat_ns(); }
+    const char* m=getenv("SWR_TRACE_WAITS_MIN_US"); if(m && atoi(m)>0) tw_min=(u64)atoi(m)*1000ull; }
   int timed= tw && (imm==0x0B || imm==0x18 || imm==0x1C || imm==0x34);
   u64 tw_t0= timed? plat_ns() : 0; u64 lr0=c->x[30];
+  if(g_kstats<0){ const char* k=getenv("SWR_KSTATS"); g_kstats= k && *k=='1'; }
+  u64 ks_t0= g_kstats>0? plat_ns() : 0;
   swr_svc_(c,imm);
+  if(g_kstats>0){ u64 now=plat_ns(); atomic_fetch_add_explicit(&ks_n[imm&255],1,memory_order_relaxed); atomic_fetch_add_explicit(&ks_ns[imm&255],now-ks_t0,memory_order_relaxed);
+    static _Atomic u64 last; u64 l=atomic_load_explicit(&last,memory_order_relaxed);
+    if(!l){ atomic_compare_exchange_strong(&last,&l,now); }
+    else if(now-l>=5000000000ull && atomic_compare_exchange_strong(&last,&l,now)){
+      char b[1400]; int o=0; double sec=(now-l)/1e9;
+      for(int k=0;k<256;k++){ u64 n=atomic_exchange(&ks_n[k],0), ns=atomic_exchange(&ks_ns[k],0); if(n && o<(int)sizeof b-80) o+=snprintf(b+o,sizeof b-o," %02x:%.0f/s %.2fms/s",k,n/sec,ns/1e6/sec); }
+      u64 ln=atomic_exchange(&ks_lock_n,0), lc=atomic_exchange(&ks_lock_contended,0), lw=atomic_exchange(&ks_lock_wait_ns,0);
+      u64 wn=atomic_exchange(&ks_wake_n,0), wns=atomic_exchange(&ks_wake_ns,0), wm=atomic_exchange(&ks_wake_max,0);
+      LOG("kstats: svc (count/s, time in svc ms/s):%s\n",b);
+      { /* CPU of each guest thread over the window: the busiest ones */
+        static u64 prev[256]; static u64 pid[256]; char tb[900]; int to=0; struct { double pct; u64 id; } top[256]; int nt=0;
+        host_lock(); for(int k=0;k<g_nthreads && k<256;k++){ KThread* th=g_threads[k]; if(!th || !th->host) continue; u64 ns=0;
+          ns=plat_thread_cpu_of(th->host);
+          if(pid[k]==th->id && prev[k] && ns>=prev[k]){ top[nt].pct=(ns-prev[k])/1e7/sec; top[nt].id=th->id; nt++; }
+          prev[k]=ns; pid[k]=th->id; } host_unlock();
+        for(int a=0;a<nt;a++) for(int b=a+1;b<nt;b++) if(top[b].pct>top[a].pct){ typeof(top[0]) x=top[a]; top[a]=top[b]; top[b]=x; }
+        for(int a=0;a<nt && a<16;a++) to+=snprintf(tb+to,sizeof tb-to," %llu:%.0f%%",(unsigned long long)top[a].id,top[a].pct);
+        if(nt) LOG("kstats: guest threads CPU (%% of a core):%s\n",tb); }
+      LOG("kstats: kernel lock %.0f/s, contended %.0f/s, %.3f ms/s waited; wakes %.0f/s, latency avg %.1f us, max %.1f us\n",ln/sec,lc/sec,lw/1e6/sec,wn/sec,wn? wns/1e3/wn : 0.0,wm/1e3); } }
   if(timed){ u64 now=plat_ns(), d=now-tw_t0; double s=(now-tw_base)/1e9;
-    if(d>=50000000ull && s>=tw0 && s<=tw1){ KThread* tt=kthread_cur();
+    if(d>=tw_min && s>=tw0 && s<=tw1){ KThread* tt=kthread_cur();
       i64 to= imm==0x0B? (i64)a0 : (i64)a3;
       u64 what= imm==0x18? (a2>=1 && a1>=AS_BASE && a1<AS_SIZE ? gr32(a1) : 0) : imm==0x1C? a1 : imm==0x34? a0 : 0;
-      LOG("wait: thread %llu svc 0x%x %.1f ms (timeout %lld ms) lr %llx %s %llx res %x\n",(unsigned long long)(tt? tt->id : 0),imm,d/1e6,
-          to<0? -1 : (long long)(to/1000000),(unsigned long long)lr0,imm==0x18? "handle" : imm==0x1C? "key" : imm==0x34? "addr" : "-",(unsigned long long)what,(u32)c->x[0]); } }
+      LOG("wait: thread %llu svc 0x%x %.3f ms ending at %.4f s (timeout %lld us) lr %llx %s %llx res %x\n",(unsigned long long)(tt? tt->id : 0),imm,d/1e6,s,
+          to<0? -1 : (long long)(to/1000),(unsigned long long)lr0,imm==0x18? "handle" : imm==0x1C? "key" : imm==0x34? "addr" : "-",(unsigned long long)what,(u32)c->x[0]); } }
   { KThread* t=kthread_cur(); if(t){ u32 k=t->svc_hist_n;
       if(k && t->svc_hist[(k-1)%24].imm==imm && t->svc_hist[(k-1)%24].lr==c->x[30]) t->svc_hist[(k-1)%24].n++;
       else { typeof(&t->svc_hist[0]) h=&t->svc_hist[k%24]; h->imm=imm; h->lr=c->x[30]; h->a[0]=a0; h->a[1]=a1; h->a[2]=a2; h->a[3]=a3; h->n=1; t->svc_hist_n=k+1;
@@ -973,7 +1033,7 @@ static void swr_svc_(CPU* c, u32 imm){
   case 0x10: x[0]=(u32)(t? t->core : 0); return;
   case 0x11: { KEvent* e=(KEvent*)h_get_type((u32)x[0],KO_EVENT); if(!e){ x[0]=R_BADHANDLE; return; } kevent_signal(e); x[0]=0; return; }
   case 0x12: case 0x17: { KObj* o=h_get((u32)x[0]); if(!o){ x[0]=R_BADHANDLE; return; }
-    if(o->type==KO_EVENT){ KEvent* e=(KEvent*)o; pm_lock(&g_klock); int was=e->signaled; e->signaled=0; pm_unlock(&g_klock);
+    if(o->type==KO_EVENT){ KEvent* e=(KEvent*)o; klock_stat(&g_klock); int was=e->signaled; e->signaled=0; pm_unlock(&g_klock);
       x[0]= (imm==0x17 && !was)? R_BADSTATE : 0; return; }
     x[0]=0; return; }
   case 0x13: x[0]=svc_map_shm((u32)x[0],x[1],x[2],(u32)x[3]); return;
@@ -983,7 +1043,7 @@ static void swr_svc_(CPU* c, u32 imm){
   case 0x16: x[0]=((u32)x[0]==H_CUR_THREAD||(u32)x[0]==H_CUR_PROC)? 0 : (u32)h_close((u32)x[0]); return;
   case 0x18: { u32 idx=0; u32 r=svc_wait_sync(t,x[1],(u32)x[2],(i64)x[3],&idx); x[0]=r; x[1]=idx; return; }
   case 0x19: { KThread* n=(KThread*)h_get_type((u32)x[0],KO_THREAD); if(!n){ x[0]=R_BADHANDLE; return; }
-    pm_lock(&g_klock); if(n->wait_kind==1) wake(n,R_CANCELLED); n->cancel=1; pm_unlock(&g_klock); x[0]=0; return; }
+    klock_stat(&g_klock); if(n->wait_kind==1) wake(n,R_CANCELLED); n->cancel=1; pm_unlock(&g_klock); x[0]=0; return; }
   case 0x1A: x[0]=svc_arbitrate_lock(t,(u32)x[0],x[1],(u32)x[2]); return;
   case 0x1B: x[0]=svc_arbitrate_unlock(x[0]); return;
   case 0x1C: x[0]=svc_wait_cv(t,x[0],x[1],(u32)x[2],(i64)x[3]); return;
@@ -1033,7 +1093,7 @@ static void swr_svc_(CPU* c, u32 imm){
     memcpy(p+31*8,&n->cpu.x[31],8); memcpy(p+32*8,&n->cpu.pc,8); memcpy(p+0x110,n->cpu.v,0x200); x[0]=0; return; }
   case 0x34: { u64 a=x[0]; i32 b=(a&3)? 0 : (i32)gr32(a); arb_note('w',t,a,(u32)x[1],(i32)(u32)x[2],(i64)x[3],0,b,0);
     x[0]=svc_wait_addr(t,a,(u32)x[1],(i32)(u32)x[2],(i64)x[3]); arb_note('W',t,a,(u32)x[1],(i32)(u32)x[2],(i64)x[3],(u32)x[0],b,0); return; }
-  case 0x35: { u64 a=x[0]; i32 b=(a&3)? 0 : (i32)gr32(a); pm_lock(&g_klock); int nw=wl_count(4,a); pm_unlock(&g_klock);
+  case 0x35: { u64 a=x[0]; i32 b=(a&3)? 0 : (i32)gr32(a); klock_stat(&g_klock); int nw=wl_count(4,a); pm_unlock(&g_klock);
     x[0]=svc_signal_addr(a,(u32)x[1],(i32)(u32)x[2],(i32)(u32)x[3]); arb_note('S',t,a,(u32)x[1],(i32)(u32)x[2],(i32)(u32)x[3],(u32)x[0],b,nw); return; }
   case 0x45: { KEvent* e=kevent_new("user event",0); u32 w=h_new(&e->o), r=h_new(&e->o); x[0]=0; x[1]=w; x[2]=r; return; }
   case 0x4B: { x[0]=R_NOTIMPL; return; }

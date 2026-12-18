@@ -153,7 +153,7 @@ def translate(pair_dirs, cache, work, chain, workers, xlate, dotnet):
     done, lock, errors = {}, threading.Lock(), []
 
     def run(i, sd, sc, n):
-        cmd = [sys.executable, '-B', os.path.join(HERE, 'nxs_live.py'), '--offline', '--dump', sd, '--cache', sc, '--jobs', '1', '--xlate', xlate, '--dotnet', dotnet]
+        cmd = [sys.executable, '-B', os.path.join(HERE, 'nxs_live.py'), '--offline', '--dump', sd, '--cache', sc, '--jobs', '1', '--batch', '192', '--xlate', xlate, '--dotnet', dotnet]
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                              creationflags=(0x00004000 if os.name == 'nt' else 0) | NO_WINDOW)   # below normal priority: the PC stays usable
         for line in p.stdout:

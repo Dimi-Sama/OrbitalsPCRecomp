@@ -7,6 +7,7 @@ cd /d "%~dp0"
 if /i "%~1"=="--play" if "%RECOMPLAUNCHER%"=="1" if not defined RECOMPLAUNCHER_VERSION goto liftoff
 if /i "%~1"=="--prepare" goto windowless
 if /i "%~1"=="--play" goto windowless
+if /i "%~1"=="--data" goto windowless
 :liftoff
 set "PYL="
 for %%C in ("py -3.14" "py -3.13" "py -3.12" "python") do (

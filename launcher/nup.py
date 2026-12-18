@@ -7,7 +7,9 @@ import re
 import shutil
 import stat
 import struct
+import threading
 import unicodedata
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -478,45 +480,100 @@ def extract_base(archive, destination, get_zstd, progress):
     extract_game(archive, destination, get_zstd, progress, with_update=False)
 
 
-def extract_game(archive, destination, get_zstd, progress, *, with_update=True, check_exefs=None):
+def extraction_workers():
+    """Files extracted side by side (#63). ORBITALS_NUP_WORKERS=1 keeps one file at a time. Each worker holds up to 128 MiB of
+    Zstandard history (MAX_WINDOW_LOG), hence the cap of 4."""
+    value = os.environ.get("ORBITALS_NUP_WORKERS", "")
+    if value.isdigit() and int(value) > 0:
+        return min(int(value), 16)
+    return max(1, min(4, os.cpu_count() or 1))
+
+
+class _Stopped(Exception):
+    """Another file failed or the extraction was stopped: this worker ends at its next block."""
+
+
+def extract_file(archive, destination, relative, extent, copy, zstd, report, stop):
+    """Write one verified file (or only verify it when copy is false), reading the archive with a stream of its own."""
+    decode_error = zstd.ZstdError if zstd is not None else ()
+    digest = hashlib.sha256()
+    size = 0
+    with archive.open("rb") as stream:
+        target = (destination / relative).open("xb") if copy else nullcontext()
+        with target as output:
+            try:
+                for block in file_blocks(stream, extent, zstd):
+                    if stop.is_set():
+                        raise _Stopped
+                    size += len(block)
+                    if size > extent.size:
+                        raise NupError("A NUP file exceeds its declared size.")
+                    digest.update(block)
+                    if output is not None:
+                        output.write(block)
+                    report(len(block))
+            except decode_error as error:
+                raise NupError(f"Invalid Zstandard data in NUP file {relative.as_posix()}.") from error
+    if size != extent.size or digest.digest() != extent.digest:
+        raise NupError(f"NUP file failed its size or SHA-256 check ({relative.as_posix()}).")
+
+
+def extract_game(archive, destination, get_zstd, progress, *, with_update=True, check_exefs=None, workers=None):
     """Write the verified game trees and return the installed game version."""
     with archive.open("rb") as stream:
         plan = install_plan(stream, with_update=with_update)
-        directories, entries = plan.directories, plan.entries
-        main = Path("exefs/main")
-        if check_exefs is not None:
-            # Validate the selected executable before unpacking the rest of the game.
-            entries = sorted(entries, key=lambda entry: not (entry[2] and entry[0] == main))
-        total = sum(entry.size for _, entry, _ in entries)
-        bytes_to_write = sum(entry.size for _, entry, copy in entries if copy)
-        if bytes_to_write > shutil.disk_usage(destination.parent).free:
-            raise NupError(f"Not enough disk space to extract the NUP ({bytes_to_write / 2**30:.1f} GiB needed).")
-        zstd = get_zstd() if any(entry.codec for _, entry, _ in entries) else None
-        decode_error = zstd.ZstdError if zstd is not None else ()
-        destination.mkdir()
-        for relative in directories:
-            (destination / relative).mkdir()
-        done = 0
+    directories, entries = plan.directories, plan.entries
+    main = Path("exefs/main")
+    total = sum(entry.size for _, entry, _ in entries)
+    bytes_to_write = sum(entry.size for _, entry, copy in entries if copy)
+    if bytes_to_write > shutil.disk_usage(destination.parent).free:
+        raise NupError(f"Not enough disk space to extract the NUP ({bytes_to_write / 2**30:.1f} GiB needed).")
+    zstd = get_zstd() if any(entry.codec for _, entry, _ in entries) else None
+    destination.mkdir()
+    for relative in directories:
+        (destination / relative).mkdir()
+
+    lock = threading.Lock()
+    stop = threading.Event()
+    done = 0
+
+    def report(count):
+        nonlocal done
+        with lock:
+            done += count
+
+    progress(0, total)
+    first = [entry for entry in entries if check_exefs is not None and entry[2] and entry[0] == main]
+    rest = [entry for entry in entries if not first or entry is not first[0]]
+    # Validate the selected executable alone, before unpacking the rest of the game.
+    for relative, extent, copy in first:
+        extract_file(archive, destination, relative, extent, copy, zstd, report, stop)
         progress(done, total)
-        for relative, extent, copy in entries:
-            digest = hashlib.sha256()
-            size = 0
-            target = (destination / relative).open("xb") if copy else nullcontext()
-            with target as output:
-                try:
-                    for block in file_blocks(stream, extent, zstd):
-                        size += len(block)
-                        if size > extent.size:
-                            raise NupError("A NUP file exceeds its declared size.")
-                        digest.update(block)
-                        if output is not None:
-                            output.write(block)
-                        done += len(block)
-                        progress(done, total)
-                except decode_error as error:
-                    raise NupError(f"Invalid Zstandard data in NUP file {relative.as_posix()}.") from error
-            if size != extent.size or digest.digest() != extent.digest:
-                raise NupError(f"NUP file failed its size or SHA-256 check ({relative.as_posix()}).")
-            if check_exefs is not None and copy and relative == main:
-                check_exefs(destination / "exefs")
+        check_exefs(destination / "exefs")
+    # The largest files first, so that no large one starts late and runs alone at the end.
+    rest.sort(key=lambda entry: -entry[1].stored)
+    count = workers or extraction_workers()
+    if count == 1:
+        for relative, extent, copy in rest:
+            extract_file(archive, destination, relative, extent, copy, zstd,
+                         lambda n: (report(n), progress(done, total)), stop)
+        return plan.version
+    with ThreadPoolExecutor(max_workers=count) as pool:
+        pending = {pool.submit(extract_file, archive, destination, relative, extent, copy, zstd, report, stop)
+                   for relative, extent, copy in rest}
+        try:
+            # Progress and the Stop button from this thread only; the workers count bytes.
+            while pending:
+                finished, pending = wait(pending, timeout=0.1, return_when=FIRST_EXCEPTION)
+                for future in finished:
+                    future.result()
+                with lock:
+                    current = done
+                progress(current, total)
+        except BaseException:
+            stop.set()
+            for future in pending:
+                future.cancel()
+            wait(pending)
+            raise
     return plan.version

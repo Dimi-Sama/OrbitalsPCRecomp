@@ -122,6 +122,18 @@ class GraphicsTest(unittest.TestCase):
                 self.assertEqual((amd_env["NXRT_VK_WB_BASE_DEVICE"], amd_env["NXRT_VK_NO_CONTRACT"]), ("1", "3"))
                 with self.assertRaises(core.LauncherError):
                     core.launch_options(game, run, self.root / "cache", session_settings | {"completion_wake": "1"})
+                # the 0.2 optimizations stay on by default: the runtime gets no override unless the player turns one off
+                self.assertFalse(session_settings["no_dcc"] or session_settings["pass_barrier_every"])
+                self.assertNotIn("NXRT_VK_DCC_LIST", env)
+                self.assertNotIn("NXRT_VK_PASS_BARRIER", env)
+                _, dcc_env = core.launch_options(game, run, self.root / "cache", session_settings | {"no_dcc": True})
+                self.assertEqual((dcc_env["NXRT_VK_DCC_LIST"], "NXRT_VK_PASS_BARRIER" in dcc_env), ("0", False))
+                _, barrier_env = core.launch_options(game, run, self.root / "cache", session_settings | {"pass_barrier_every": True})
+                self.assertEqual((barrier_env["NXRT_VK_PASS_BARRIER"], "NXRT_VK_DCC_LIST" in barrier_env), ("1", False))
+                with self.assertRaises(core.LauncherError):
+                    core.launch_options(game, run, self.root / "cache", session_settings | {"no_dcc": "1"})
+                with self.assertRaises(core.LauncherError):
+                    core.launch_options(game, run, self.root / "cache", session_settings | {"pass_barrier_every": 1})
                 overlay = run / core.DATA / "romfs_overlay" / graphics.ENGINE
                 self.assertEqual(overlay.read_text(encoding="utf-8"),
                                  f"[SystemSettings]\nr.SecondaryScreenPercentage.GameViewport={percent}\n")
@@ -191,6 +203,7 @@ class GraphicsTest(unittest.TestCase):
         for preset, resolution, expected in (
             ("High", "1080p (console)", []),
             ("High", "1440p", ["display_resolution=1440"]),
+            ("High", "1920×1200", ["display_resolution=1920x1200"]),
             ("High", "2560×1080 (ultrawide)", ["display_resolution=2560x1080"]),
             ("High", "3440×1440 (ultrawide)", ["display_resolution=3440x1440"]),
             ("Low", "1440p", []),

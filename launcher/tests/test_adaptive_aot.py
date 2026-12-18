@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from launcher import core
 from launcher.tests.test_launcher import build_fixture
@@ -16,6 +17,10 @@ class AdaptiveAotTest(unittest.TestCase):
         build_fixture(self.root / "game")
         self.game = core.installation(self.root / "game")
         self.profiles = core.Profiles(self.root / "launcher")
+        import switchrecomp   # the fixture is the supported build: keep the kit's real list out of these tests
+        (self.root / "no-kit-hints").mkdir()
+        old, switchrecomp.BUNDLED_HINTS = switchrecomp.BUNDLED_HINTS, str(self.root / "no-kit-hints")
+        self.addCleanup(setattr, switchrecomp, "BUNDLED_HINTS", old)
 
     def session(self):
         run = core.session_directory(self.game, self.profiles)
@@ -66,6 +71,39 @@ class AdaptiveAotTest(unittest.TestCase):
         (self.game.root / core.HINTS).write_text("8021f60\n", encoding="ascii")
         status = core.optimization_status(self.game)
         self.assertEqual((status["new"], status["discovered_missing"], status["available"]), (0, 0, False))
+
+    def test_the_kits_own_list_counts_and_is_tied_to_the_build(self):
+        import switchrecomp
+        manifest = self.game.root / "Orbitals_code.build.json"
+        from module_build import digest, manifest_path
+        inputs = {"hints": [0x8021f60]}
+        manifest.write_text(json.dumps({"schema": 1, "inputs": inputs, "fingerprint": digest(inputs)}), encoding="utf-8")
+        self.addCleanup(manifest.unlink, True)
+        if manifest_path(self.game.root / core.MODULE) != manifest:
+            self.skipTest("the manifest lives elsewhere")
+        (self.game.root / core.DISCOVERED).write_text("# key\n8021f60\n", encoding="ascii")
+        kit = self.root / "kit-hints"
+        kit.mkdir()
+        old, switchrecomp.BUNDLED_HINTS = switchrecomp.BUNDLED_HINTS, str(kit)
+        self.addCleanup(setattr, switchrecomp, "BUNDLED_HINTS", old)
+        self.assertEqual(core.kit_hints(self.game), set())
+        self.assertFalse(core.optimization_status(self.game)["available"])
+        (kit / ("main-%s.hints" % self.game.ids["main"][:32])).write_text("# numbers only\n8021f60\n8030000\n7000000\n", encoding="ascii")
+        (kit / ("main-%s.hints" % ("ab" * 16))).write_text("9000000\n", encoding="ascii")   # another build's list is not read
+        self.assertEqual(core.kit_hints(self.game), {0x8021f60, 0x8030000})
+        status = core.optimization_status(self.game)
+        self.assertEqual((status["recorded"], status["new"], status["available"]), (2, 1, True))
+
+    def test_a_build_reads_the_kits_list_for_its_main_module_only(self):
+        import switchrecomp
+        kit = self.root / "kit-build"
+        kit.mkdir()
+        (kit / ("main-%s.hints" % ("0f" * 16))).write_text("8030000\n", encoding="ascii")
+        old, switchrecomp.BUNDLED_HINTS = switchrecomp.BUNDLED_HINTS, str(kit)
+        self.addCleanup(setattr, switchrecomp, "BUNDLED_HINTS", old)
+        main = SimpleNamespace(name="main", build_id=bytes.fromhex("0f" * 16))
+        self.assertEqual(switchrecomp.bundled_hints([main]), [0x8030000])
+        self.assertEqual(switchrecomp.bundled_hints([SimpleNamespace(name="rtld", build_id=bytes.fromhex("0f" * 16))]), [])
 
 
 if __name__ == "__main__":

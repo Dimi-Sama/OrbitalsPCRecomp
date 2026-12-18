@@ -60,7 +60,7 @@ if not opus.exists() and (library / "libopus.a").exists():
 
 os.environ["S2R_EXTERNAL"] = str(local_tools / "external")
 os.environ["PATH"] = str(local_tools / "vulkan-bin") + os.pathsep + os.environ["PATH"]
-os.environ["ZIG_GLOBAL_CACHE_DIR"] = str(cross / "cache")
+os.environ["ZIG_GLOBAL_CACHE_DIR"] = os.environ.get("ORBITALS_ZIG_CACHE") or str(cross / "cache")   # ORBITALS_ZIG_CACHE: another disk for the cache
 os.chdir(project)
 sys.path[:0] = [str(project), str(project / "tools")]
 system_run = subprocess.run
@@ -122,6 +122,8 @@ else:
     if not (baseline / "module.c").is_file() or not all((baseline / name).is_file() for name in inputs["units"]):
         raise SystemExit(f"Saved code generation is incomplete: {baseline}")
     files = [str(baseline / name) for name in inputs.pop("units")]
+    _cflags = sw.module_cflags   # zig cc is Clang: leave out the GCC-only flags module_cflags adds for "gcc" at -O2
+    sw.module_cflags = lambda *a, **k: [f for f in _cflags(*a, **k) if f not in ("-fno-gcse", "-fno-tree-pre", "-fno-tree-vrp", "-fno-thread-jumps", "-fno-schedule-insns2")]
     compiler = {"driver": "zig-cc", "version": subprocess.check_output([zig, "version"], text=True).strip(),
                 "target": "x86_64-linux-gnu.2.34", "driver_sha256": sw.module_build.file_hash(zig)}
     inputs.update(options=sw.module_options("gcc", sw.DEFAULT_OPT, False, ()), compiler=compiler,
@@ -129,7 +131,7 @@ else:
     inputs["options"]["cross_recipe"] = sw.module_build.source_hash(("tools/steamdeck/cross/build.py",))
     files.append(sw.module_identity_file(str(generated), inputs))
     objs = sw.compile_all(files, "gcc", sw.DEFAULT_OPT, str(generated), False, settings.jobs,
-                          lambda s: print(s, flush=True), compiler=compiler)
+                          lambda s: print(s, flush=True), tuple(os.environ.get("MB_EXTRA", "").split()), compiler=compiler)   # MB_EXTRA: research flags (PGO), no object cache
     artifact = out / "Orbitals_code.so"
     sw.link_module(objs, "gcc", str(artifact), False, print)
     sw.module_build.write_json(sw.module_build.manifest_path(artifact),

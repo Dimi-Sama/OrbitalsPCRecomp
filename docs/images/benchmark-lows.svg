@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="494" viewBox="0 0 760 494" role="img" aria-labelledby="t d" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+<title id="t">1 % low frame rate</title>
+<desc id="d">FPS of the slowest 1 % of frames: fewer and shorter hitches. RTX 5070 Laptop co-op, unlimited, 540p: v0.1.7.5 29.5, v0.2.0 50.6, +71 %; Steam Deck co-op, unlimited, 15 W: v0.1.7.5 9.4, v0.2.0 14.6, +54 %; Steam Deck co-op, 30 FPS cap, 15 W: v0.1.7.5 9.3, v0.2.0 14.0, +51 %; Steam Deck Deep Matter Caves, 30 FPS cap, 15 W, 3 runs: v0.1.7.5 9.5, v0.2.0 17.4, +84 %.</desc>
+<rect x="0.5" y="0.5" width="759" height="493" rx="10" fill="#fcfcfb" stroke="#dedcd6"/>
+<text x="24" y="34" font-size="18" font-weight="600" fill="#0b0b0b">1 % low frame rate</text>
+<text x="24" y="54" font-size="12.5" fill="#52514e">FPS of the slowest 1 % of frames: fewer and shorter hitches</text>
+<rect x="24" y="68" width="12" height="12" rx="3" fill="#eb6834"/>
+<text x="42" y="78.5" font-size="12.5" fill="#0b0b0b">v0.1.7.5</text>
+<rect x="118" y="68" width="12" height="12" rx="3" fill="#2a78d6"/>
+<text x="136" y="78.5" font-size="12.5" fill="#0b0b0b">v0.2.0</text>
+<text x="736" y="78.5" font-size="12.5" fill="#52514e" text-anchor="end">change</text>
+<line x1="24.0" y1="90" x2="24.0" y2="418" stroke="#e9e8e3" stroke-width="1"/>
+<text x="24.0" y="432" font-size="11" fill="#52514e" text-anchor="middle">0</text>
+<line x1="95.7" y1="90" x2="95.7" y2="418" stroke="#e9e8e3" stroke-width="1"/>
+<text x="95.7" y="432" font-size="11" fill="#52514e" text-anchor="middle">10</text>
+<line x1="167.3" y1="90" x2="167.3" y2="418" stroke="#e9e8e3" stroke-width="1"/>
+<text x="167.3" y="432" font-size="11" fill="#52514e" text-anchor="middle">20</text>
+<line x1="239.0" y1="90" x2="239.0" y2="418" stroke="#e9e8e3" stroke-width="1"/>
+<text x="239.0" y="432" font-size="11" fill="#52514e" text-anchor="middle">30</text>
+<line x1="310.7" y1="90" x2="310.7" y2="418" stroke="#e9e8e3" stroke-width="1"/>
+<text x="310.7" y="432" font-size="11" fill="#52514e" text-anchor="middle">40</text>
+<line x1="382.3" y1="90" x2="382.3" y2="418" stroke="#e9e8e3" stroke-width="1"/>
+<text x="382.3" y="432" font-size="11" fill="#52514e" text-anchor="middle">50</text>
+<line x1="454.0" y1="90" x2="454.0" y2="418" stroke="#e9e8e3" stroke-width="1"/>
+<text x="454.0" y="432" font-size="11" fill="#52514e" text-anchor="middle">60</text>
+<text x="24" y="106" font-size="13" fill="#0b0b0b"><tspan font-weight="600">RTX 5070 Laptop</tspan><tspan fill="#52514e">&#160;&#160;· co-op, unlimited, 540p</tspan></text>
+<path d="M24.0,114.0 h207.4 a4,4 0 0 1 4,4 v12.0 a4,4 0 0 1 -4,4 h-207.4 z" fill="#eb6834"/>
+<text x="242.4" y="128.5" font-size="12.5" fill="#0b0b0b" font-variant-numeric="tabular-nums">29.5</text>
+<path d="M24.0,138.0 h358.6 a4,4 0 0 1 4,4 v12.0 a4,4 0 0 1 -4,4 h-358.6 z" fill="#2a78d6"/>
+<text x="393.6" y="152.5" font-size="12.5" fill="#0b0b0b" font-variant-numeric="tabular-nums">50.6</text>
+<text x="736" y="140" font-size="17" font-weight="700" fill="#0b0b0b" text-anchor="end">+71 %</text>
+<text x="24" y="190" font-size="13" fill="#0b0b0b"><tspan font-weight="600">Steam Deck</tspan><tspan fill="#52514e">&#160;&#160;· co-op, unlimited, 15 W</tspan></text>
+<path d="M24.0,198.0 h63.4 a4,4 0 0 1 4,4 v12.0 a4,4 0 0 1 -4,4 h-63.4 z" fill="#eb6834"/>
+<text x="98.4" y="212.5" font-size="12.5" fill="#0b0b0b" font-variant-numeric="tabular-nums">9.4</text>
+<path d="M24.0,222.0 h100.6 a4,4 0 0 1 4,4 v12.0 a4,4 0 0 1 -4,4 h-100.6 z" fill="#2a78d6"/>
+<text x="135.6" y="236.5" font-size="12.5" fill="#0b0b0b" font-variant-numeric="tabular-nums">14.6</text>
+<text x="736" y="224" font-size="17" font-weight="700" fill="#0b0b0b" text-anchor="end">+54 %</text>
+<text x="24" y="274" font-size="13" fill="#0b0b0b"><tspan font-weight="600">Steam Deck</tspan><tspan fill="#52514e">&#160;&#160;· co-op, 30 FPS cap, 15 W</tspan></text>
+<path d="M24.0,282.0 h62.7 a4,4 0 0 1 4,4 v12.0 a4,4 0 0 1 -4,4 h-62.7 z" fill="#eb6834"/>
+<text x="97.7" y="296.5" font-size="12.5" fill="#0b0b0b" font-variant-numeric="tabular-nums">9.3</text>
+<path d="M24.0,306.0 h96.3 a4,4 0 0 1 4,4 v12.0 a4,4 0 0 1 -4,4 h-96.3 z" fill="#2a78d6"/>
+<text x="131.3" y="320.5" font-size="12.5" fill="#0b0b0b" font-variant-numeric="tabular-nums">14.0</text>
+<text x="736" y="308" font-size="17" font-weight="700" fill="#0b0b0b" text-anchor="end">+51 %</text>
+<text x="24" y="358" font-size="13" fill="#0b0b0b"><tspan font-weight="600">Steam Deck</tspan><tspan fill="#52514e">&#160;&#160;· Deep Matter Caves, 30 FPS cap, 15 W, 3 runs</tspan></text>
+<path d="M24.0,366.0 h64.1 a4,4 0 0 1 4,4 v12.0 a4,4 0 0 1 -4,4 h-64.1 z" fill="#eb6834"/>
+<text x="99.1" y="380.5" font-size="12.5" fill="#0b0b0b" font-variant-numeric="tabular-nums">9.5</text>
+<path d="M24.0,390.0 h120.7 a4,4 0 0 1 4,4 v12.0 a4,4 0 0 1 -4,4 h-120.7 z" fill="#2a78d6"/>
+<text x="155.7" y="404.5" font-size="12.5" fill="#0b0b0b" font-variant-numeric="tabular-nums">17.4</text>
+<text x="736" y="392" font-size="17" font-weight="700" fill="#0b0b0b" text-anchor="end">+84 %</text>
+<text x="24" y="466" font-size="11.5" fill="#52514e">Same two-player scenes on both versions, installed from scratch, runs alternated. Higher is better. Game update 1.0.5.</text>
+<text x="24" y="482" font-size="11.5" fill="#52514e">The Deck runs at 15 W with automatic clocks. The laptop is an i7-14650HX at 540p internal 3D resolution.</text>
+</svg>

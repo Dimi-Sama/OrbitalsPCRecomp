@@ -44,7 +44,7 @@ static _Atomic(range_t *) g_blk[NBLK];
 static inline range_t *rg(int i) { return &atomic_load_explicit(&g_blk[i >> BLK_SHIFT], memory_order_acquire)[i & (BLK - 1)]; }
 static _Atomic int g_nr;
 static uintptr_t g_pg, g_shift;
-static _Atomic uint64_t g_now = 1;
+_Atomic uint64_t nvn_dirty_generation = 1;
 static _Atomic uint64_t g_faults, g_preps;
 static _Atomic uint64_t g_adds_total;
 static _Atomic int g_live, g_live_peak;   // number of registered pools and peak (for the memory readout line)
@@ -128,10 +128,10 @@ static range_t *find_span(uintptr_t a, size_t len) {
     return NULL;
 }
 static void stamp_page(range_t *r, uintptr_t p) {
-    atomic_store(&r->gen[p], atomic_fetch_add(&g_now, 1) + 1);
+    atomic_store(&r->gen[p], atomic_fetch_add(&nvn_dirty_generation, 1) + 1);
     // Publish completion after the generation: a checker may have cached "clean" using the incremented clock before the generation store. Both fault and host-write paths
     // must invalidate that cached clock, as the page stays writable until the next upload protects it again.
-    atomic_fetch_add(&g_now, 1);
+    atomic_fetch_add(&nvn_dirty_generation, 1);
 }
 // Called with pages that are still read-only and about to become writable (a write fault, or a host write about to happen): their content is
 // still the one from before the write. Signal-handler rules apply (atomics, memcpy, no lock, no allocation). vk_mem's lazy write-back shadows
@@ -283,7 +283,7 @@ static void protect_(const void *span, const void *addr, size_t len) {
             // once a later protect takes, such a page counts as written now and is tracked from there
             if (!mp(r->base + (run << g_shift), (i - run) << g_shift, PROT_READ))
                 for (uintptr_t k = run; k < i; k++) {
-                    if (atomic_load(&r->gen[k]) == UINT64_MAX) atomic_store(&r->gen[k], atomic_fetch_add(&g_now, 1) + 1);
+                    if (atomic_load(&r->gen[k]) == UINT64_MAX) atomic_store(&r->gen[k], atomic_fetch_add(&nvn_dirty_generation, 1) + 1);
                     atomic_store(&r->state[k], PG_PROT);
                 }
             else for (uintptr_t k = run; k < i; k++) { atomic_store(&r->gen[k], UINT64_MAX); atomic_store(&r->state[k], PG_NONE); }
@@ -293,7 +293,7 @@ static void protect_(const void *span, const void *addr, size_t len) {
     }
     pthread_mutex_unlock(&g_slot_mu);
 }
-uint64_t nvn_dirty_now(void) { return atomic_load(&g_now); }
+uint64_t nvn_dirty_now(void) { return atomic_load(&nvn_dirty_generation); }
 // Whether the host page holding addr is read-only for every tracked range that covers it (so any write to it reaches before_unprotect first).
 // A page being changed (BUSY) or writable in one of them is not
 int nvn_dirty_page_protected(const void *addr) {

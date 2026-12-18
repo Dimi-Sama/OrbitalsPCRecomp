@@ -3,6 +3,8 @@
 #include "vk_pipe.h"
 #include "vk_hmap.h"
 #include "vk_subgroups.h"
+#include <stdatomic.h>
+int vkc_int(const char *name, int def);
 #include <process.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -252,7 +254,7 @@ static VkPipeline gpl_part(const uint8_t key[32], VkGraphicsPipelineCreateInfo *
     const void *saved = ci->pNext; ci->pNext = &li; VkPipelineCreateFlags sf = ci->flags;
     ci->flags |= VK_PIPELINE_CREATE_LIBRARY_BIT_KHR | VK_PIPELINE_CREATE_RETAIN_LINK_TIME_OPTIMIZATION_INFO_BIT_EXT;
     VkPipeline p = VK_NULL_HANDLE;
-    VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, ci, NULL, &p);
+    vkpc_use_begin(); VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, ci, NULL, &p); vkpc_use_end();
     ci->pNext = saved; ci->flags = sf;
     if (r != VK_SUCCESS) { static int n; if (n++ < 8) VKRED("pipeline part %#x could not be made (%d): whole pipelines for it", what, r); p = VK_NULL_HANDLE; }
     AcquireSRWLockExclusive(&g_pl);
@@ -321,15 +323,42 @@ static VkPipeline gpl_link(const vkp_gkey *k, VkGraphicsPipelineCreateInfo *ci, 
     return p;
 }
 uint64_t vkp_gpl_stats(uint64_t *linked, uint64_t *failed, uint64_t *part_ns) { *linked = g_st_gpl_linked; *failed = g_st_gpl_failed; *part_ns = g_st_gpl_part_ns; return g_st_gpl_parts; }
-static __thread struct { vkp_gkey k; VkPipeline p; VkPipelineLayout l; int ok; } t_last;   // M6 phase B: consecutive draws often share their pipeline
+static __thread struct { vkp_gkey k; VkPipeline p; VkPipelineLayout l; int ok; } t_last;
+static __thread struct { uint64_t h; vkp_gkey k; VkPipeline p; VkPipelineLayout l; uint32_t gen; } t_pc[64];   // vkp_graphics' recent pipelines
+static _Atomic uint32_t g_pc_gen;   // M6 phase B: consecutive draws often share their pipeline
 static int pipe_stats_wanted(const vkp_gkey *k); static void pipe_stats_report(VkPipeline p, const vkp_gkey *k);   // NXRT_VK_PIPE_STATS, below
+uint64_t g_pk_n[4], g_pk_cyc;   // research: vkp_graphics calls answered by t_last, t_pc, the map, or made; cycles inside (NXRT_VK_PK_STATS=1)
+static VkPipeline vkp_graphics_(const vkp_gkey *k, VkPipelineLayout *layout);
 VkPipeline vkp_graphics(const vkp_gkey *k, VkPipelineLayout *layout) {
-    if (t_last.ok && !memcmp(&t_last.k, k, sizeof *k)) { *layout = t_last.l; return t_last.p; }
+    static int on = -1; if (on < 0) on = vkc_int("pk_stats", 0);
+    if (!on) return vkp_graphics_(k, layout);
+    uint64_t t0 = __builtin_ia32_rdtsc(); VkPipeline p = vkp_graphics_(k, layout); g_pk_cyc += __builtin_ia32_rdtsc() - t0; return p;
+}
+// research/extreme-performance: equal keys without comparing the unused vertex entries. Keys are zeroed before they are filled (vk_replay.c draw),
+// so beyond nattr / nbind both hold zeros, and the pipeline reads only attr[0..nattr) and bind[0..nbind) (vkp_graphics_ below): the same answer as a
+// whole-key memcmp, on ~150 bytes instead of ~560 (89 % of the calls are this compare, 4,400 a frame). NXRT_VK_PK_SHORT=0: whole compare
+static inline int key_eq(const vkp_gkey *a, const vkp_gkey *b) {
+    static int on = -1; if (on < 0) on = vkc_int("pk_short", 1);
+    if (!on) return !memcmp(a, b, sizeof *a);
+    if (memcmp(a, b, offsetof(vkp_gkey, attr))) return 0;   // (nattr, nbind included)
+    return !memcmp(a->attr, b->attr, a->nattr * sizeof a->attr[0]) && !memcmp(a->bind, b->bind, a->nbind * sizeof a->bind[0]);
+}
+static VkPipeline vkp_graphics_(const vkp_gkey *k, VkPipelineLayout *layout) {
+    if (t_last.ok && key_eq(&t_last.k, k)) { g_pk_n[0]++; *layout = t_last.l; return t_last.p; }
+    // research/extreme-performance: the pipelines a thread found recently, by the key's hash: one hash and one compare instead of the layout
+    // lookup, two map lookups (each hashing and comparing the ~550-byte key) and the lock. Pipelines are never taken out of g_gfx before
+    // vkpl_shutdown, which moves g_pc_gen on. NXRT_VK_PIPE_CACHE=0 turns it off
+    static int pc_on = -1; if (pc_on < 0) pc_on = vkc_int("pipe_cache", 1);
+    uint64_t ph = pc_on ? vk_hm_hash(k, sizeof *k) : 0; unsigned ps = (unsigned)(ph >> 7) & 63; uint32_t pg = atomic_load_explicit(&g_pc_gen, memory_order_relaxed);
+    if (pc_on && t_pc[ps].p && t_pc[ps].h == ph && t_pc[ps].gen == pg && key_eq(&t_pc[ps].k, k)) {
+        g_pk_n[1]++; *layout = t_pc[ps].l; t_last.k = *k; t_last.p = t_pc[ps].p; t_last.l = t_pc[ps].l; t_last.ok = 1; return t_pc[ps].p; }
     *layout = vkp_layout(k->sh);
     AcquireSRWLockShared(&g_pl); void *hit = vk_hm_get(&g_gfx, k); void *gl = hit ? vk_hm_get(&g_gpl_layouts, k) : NULL; ReleaseSRWLockShared(&g_pl);
     if (hit == PIPE_FAILED) return VK_NULL_HANDLE;
     if (gl) *layout = (VkPipelineLayout)gl;
-    if (hit) { t_last.k = *k; t_last.p = (VkPipeline)hit; t_last.l = *layout; t_last.ok = 1; return (VkPipeline)hit; }
+    if (hit) { g_pk_n[2]++; t_last.k = *k; t_last.p = (VkPipeline)hit; t_last.l = *layout; t_last.ok = 1;
+               if (pc_on) { t_pc[ps].h = ph; t_pc[ps].k = *k; t_pc[ps].p = (VkPipeline)hit; t_pc[ps].l = *layout; t_pc[ps].gen = pg; }
+               return (VkPipeline)hit; }
     uint64_t t0 = now_ns();
     VkPipelineShaderStageCreateInfo st[5]; uint32_t ns = 0;
     int mesh = k->sh[4] && k->sh[4]->mesh;   // no vertex input, input assembly or tessellation: those states may not be given
@@ -393,7 +422,7 @@ VkPipeline vkp_graphics(const vkp_gkey *k, VkPipelineLayout *layout) {
                  t_last.ok = 0; return q; }
         g_st_gpl_failed++;
     }
-    VkResult r = *layout ? vkCreateGraphicsPipelines(g_vk.dev, cap ? VK_NULL_HANDLE : g_vk.pcache, 1, &ci, NULL, &p) : VK_ERROR_INITIALIZATION_FAILED;
+    vkpc_use_begin(); VkResult r = *layout ? vkCreateGraphicsPipelines(g_vk.dev, cap ? VK_NULL_HANDLE : g_vk.pcache, 1, &ci, NULL, &p) : VK_ERROR_INITIALIZATION_FAILED; vkpc_use_end();
     if (cap && r == VK_SUCCESS) pipe_stats_report(p, k);
     note_time(t0);
     if (r != VK_SUCCESS) {
@@ -463,7 +492,7 @@ VkPipeline vkp_compute(const vks_shader *cs, VkPipelineLayout *layout) {
     VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, NULL, 0,
                                       {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, subgroup32 ? &g_vk.sg32 : NULL, 0, VK_SHADER_STAGE_COMPUTE_BIT, cs->mod, "main", NULL}, *layout, VK_NULL_HANDLE, -1};
     VkPipeline p = VK_NULL_HANDLE;
-    VkResult r = *layout ? vkCreateComputePipelines(g_vk.dev, g_vk.pcache, 1, &ci, NULL, &p) : VK_ERROR_INITIALIZATION_FAILED;
+    vkpc_use_begin(); VkResult r = *layout ? vkCreateComputePipelines(g_vk.dev, g_vk.pcache, 1, &ci, NULL, &p) : VK_ERROR_INITIALIZATION_FAILED; vkpc_use_end();
     note_time(t0);
     if (r != VK_SUCCESS) { g_st.failed++; VKRED("compute pipeline %s could not be created (%d): its dispatches are skipped", cs->key, r); put_first(&g_cs, &cs, VK_NULL_HANDLE); return VK_NULL_HANDLE; }
     VkPipeline q = put_first(&g_cs, &cs, p);
@@ -632,7 +661,7 @@ int vkpl_init(void) {
 }
 void vkpl_shutdown(void) {
     prewarm_stop();
-    t_last.ok = 0;
+    t_last.ok = 0; atomic_fetch_add(&g_pc_gen, 1);
     for (uint32_t i = 0; i < g_gfx.cap; i++) if (g_gfx.vals[i] && g_gfx.vals[i] != PIPE_FAILED) vkDestroyPipeline(g_vk.dev, (VkPipeline)g_gfx.vals[i], NULL);
     for (uint32_t i = 0; i < g_cs.cap; i++) if (g_cs.vals[i] && g_cs.vals[i] != PIPE_FAILED) vkDestroyPipeline(g_vk.dev, (VkPipeline)g_cs.vals[i], NULL);
     for (uint32_t i = 0; i < g_layouts.cap; i++) if (g_layouts.vals[i]) vkDestroyPipelineLayout(g_vk.dev, (VkPipelineLayout)g_layouts.vals[i], NULL);
