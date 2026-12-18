@@ -52,6 +52,7 @@ DEFAULT_SETTINGS = {
     "gyro_button": "Touchpad click", "gyro_button_mode": "Hold to pause", "gyro_calibrate": False,
     "sync_target_fence": False, "completion_wake": False, "fps_unlocked": False,
     "wb_base_device": False, "precise_fma": False,
+    "no_dcc": False, "pass_barrier_every": False,   # advanced, 0.2: undo two Vulkan optimizations that are on by default (NXRT_VK_DCC_LIST, NXRT_VK_PASS_BARRIER)
 }
 # The in-game FPS counter's corners, in the order of the runtime's SWR_FPS_COUNTER_CORNER (0 to 3) and its fps_counter_corner
 # the upscaling choices and their NXRT_VK_UPSCALE value: the first three are the present's spatial filters, the last two use the game's depth and
@@ -968,6 +969,11 @@ def launch_options(game, run, cache, settings):
         env["NXRT_VK_WB_BASE_DEVICE"] = "1"
     if settings["precise_fma"]:
         env["NXRT_VK_NO_CONTRACT"] = "3"
+    # 0.2 optimizations that are on by default; these switches undo them one by one (for a PC with a driver problem, and for A/B tests)
+    if settings["no_dcc"]:
+        env["NXRT_VK_DCC_LIST"] = "0"           # colour targets without their view-format list: no AMD colour compression (DCC) on them
+    if settings["pass_barrier_every"]:
+        env["NXRT_VK_PASS_BARRIER"] = "1"       # a barrier at every render pass, as before 0.2
     # Keep explicit A/B overrides while filtering other runtime variables from launcher sessions.
     for key in ("NXRT_VK_SHARED_VOLATILE", "NXRT_VK_SUBGROUP32", "NXRT_VK_SHADOW_LAZY",
                 "NXRT_VK_WARP_SYNC", "NXRT_VK_NO_CONTRACT", "NXRT_VK_WB_BASE_DEVICE", "NXRT_VK_CB_RELEASE",
@@ -1255,6 +1261,7 @@ def validate_settings(settings):
             or not isinstance(settings["vibration"], bool)
             or not isinstance(settings["sync_target_fence"], bool) or not isinstance(settings["completion_wake"], bool)
             or not isinstance(settings["wb_base_device"], bool) or not isinstance(settings["precise_fma"], bool)
+            or not isinstance(settings["no_dcc"], bool) or not isinstance(settings["pass_barrier_every"], bool)
             or not isinstance(settings["fps_unlocked"], bool)
             or not isinstance(settings["fps_counter"], bool) or settings["fps_counter_corner"] not in FPS_COUNTER_CORNERS
             or settings["mouse_camera"] is not None and type(settings["mouse_camera"]) is not bool

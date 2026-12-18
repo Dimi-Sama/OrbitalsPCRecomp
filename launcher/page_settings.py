@@ -275,6 +275,14 @@ class GeneralPage(SettingsPage):
         rows.switch("Precise multiply-add in shaders", describe="Test for lines or speckles on AMD graphics cards (precise_fma). "
                     "Shaders are built again, so the first minutes stutter. Off by default. "
                     "Applies the next time you start the game.", enabled=self.free, **self.setting("precise_fma"))
+        rows.switch("Turn off colour compression formats (DCC)", describe="Advanced (no_dcc). Since 0.2 the game's colour render targets "
+                    "declare their view formats, which keeps AMD's colour compression (DCC) on them and saves GPU time. Turn this on to go "
+                    "back to the old behaviour, for example if an AMD card shows new colour artifacts. Off by default. "
+                    "Applies the next time you start the game.", enabled=self.free, **self.setting("no_dcc"))
+        rows.switch("Barrier at every render pass", describe="Advanced (pass_barrier_every). Since 0.2 a render pass only gets a "
+                    "barrier when work was recorded since the last one. Turn this on to get a barrier at every pass, as before, "
+                    "for example if a driver shows missing or flickering effects. Off by default. "
+                    "Applies the next time you start the game.", enabled=self.free, **self.setting("pass_barrier_every"))
         rows.switch("Unlocked frame rate (benchmark)", describe="Measures how many frames your PC can make: no 60 FPS cap from the "
                     "runtime's display or the game's frame limit (fps_unlocked). The game's speed stays right, the picture can tear and the "
                     "frame rate varies. Not frame generation. Off by default; applies the next time you start the game.",
