@@ -6,7 +6,7 @@ The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
 The big update after v0.1.7: LAN co-op, a faster translation of the game's graphics, recompiled game code that builds quicker, controllers that follow the pad you hold, and experimental temporal upscaling and frame generation. **The game code has to be recompiled once** (Liftoff offers it; saves, settings and shader caches are kept). It supports game update 1.0.5 only. The release candidates that led here are listed below it.
 
-**Performance.** On an RTX 5070 Laptop (540p, unlocked) the same two-player scene runs at 55 FPS on 0.1.7.5 and 63 FPS now (p99 32.7 to 21.0 ms). The Steam Deck gains about 3 to 7 % in co-op. Textures are read straight into the staging buffer, shaders are prepared in larger batches, the Clang (Zig) compiler is the default for the game code, and game code optimization no longer needs a manual step (the kit ships the functions the interpreter reached on a co-op route; **Optimize now** is offered on the title screen).
+**Performance.** The same two-player co-op scenes, v0.1.7.5 against v0.2.0, each installed from scratch and run in turn: an RTX 5070 Laptop at 540p, frame rate unlocked, goes from 54.3 to 63.7 FPS (+17 %), with 1 % lows from 29.5 to 50.6 FPS (+71 %) and a 99th percentile frame time from 32.8 to 18.9 ms. The Steam Deck OLED at 15 W with automatic clocks goes from 22.0 to 28.5 FPS in unlimited co-op (+30 %), from 22.4 to 27.5 FPS under the game's 30 FPS cap (+23 %) and from 25.2 to 29.5 FPS in the Deep Matter Caves (+17 %, 1 % lows from 9.7 to 20.9 FPS). **The Steam Deck still dips below 30 FPS in heavy co-op scenes** (25 to 28 FPS in the hub route). Clang compiles the game code 40 % faster (761 s against 1,276 s), and the complete installation takes about the same time as v0.1.7.5 (24 min 51 s against 24 min 48 s on the laptop). Textures are read straight into the staging buffer, shaders are prepared in larger batches, the Clang (Zig) compiler is the default for the game code, and game code optimization no longer needs a manual step (the kit ships the functions the interpreter reached on a co-op route; **Optimize now** is offered on the title screen). Method, tables and conditions: [docs/PERFORMANCE_v0.2.0.md](docs/PERFORMANCE_v0.2.0.md).
 
 **Controllers.** Automatic button layout (default): the prompts follow player 1's pad (PlayStation, Xbox, Nintendo; the Steam Deck counts as Xbox) and a PlayStation or Xbox pad confirms with the bottom button. A more natural keyboard and mouse layout, the keyboard joins as player 2 when only one pad is connected, and hold L + R + Plus + Minus for 3 seconds to quit with a controller only.
 
@@ -21,6 +21,16 @@ The big update after v0.1.7: LAN co-op, a faster translation of the game's graph
 [Release notes](docs/RELEASE_NOTES_v0.2.0.md) · [Known issues](KNOWN_ISSUES.md)
 
 ## Release candidates of v0.2.0
+
+## v0.2.0-rc5 — Release Candidate
+
+Same as rc4 (below), plus the work of the performance campaign. **The game code has to be recompiled once** (an rc4 module is not compatible).
+
+- Graphics translation: texture copies are read from cached memory and only the changed part of a texture is sent again (the 0.4 to 0.6 s freezes of a co-op area loading on the Steam Deck); a map of committed pages replaces `VirtualQuery` on Linux; the pool table uses a reader/writer lock; shorter pipeline keys, per-thread pipeline caches, a larger staging queue; colour render targets declare their view formats (AMD keeps colour compression, DCC); a render pass only gets a barrier when work was recorded since the last one.
+- Recompiled game code: the guest's registers and condition flags live in C local variables within each function (+2 % FPS on the laptop, −5 % CPU on the Steam Deck); FRINT and 32-bit FCVT run inline. The translation to C caches its per-instruction analysis: 594 to 435 s for the game, byte-identical output.
+- Compilation: the number of compiler jobs leaves room for the recompiler's own memory (a 16 GB PC with 11 GB available gets 11 jobs, a 32 GB PC keeps 16), and a new compiler waits while less than 1.5 GB of RAM is available (`SWR_COMPILE_MEM_FLOOR_MB` sets the floor, 0 turns it off).
+- Launcher: two advanced switches in **Settings → General → Diagnostics**, **Turn off colour compression formats (DCC)** and **Barrier at every render pass**, undo the two Vulkan optimizations above one by one. Both are off by default.
+- Documentation: the benchmark of v0.1.7.5 against v0.2.0 ([docs/PERFORMANCE_v0.2.0.md](docs/PERFORMANCE_v0.2.0.md)), refreshed README, release notes and known issues.
 
 ## v0.2.0-rc4 — Release Candidate
 
