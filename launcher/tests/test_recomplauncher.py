@@ -300,6 +300,26 @@ class RecompLauncherTest(unittest.TestCase):
         self.assertEqual(old_save.read_bytes(), b"latest save")
         self.assertEqual(list(self.game.parent.glob(".orbitals-prepare-*")), [])
 
+    def test_every_manifest_setting_choice_is_accepted_by_the_launcher(self):
+        """The manifest is what RecompLauncher shows: each of its choices has to be a setting Liftoff knows with a value it accepts, so a
+        new Liftoff setting that the manifest names wrongly (or a renamed choice) fails here and not in the player's session."""
+        manifest = json.loads((core.REPO / "recomplauncher.json").read_text(encoding="utf-8"))
+        seen = set()
+        for row in manifest["settings"]:
+            for choice in row.get("choices", []):
+                for text in choice["args"]:
+                    key, value = managed.setting(text.removeprefix("--set="))
+                    core.validate_settings(core.DEFAULT_SETTINGS | {key: value})
+                    seen.add(key)
+            if row["id"] == "volume":
+                continue
+            self.assertTrue(row.get("choices"), row["id"])
+        # the 0.2 additions are reachable from RecompLauncher
+        for key in ("upscale_quality", "frame_generation", "fps_unlocked", "no_dcc", "pass_barrier_every", "button_layout"):
+            self.assertIn(key, seen)
+        upscale = next(row for row in manifest["settings"] if row["id"] == "upscale")
+        self.assertTrue({"--set=upscale=FSR temporal", "--set=upscale=DLSS"} <= {a for c in upscale["choices"] for a in c["args"]})
+
     def test_button_layout_manifest_choices_apply_to_both_frontends_for_one_session(self):
         self.prepare_fixture()
         with (self.game / core.EXE).open("ab") as exe:
