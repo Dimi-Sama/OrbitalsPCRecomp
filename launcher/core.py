@@ -858,9 +858,14 @@ def link_directory(target, source):
     if WINDOWS:
         cmd = Path(os.environ["SystemRoot"]) / "System32/cmd.exe"
         command = 'cmd.exe /D /V:OFF /C mklink /J "%ORBITALS_LINK%" "%ORBITALS_TARGET%"'
-        result = subprocess.run(command, executable=cmd, capture_output=True,
-                                creationflags=subprocess.CREATE_NO_WINDOW,
-                                env=os.environ | {"ORBITALS_LINK": str(target), "ORBITALS_TARGET": str(source)})
+        # No pipes for cmd to keep open. A local junction should be created immediately.
+        try:
+            result = subprocess.run(command, executable=cmd, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    creationflags=subprocess.CREATE_NO_WINDOW, timeout=10,
+                                    env=os.environ | {"ORBITALS_LINK": str(target), "ORBITALS_TARGET": str(source)})
+        except subprocess.TimeoutExpired as error:
+            raise LauncherError("Timed out creating a local junction. Try again on an NTFS volume.") from error
         if result.returncode:
             raise LauncherError("Cannot create a local junction. Use an NTFS volume.")
     else:

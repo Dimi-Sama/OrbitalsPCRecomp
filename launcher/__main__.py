@@ -63,16 +63,21 @@ def liftoff(argv=None):
 
 
 def main():
-    if sys.argv[1:2] == ["--issue11-test"]:
+    argv = sys.argv[1:]
+    if argv[:1] == ["--issue11-test"]:
         from .issue11_preview import main as issue11_preview
 
-        return issue11_preview(sys.argv[2:])
-    if sys.argv[1:2] in (["--prepare"], ["--play"]):
+        return issue11_preview(argv[1:])
+    managed_mode = "--prepare" in argv or "--play" in argv
+    quiver_compat = not managed_mode and any(arg == "--data" or arg.startswith("--data=") for arg in argv)
+    if managed_mode or quiver_compat:
         from .recomplauncher import main as managed
 
+        if quiver_compat:
+            argv.insert(0, "--play")
         if hasattr(sys.stdout, "reconfigure"):
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        return managed(sys.argv[1:], open_liftoff=liftoff)
+        return managed(argv, open_liftoff=liftoff, quiver_compat=quiver_compat)
     return liftoff()
 
 

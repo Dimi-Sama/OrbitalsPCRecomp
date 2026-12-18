@@ -138,6 +138,16 @@ class LocalStateTest(unittest.TestCase):
         self.native = self.root / "build with spaces"
         self.data = build_fixture(self.native)
 
+    @unittest.skipUnless(core.WINDOWS, "Windows junctions")
+    def test_junction_timeout_is_reported_without_waiting_on_pipes(self):
+        target = self.root / "link"
+        with patch.object(core.subprocess, "run", side_effect=subprocess.TimeoutExpired("mklink", 10)) as run:
+            with self.assertRaisesRegex(core.LauncherError, "Timed out creating a local junction"):
+                core.link_directory(target, self.data)
+        for stream in ("stdin", "stdout", "stderr"):
+            self.assertEqual(run.call_args.kwargs[stream], subprocess.DEVNULL)
+        self.assertEqual(run.call_args.kwargs["timeout"], 10)
+
     def test_move_reconnects_broken_links_without_touching_binaries(self):
         copy = build_fixture(self.root / "original copy")
         for name in ("exefs", "romfs"):

@@ -5,6 +5,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from launcher import VERSION, core, recomplauncher as managed
+from launcher.__main__ import main as launcher_main
 from launcher.tests.test_nup import package_archive
 from test_launcher import build_fixture
 os.environ.setdefault("LIFTOFF_NO_UPSCALER_FILES", "1")   # no test downloads the vendors' files
@@ -259,6 +261,30 @@ class RecompLauncherTest(unittest.TestCase):
             code, out = self.run_managed("--prepare", f"--game={self.source}")
         self.assertEqual(code, 1, out)
         self.assertIn("already open", out)
+
+    def test_quiver_can_play_with_data_and_settings_alone(self):
+        os.environ.pop("RECOMPLAUNCHER")
+        os.environ.pop("RECOMPLAUNCHER_VERSION")
+        game_dir = self.root / "Liftoff installation"
+        build_fixture(game_dir)
+        profiles = core.Profiles(self.local)
+        profiles.update(install=str(game_dir))
+        profiles.update_active(settings={"gfx_preset": "Low"})
+        run = self.local / "runs" / "test"
+        run.mkdir(parents=True)
+        (run / "Orbitals.log").write_text("Fixture", encoding="utf-8")
+        process = SimpleNamespace(wait=lambda: 0)
+
+        for data_args in (["--data", str(self.data)], [f"--data={self.data}"]):
+            with (self.subTest(data_args=data_args),
+                  patch.object(sys, "argv", ["launcher", *data_args, "--set=gfx_preset=High"]),
+                  patch.object(managed.code_update, "kit_differs", return_value=False),
+                  patch.object(managed, "launch", return_value=(process, run)) as launch):
+                self.assertEqual(launcher_main(), 0)
+                launch.assert_called_once()
+                self.assertEqual(launch.call_args.args[0].root, game_dir)
+                self.assertEqual(launch.call_args.kwargs["overrides"], {"gfx_preset": "High"})
+        self.assertEqual(core.Profiles(self.local).settings["gfx_preset"], "Low")
 
     def test_prepare_retries_a_transient_windows_directory_lock(self):
         real_rename = Path.rename

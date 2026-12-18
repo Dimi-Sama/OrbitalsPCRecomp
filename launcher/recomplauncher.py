@@ -297,7 +297,7 @@ def find_quiver_game(game_dir, profiles):
     return detect_installation()
 
 
-def main(argv, *, open_liftoff=None):
+def main(argv, *, open_liftoff=None, quiver_compat=False):
     parser = argparse.ArgumentParser(prog="launcher", description="Set up or play Orbitals without opening Liftoff.")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--prepare", action="store_true", help="install from your own copy")
@@ -316,9 +316,10 @@ def main(argv, *, open_liftoff=None):
     data = args.data.resolve()
     local = data / "launcher"
     game_dir = data / "games" / "Orbitals"
-    # Quiver reads the same play manifest and passes these variables without the
-    # version variable that identifies RecompLauncher's own prepare/play protocol.
-    quiver = args.play and os.environ.get("RECOMPLAUNCHER") == "1" and not os.environ.get("RECOMPLAUNCHER_VERSION")
+    # Quiver can omit the play flag and the variables from the managed launch protocol.
+    quiver = args.play and (quiver_compat or (
+        os.environ.get("RECOMPLAUNCHER") == "1" and not os.environ.get("RECOMPLAUNCHER_VERSION")
+    ))
     try:
         with instance_lock(local), setup_logging(local):
             if os.path.lexists(game_dir.parent) and not stat.S_ISDIR(safe_entry(game_dir.parent).st_mode):
