@@ -1,0 +1,47 @@
+name: Package v0.2.0 AppImage
+
+on:
+  push:
+    branches: [staging/appimage-v0.2.0-46f12c7]
+
+permissions:
+  contents: write
+
+jobs:
+  appimage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 46f12c74879ae2301413e2f90cf35468389dd925
+          persist-credentials: false
+      - name: Fetch and verify the Linux kit from the release draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir kit
+          gh release download v0.2.0 --repo "$GITHUB_REPOSITORY" \
+            --pattern OrbitalsPCRecomp-0.2.0-linux-x64.tar.gz --pattern SHA256SUMS.txt --dir kit
+          cd kit
+          grep '  OrbitalsPCRecomp-0.2.0-linux-x64.tar.gz$' SHA256SUMS.txt | sha256sum -c
+      - name: Build and verify the AppImage
+        run: |
+          set -euxo pipefail
+          kit=kit/OrbitalsPCRecomp-0.2.0-linux-x64.tar.gz
+          bash tools/release/make_appimage.sh "$kit" 0.2.0 "$RUNNER_TEMP/package" "$RUNNER_TEMP/appimage-cache"
+          image="$RUNNER_TEMP/package/OrbitalsPCRecomp-0.2.0-x86_64.AppImage"
+          mkdir "$RUNNER_TEMP/kit-check"
+          tar -xzf "$kit" --strip-components=1 -C "$RUNNER_TEMP/kit-check"
+          cd "$RUNNER_TEMP"
+          "$image" --appimage-extract >/dev/null
+          diff -qr kit-check squashfs-root/usr/kit
+          cmp kit-check/recomplauncher.json squashfs-root/recomplauncher.json
+          grep -Fx 46f12c74879a squashfs-root/usr/kit/COMMIT
+          APPIMAGE_EXTRACT_AND_RUN=1 XDG_DATA_HOME="$RUNNER_TEMP/isolated-data" xvfb-run -a "$image" --help
+          cd "$RUNNER_TEMP/package"
+          sha256sum OrbitalsPCRecomp-0.2.0-x86_64.AppImage > appimage.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v020-appimage
+          path: ${{ runner.temp }}/package/*
+          if-no-files-found: error
