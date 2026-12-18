@@ -25,6 +25,8 @@ Liftoff uses **SwitchRecomp by MZ Labs**. Each PC runs its own game and exchange
 
 ## Start LAN co-op in Liftoff
 
+LAN co-op starts from Liftoff only. RecompLauncher and Quiver start the game without a LAN session (their manifest has no LAN setting).
+
 Set up the full Orbitals 1.0.5 build in Liftoff on both PCs. If you have time, prepare shaders on each PC before starting the session.
 
 1. Select **LAN CO-OP** on both PCs. Choose **Host** on one and **Join** on the other.

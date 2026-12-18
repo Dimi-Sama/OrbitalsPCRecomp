@@ -3,7 +3,7 @@
 **Liftoff is a native PC port of *Orbitals* for Windows and Linux / Steam Deck, made by static recompilation.**
 Co-op space adventure, split screen, controllers, the game's own rendering — running natively on Vulkan, built on your PC from your own copy.
 
-**Experimental LAN co-op (Windows and Linux / SteamOS)** · [Build, connect two PCs and test the Smooth profile](docs/NATIVE_LAN.md). Each PC runs its own copy. Ordinary offline and local play keep LAN disabled.
+**Experimental LAN co-op (Windows and Linux / SteamOS)** · [Build, connect two PCs and test the Smooth profile](docs/NATIVE_LAN.md). Each PC runs its own copy. Start it from Liftoff's **LAN CO-OP** page: RecompLauncher and Quiver do not offer LAN. Ordinary offline and local play keep LAN disabled.
 
 **[v0.1.7.5 hotfix](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases/tag/v0.1.7.5)** · [Getting started](#getting-started) · [Release notes](docs/RELEASE_NOTES_v0.1.7.md) · [RecompLauncher and Quiver](#recomplauncher-and-quiver) · [Public releases](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases)
 
@@ -59,7 +59,7 @@ retry with the same source, destination and compiler to reuse the compiled game.
 - **Controllers follow your pad.** The prompts follow player 1's controller (PlayStation, Xbox, Nintendo). A more natural keyboard and mouse layout. Hold L + R + Plus + Minus for 3 seconds to quit with a controller.
 - **FSR temporal and DLSS (experimental).** Rebuild the picture from the game's depth and motion, with Quality / Balanced / Performance. Switch them live in F10. Setup downloads AMD's and NVIDIA's files from their own repositories, offers them when you pick FSR or DLSS without them, and builds FSR 4 for Linux on your PC. [Upscaling guide](docs/UPSCALING_AND_FRAME_GENERATION.md)
 - **Frame generation (experimental).** AMD or NVIDIA on Windows, Liftoff's own interpolation on any GPU. The FPS counter counts the pictures it shows.
-- **LAN co-op (experimental, Windows and Linux / SteamOS).** Lobby discovery, synchronised loading and story cutscenes, Smooth frame pacing. [Build, connect two PCs and test the Smooth profile](docs/NATIVE_LAN.md).
+- **LAN co-op (experimental, Windows and Linux / SteamOS).** Lobby discovery, synchronised loading and story cutscenes, Smooth frame pacing. It starts from Liftoff only, not from RecompLauncher or Quiver. [Build, connect two PCs and test the Smooth profile](docs/NATIVE_LAN.md).
 - **Linux and Steam Deck.** The F10 menu has the same rows as on Windows, FSR 4 is built on your PC from AMD's own library, Liftoff's own frame interpolation runs on any GPU, and the half-second freezes the Steam Deck had when a co-op area loaded are fixed.
 - **Two advanced switches.** **Settings → General → Diagnostics** can turn off the new colour compression formats (DCC) and the barrier-saving render passes, for a driver that dislikes them. Both are on by default.
 
@@ -316,7 +316,9 @@ a compatible module. The **Performance** preset uses 720p internal 3D, and **3D 
 **Prepare the shaders**. Easy Setup reuses an installed module when it is compatible. [RecompLauncher setup](launcher/README.md#external-launchers)
 
 **Quiver.** With a version that reads the kit's play manifest, **Play** opens Liftoff when setup is needed. Pick your compiler there.
-After setup, **Play** starts the selected installation. Both frontends can pass a controller layout for that session.
+After setup, **Play** starts the selected installation. Both frontends can pass a controller layout, the upscaler and a few graphics settings for that session.
+
+**LAN co-op is not available from RecompLauncher or Quiver.** Their manifest has no LAN setting and they start the game without a LAN session. Use Liftoff's **LAN CO-OP** page on both PCs ([guide](docs/NATIVE_LAN.md)).
 [Quiver setup](launcher/README.md#external-launchers)
 
 ## Status
@@ -329,7 +331,7 @@ After setup, **Play** starts the selected installation. Both frontends can pass 
 | 30 FPS, the game's own pacing | yes | yes | below 30 in heavy co-op scenes |
 | 60 FPS mode | **experimental** | **experimental** | not recommended |
 | FSR / DLSS temporal upscaling, frame generation | experimental | experimental (FSR, Liftoff's own interpolation) | experimental (FSR, Liftoff's own interpolation) |
-| LAN co-op between two PCs | experimental | experimental | experimental |
+| LAN co-op between two PCs (Liftoff only, not RecompLauncher or Quiver) | experimental | experimental | experimental |
 | Online play | no | no | no |
 
 Performance varies by scene, hardware and settings. In v0.2.0's scripted co-op scene an RTX 5070 Laptop runs at 63.7 FPS at 540p with the frame rate

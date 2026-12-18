@@ -12,7 +12,7 @@
 - **A flash when the second player gets a camera after a cutscene** with DLSS was addressed (the upscaler's history restarts on a camera cut) but is not confirmed on the reporter's PC.
 - **Heavy co-op scenes can fall below 60 FPS on fast CPUs** (about 5,900 draws and 15 to 18 ms of translation per frame measured on a 7800X3D with an RTX 5080). The translation thread, not the GPU, is the limit. A profile (`profile=1`) of such a scene would help.
 - The title screen card "The game code can run faster" can come back after the first compilation, until the interpreter has recorded more functions on your PC.
-- LAN co-op is experimental ([docs/NATIVE_LAN.md](docs/NATIVE_LAN.md)).
+- LAN co-op is experimental ([docs/NATIVE_LAN.md](docs/NATIVE_LAN.md)). **It starts only from Liftoff** (the **LAN CO-OP** page): RecompLauncher and Quiver start the game without LAN.
 
 Earlier open issues of v0.1.7 below still apply unless marked fixed.
 

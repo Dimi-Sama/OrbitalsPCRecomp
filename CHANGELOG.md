@@ -14,7 +14,7 @@ The big update after v0.1.7: LAN co-op, a faster translation of the game's graph
 
 **F10 menu on Linux** now has the same rows as Windows (frame rate, keyboard player, right stick, mouse sensitivity, vibration).
 
-**LAN co-op (experimental, Windows and Linux/SteamOS)**: lobby discovery, loading and story cutscene synchronisation, Smooth frame pacing, 16:10 output ([#67](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/67), PRs #70, #71, #72; thanks to MoHazemZ).
+**LAN co-op (experimental, Windows and Linux/SteamOS; started from Liftoff only, not from RecompLauncher or Quiver)**: lobby discovery, loading and story cutscene synchronisation, Smooth frame pacing, 16:10 output ([#67](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/67), PRs #70, #71, #72; thanks to MoHazemZ).
 
 **Fixes.** A skipped movie (Hold B) shows the full width again as soon as its frames stop ([#8](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/8)); on Intel's Windows driver pipeline cache saves wait for pipeline creation ([#65](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/65)); `scene_resolution` takes any height from 270 to 1080; the Linux crash report names the library and offset.
 
