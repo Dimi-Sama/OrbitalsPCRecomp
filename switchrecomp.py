@@ -396,6 +396,17 @@ def build_hints(recorded, mods, cache_path, say=lambda s: None):
     return prepare_analysis(recorded, mods, cache_path, say)[0]
 
 
+def release_analysis_tables(prog):
+    """After the final analysis, emission uses addrs, leaders and _words only.
+    Drop the membership sets and decoded branches before constructing the entry table.
+    """
+    for f in prog.funcs.values():
+        f.aset = None
+    prog.cf.clear()
+    for mod in prog.mods:
+        del mod._st
+
+
 def read_discovered(path, key):
     try:
         with open(path) as stream:
@@ -925,6 +936,7 @@ def main():
     else:
         say('Analyzing the code...')
         prog.analyze(say)
+        release_analysis_tables(prog)
     build = base + '_build'
     os.makedirs(build, exist_ok=True)
     say('Translating ARM64 to C...')

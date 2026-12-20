@@ -59,6 +59,16 @@ class DiscoveryTest(unittest.TestCase):
         self.assertFalse(prog.funcs or prog.extra_entries)
         self.assertEqual(prog.cf, {12: 'decoded'})
 
+    def test_release_keeps_emission_inputs(self):
+        mod = SimpleNamespace(_st=bytearray(3), _words=[ADD, RET])
+        f = SimpleNamespace(aset={0, 4}, addrs=[0, 4], leaders={0})
+        prog = SimpleNamespace(cf={4: RET}, funcs={0: f}, mods=[mod])
+        switchrecomp.release_analysis_tables(prog)
+        self.assertFalse(prog.cf)
+        self.assertIsNone(f.aset)
+        self.assertFalse(hasattr(mod, "_st"))
+        self.assertEqual((mod._words, f.addrs, f.leaders), ([ADD, RET], [0, 4], {0}))
+
     def test_the_cache_belongs_to_one_executable(self):
         mods = [module([RET])]
         with tempfile.TemporaryDirectory() as tmp:
