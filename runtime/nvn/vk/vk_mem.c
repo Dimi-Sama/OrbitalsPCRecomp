@@ -1,4 +1,4 @@
-// GPU memory: pool mirrors, sparse backing, the staging ring, dirty-page uploads, the per-frame budget (vk_mem.h; docs/m5-vulkan.md §3).
+// GPU memory: pool mirrors, sparse backing, the staging ring, dirty-page uploads, the per-frame budget (vk_mem.h; docs/m5-vulkan.md Â§3).
 // nxnative's Metal backend wraps each pool zero-copy (newBufferWithBytesNoCopy, unified memory); a discrete GPU needs copies, and importing guest memory
 // as host memory is what research/01 lesson 10 rules out. Behaviour of pool lookups follows nvn_mtl.m (mtl_pool_add, pool_find); the rest is new.
 #include "vk_mem.h"
@@ -644,6 +644,24 @@ typedef struct { uint64_t page, seq; uint32_t pgen; pool_t_ *p; } pm_ent;
 static _Thread_local pm_ent t_pm[64];
 static uint64_t s_pm_hit;   // page_memo hits (the recording thread's)
 uint64_t vkm_pm_hits(void) { return s_pm_hit; }
+// page_memo=2. A route is a verified pool interval, not a promise that its
+// data is current. Probe it before the exact-range table for small bindings.
+// Never infer ownership from a neighbouring page or a fallback pool.
+static inline int route_clean_binding(const pool_route *route, uint64_t seq, uint32_t pgen,
+                                      uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) {
+    if (!len || len > PAGE || route->seq != seq || !route_matches(route, addr, len, pgen)) return 0;
+    pool_t_ *p = route->pool;
+    uint64_t o = addr - p->base, first = o / PAGE, last = (o + len - 1) / PAGE;
+    if (last >= p->npages) return 0;
+    int k = win_for(p, o, len);
+    if (k < 0) return 0;
+    for (uint64_t pg = first; pg <= last; ++pg) {
+        if (atomic_load(&p->gpu_pending[pg]) || page_needs(p, pg)) return 0;
+    }
+    if (buf) *buf = p->buf[k];
+    if (off) *off = o - p->win_lo[k];
+    return 1;
+}
 static int vkm_use_(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off);
 int vkm_use(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) {
     if (g_use_ph < 0) g_use_ph = vkc_int("phases", 0);
@@ -690,8 +708,14 @@ static int vkm_use_(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *of
     uint64_t seq = vks_recording_seq_here();
     int recording = seq != 0;
     uint32_t pgen = atomic_load_explicit(&g_pool_gen, memory_order_acquire);
+    pool_route *route = recording ? &g_pool_route[(addr >> 16) & 255] : NULL;
+    if (pm_on == 2 && route && g_use_fast == 1 && g_seen_on &&
+        route_clean_binding(route, seq, pgen, addr, len, buf, off)) {
+        s_use_hit++; s_pm_hit++;
+        return 1;
+    }
     uint64_t pm_page = addr & ~(uint64_t)(PAGE - 1); pm_ent *pm = NULL;
-    if (pm_on && recording && g_use_fast == 1 && g_seen_on && len && ((addr + len - 1) & ~(uint64_t)(PAGE - 1)) == pm_page) {
+    if (pm_on == 1 && recording && g_use_fast == 1 && g_seen_on && len && ((addr + len - 1) & ~(uint64_t)(PAGE - 1)) == pm_page) {
         pm = &t_pm[(pm_page / PAGE) & 63];
         if (pm->page == pm_page && pm->seq == seq && pm->pgen == pgen) {
             pool_t_ *p = pm->p; uint64_t o = addr - p->base, pg = o / PAGE; int k = win_for(p, o, len);
@@ -730,7 +754,6 @@ static int vkm_use_(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *of
         }
     }
     VkBuffer b_; VkDeviceSize o_; if (!buf) buf = &b_; if (!off) off = &o_;
-    pool_route *route = recording ? &g_pool_route[(addr >> 16) & 255] : NULL;
     uint64_t span = len ? len : 1;
     pool_t_ *p;
     int ok;
