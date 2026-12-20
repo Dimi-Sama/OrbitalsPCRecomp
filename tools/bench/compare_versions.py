@@ -13,7 +13,8 @@ fills the shader and pipeline caches.
 Needs a display and a GPU; about 3.5 minutes a run. Close other heavy programs. Results: bench-results/results.json and .csv
 (and the table on screen). Send the two files if you want them compared elsewhere.
 
-Optional: --height 540|720|1080 (internal 3D resolution), --seconds 200 (the window measured is the last 26 s),
+Optional: --height 540|720|1080 (internal 3D resolution), --start 172 --seconds 200 (stop measuring 2 s before exit),
+--start 270 --seconds 322 for the Steam Deck window. Results include the worst interval and share over 1000/35 ms,
 --set NXRT_VK_UPSCALE=fsr (an environment variable for every run; repeat), --ini key=value (Orbitals.ini, repeat),
 --only-new-set NAME (apply --set/--ini to one install only).
 """
@@ -149,7 +150,10 @@ def metrics(run, start, end):
     med = lambda v: round(statistics.median(v), 2) if v else None
     slow = sorted(iv, reverse=True)
     low = lambda frac: round(1000 / statistics.mean(slow[:max(1, int(len(slow) * frac))]), 2)   # FPS of the mean of the slowest share of intervals
-    return {"fps": round(1000 / statistics.mean(iv), 2), "low1_fps": low(.01), "low01_fps": low(.001),
+    late = sum(x > 1000 / 35 for x in iv)
+    return {"intervals": len(iv), "over_35fps_budget": late,
+            "over_35fps_budget_pct": round(100 * late / len(iv), 2), "max_interval_ms": round(max(iv), 3),
+            "fps": round(1000 / statistics.mean(iv), 2), "low1_fps": low(.01), "low01_fps": low(.001),
             "p95_ms": round(pc[94], 2), "p99_ms": round(pc[98], 2),
             "over_20ms_pct": round(100 * sum(x > 20 for x in iv) / len(iv), 2), "gpu_ms": med(gpu),
             "translation_cpu_ms": med(tr), "draws": med(draws)}
@@ -164,6 +168,7 @@ def main():
     ap.add_argument("--warmup", type=int, default=1, help="runs thrown away for each version first")
     ap.add_argument("--height", type=int, default=540)
     ap.add_argument("--seconds", type=int, default=200)
+    ap.add_argument("--start", type=float, default=START, help="first second included in the measured window")
     ap.add_argument("--set", action="append", default=[], metavar="ENV=VAL")
     ap.add_argument("--ini", action="append", default=[], metavar="key=value")
     ap.add_argument("--only-new-set", default=None, metavar="LABEL", help="apply --set/--ini to this install only")
@@ -186,7 +191,9 @@ def main():
         exe = rt.get(label, p / EXE)
         if not exe.is_file() or exe.stat().st_size < 1_000_000:
             sys.exit(f"{label}: {exe} is not the runtime (too small or missing). Give it with --runtime {label}=<file>")
-    start, end = float(START), float(a.seconds - END_MARGIN)
+    start, end = a.start, float(a.seconds - END_MARGIN)
+    if not 0 <= start < end:
+        ap.error("choose --start between 0 and --seconds minus 2")
     scratch = a.scratch or Path(tempfile.mkdtemp(prefix="liftoff-bench-"))
     a.out.mkdir(exist_ok=True)
     rows = []
@@ -213,19 +220,19 @@ def main():
         safe_rmtree(run)
     if not rows:
         sys.exit("no run completed")
-    (a.out / "results.json").write_text(json.dumps({"platform": platform.platform(), "height": a.height, "runs": rows}, indent=1))
+    (a.out / "results.json").write_text(json.dumps({"platform": platform.platform(), "height": a.height, "window_s": [start, end], "runs": rows}, indent=1))
     with (a.out / "results.csv").open("w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader(); w.writerows(rows)
     base = None
-    print("\nversion              FPS  1% low 0.1% low  p95 ms  p99 ms  >20ms %  GPU ms  translate ms")
+    print("\nversion              FPS  1% low 0.1% low  p95 ms  p99 ms  >20ms % >28.57ms %  GPU ms  translate ms")
     for label, _ in installs:
         r = [x for x in rows if x["version"] == label]
         if not r:
             continue
         mm = lambda k: statistics.median(x[k] for x in r if x[k] is not None) if any(x[k] is not None for x in r) else float("nan")
         fps = mm("fps"); base = base or fps
-        print(f"{label:<20} {fps:6.1f} {mm('low1_fps'):7.1f} {mm('low01_fps'):8.1f} {mm('p95_ms'):7.1f} {mm('p99_ms'):7.1f} {mm('over_20ms_pct'):8.1f} {mm('gpu_ms'):7.1f} {mm('translation_cpu_ms'):10.1f}   x{fps / base:.2f}  ({len(r)} runs)")
+        print(f"{label:<20} {fps:6.1f} {mm('low1_fps'):7.1f} {mm('low01_fps'):8.1f} {mm('p95_ms'):7.1f} {mm('p99_ms'):7.1f} {mm('over_20ms_pct'):8.1f} {mm('over_35fps_budget_pct'):10.1f} {mm('gpu_ms'):7.1f} {mm('translation_cpu_ms'):10.1f}   x{fps / base:.2f}  ({len(r)} runs)")
     print(f"\nresults in {a.out.resolve()}")
 
 

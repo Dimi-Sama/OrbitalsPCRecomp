@@ -5,6 +5,7 @@ See docs/PREPARATION_021.md. Use fresh output directories outside installed game
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -35,8 +36,8 @@ def shaders(args):
     src = args.checkout.resolve() / 'tools' / 'nxshader'
     sys.path.insert(0, str(src))
     import nxs_prepare as prepare
-    inputs = sorted(args.pairs.glob('*.ctl'))[::15][:1536]
-    if len(inputs) != 1536:
+    inputs = sorted(args.pairs.glob('*.ctl'))[::15][:args.count]
+    if len(inputs) != args.count:
         raise ValueError('expected a full folder of decoded Orbitals pairs')
     args.output.mkdir()
     xlate = str(src / 'xlate_bin')
@@ -49,7 +50,7 @@ def shaders(args):
         start = time.monotonic()
         chain = prepare.N.chain_id(prepare.N.F.Translator(xlate, args.dotnet))
         counts, shards, keys = prepare.translate([pairs], cache, str(args.output), chain,
-                                                  4, xlate, args.dotnet)
+                                                  args.workers, xlate, args.dotnet)
         translated = time.monotonic()
         prepare.publish(cache, chain, shards)
         published = time.monotonic()
@@ -59,6 +60,26 @@ def shaders(args):
                               publish=published-translated, summary=end-published, total=end-start)))
         if counts['failed'] or bad or ok != len(inputs):
             raise SystemExit('sample did not validate completely')
+
+
+def units(args):
+    """Time twelve complete C units sampled by file size, excluding the entry table and link."""
+    sys.path.insert(0, str(args.checkout.resolve()))
+    import switchrecomp as sw
+    build = args.build.resolve()
+    names = json.loads((build / 'generation.json').read_text(encoding='utf-8'))['units']
+    paths = [build / name for name in names if name.startswith('code_') and Path(name).name == name]
+    paths.sort(key=lambda p: (p.stat().st_size, p.name))
+    if len(paths) < 12:
+        raise ValueError('expected generated Orbitals units')
+    selected = [str(paths[(2 * n + 1) * len(paths) // 24]) for n in range(12)]
+    cc = str(args.zig.resolve(strict=True))
+    with tempfile.TemporaryDirectory() as work:
+        identity = sw.compiler_identity(cc)
+        start = time.monotonic()
+        objects = sw.compile_all(selected, cc, '2', work, os.name == 'nt', args.jobs, print,
+                                 object_cache=Path(work) / 'objects', compiler=identity)
+        print(json.dumps(dict(units=len(objects), jobs=args.jobs, seconds=time.monotonic()-start)))
 
 
 def compare(args):
@@ -86,17 +107,23 @@ def compare(args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(required=True)
-    for command in (analysis, shaders, compare):
+    for command in (analysis, shaders, units, compare):
         sub = commands.add_parser(command.__name__)
         sub.set_defaults(run=command)
         if command is not compare:
             sub.add_argument('checkout', type=Path)
         if command is analysis:
             sub.add_argument('game', type=Path)
+        elif command is units:
+            sub.add_argument('build', type=Path)
+            sub.add_argument('zig', type=Path)
+            sub.add_argument('--jobs', type=int, default=2, choices=range(1, 17))
         elif command is shaders:
             sub.add_argument('pairs', type=Path)
             sub.add_argument('output', type=Path)
             sub.add_argument('--dotnet', default='dotnet')
+            sub.add_argument('--count', type=int, default=1536, choices=(192, 384, 768, 1536))
+            sub.add_argument('--workers', type=int, default=4, choices=range(1, 9))
         else:
             sub.add_argument('kind', choices=['cpu', 'shaders'])
             sub.add_argument('left', type=Path)
