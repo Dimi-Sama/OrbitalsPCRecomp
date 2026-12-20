@@ -175,6 +175,23 @@ class RecompLauncherTest(unittest.TestCase):
         self.assertEqual((self.game / managed.BUILD).read_bytes(), before)
         self.assertEqual(core.game_source(core.installation(self.game)), self.source)
 
+    def test_shader_progress_leaves_room_for_writing_and_checking(self):
+        def prepare(game, profiles, report):
+            report(dict(phase="decode"))
+            report(dict(phase="translate", discovered=4, cached=1, translated=2, failed=1))
+            report(dict(phase="publish_wait"))
+            report(dict(phase="publish", written=1, shards=2))
+            report(dict(phase="publish", written=2, shards=2))
+            report(dict(phase="publish", checked=2, total=4))
+            report(dict(phase="done", validated=3))
+
+        with patch.object(managed, "shader_preparation", return_value=None), \
+                patch.object(managed, "prepare_shaders", side_effect=prepare), \
+                patch.object(managed, "progress") as progress:
+            managed.shaders(None, None)
+        fractions = [round(call.args[0], 3) for call in progress.call_args_list]
+        self.assertEqual(fractions, [0.8, 0.8, 0.96, 0.96, 0.97, 0.98, 0.985, 0.99])
+
     def test_shader_failure_keeps_the_previous_install(self):
         self.prepare_fixture()
         other = build_fixture(self.root / "another copy", b"p")
