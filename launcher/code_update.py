@@ -34,7 +34,7 @@ JOURNAL = ".orbitals-update.json"
 LOCK = ".orbitals-update-lock"
 BUILD_INFO = ".recomplauncher-build.json"
 MANIFEST = build.manifest_path(core.MODULE).name
-PAYLOAD = (core.MODULE, MANIFEST, "SDL3.dll", "Play-Orbitals.ps1", "orbitals-deck.sh",
+PAYLOAD = (core.MODULE, MANIFEST, core.DISCOVERED, "SDL3.dll", "Play-Orbitals.ps1", "orbitals-deck.sh",
            "nxshader", "toolchain", "python", BUILD_INFO, core.EXE)
 
 

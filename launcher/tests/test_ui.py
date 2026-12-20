@@ -197,6 +197,11 @@ class LauncherWindowTest(LauncherWindow):
         app.skip_shaders()
         status = {"available": True, "new": 3, "discovered_missing": 0, "compiled": 100, "level": None}
         with patch.object(ui.core, "optimization_status", side_effect=lambda game: dict(status)):
+            status.update(new=0, discovered_missing=None)
+            self.assertIsNone(app.card())
+            status.update(discovered_missing=1)
+            self.assertEqual(app.card().title, "The game code can run faster")
+            status.update(new=3, discovered_missing=0)
             self.assertEqual(app.card().title, "The game code can run faster")
             app.skip_optimize()
             self.assertIsNone(app.card())           # declined: not asked again for the same list

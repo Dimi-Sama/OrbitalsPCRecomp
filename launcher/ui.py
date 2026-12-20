@@ -502,7 +502,12 @@ class Launcher:
 
     def optimize_offered(self):
         try:
-            return (not self.process and core.optimization_status(self.game)["available"]
+            if self.process:
+                return False
+            st = core.optimization_status(self.game)
+            # Missing discovery metadata is not evidence that a rebuild would add code.
+            # Keep manual discovery in Tools for older installations.
+            return (st["available"] and bool(st["new"] or st["discovered_missing"])
                     and self.profiles.data.get("optimize_declined") != self.optimize_signature())
         except (OSError, LauncherError, ValueError):
             return False

@@ -1858,7 +1858,7 @@ def copy_compatible_module(game, game_data, stage):
     exefs, romfs = game_data / "exefs", game_data / "romfs"
     if game.ids != build_ids(exefs) or saved["inputs"].get("game") != game_inputs(exefs, romfs):
         return
-    for file in (module, manifest_path(module), game.root / "Orbitals.hints"):
+    for file in (module, manifest_path(module), game.root / HINTS, game.root / HINTS_BUILD, game.root / DISCOVERED):
         if file.is_file():
             shutil.copy2(file, stage / file.name)
 
