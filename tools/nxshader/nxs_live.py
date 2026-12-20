@@ -15,7 +15,7 @@ can wait for the requested shaders before drawing, up to NXRT_SHADER_WAIT_MS.
   Repeat --dump offline to combine captures from multiple sessions."""
 import argparse, hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile, time, traceback
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 
 # The launcher exposes nxshader through a junction in each session. Resolve it before
 # importing modules that locate the runtime headers relative to the source tree.
@@ -127,6 +127,32 @@ def watch_parent(pid):
         kernel.CloseHandle(handle)
 
 
+class PreparationCache(C.Cache):
+    """Shard-only cache. The publisher discards final/ and keeps xlate/ and vk/."""
+    def final_get(self, d2):
+        return None
+
+    def final_put(self, d2, spv, meta):
+        pass
+
+
+def indexed_pairs(index, folders):
+    with open(index, encoding='utf-8') as stream:
+        rows = json.load(stream)
+    selected = {}
+    if not isinstance(rows, list):
+        raise ValueError('invalid shader pair index')
+    for row in rows:
+        if not isinstance(row, list) or len(row) != 2:
+            raise ValueError('invalid shader pair index')
+        key, slot = row
+        if (not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{16}', key)
+                or key in selected or type(slot) is not int or not 0 <= slot < len(folders)):
+            raise ValueError('invalid shader pair index')
+        selected[key] = [folders[slot]]
+    return selected
+
+
 def prewarm(a):
     started = time.monotonic()
 
@@ -136,18 +162,22 @@ def prewarm(a):
     counts = {'discovered': 0, 'paired': 0, 'prepared': 0, 'reused': 0, 'failed': 0}
     progress('analysis')
     try:
-        discovered, paired_folders = set(), {}
-        for folder in dict.fromkeys(os.path.realpath(path) for path in a.dump):
-            files = {}
-            for name in os.listdir(folder):
-                match = DUMP_NAME.fullmatch(name)
-                if match:
-                    key, ext = match.groups()
-                    files.setdefault(key, set()).add(ext)
-            discovered.update(files)
-            for key, extensions in files.items():
-                if len(extensions) == 2:
-                    paired_folders.setdefault(key, []).append(folder)
+        if a.pair_index:
+            paired_folders = indexed_pairs(a.pair_index, a.dump)
+            discovered = set(paired_folders)
+        else:
+            discovered, paired_folders = set(), {}
+            for folder in dict.fromkeys(os.path.realpath(path) for path in a.dump):
+                files = {}
+                for name in os.listdir(folder):
+                    match = DUMP_NAME.fullmatch(name)
+                    if match:
+                        key, ext = match.groups()
+                        files.setdefault(key, set()).add(ext)
+                discovered.update(files)
+                for key, extensions in files.items():
+                    if len(extensions) == 2:
+                        paired_folders.setdefault(key, []).append(folder)
         keys = sorted(paired_folders)
         counts.update(discovered=len(discovered), paired=len(keys), failed=len(discovered) - len(keys))
         progress('analysis', **counts)
@@ -160,10 +190,10 @@ def prewarm(a):
             for name in ('spirv-val', 'spirv-opt'):
                 if not N.vk_tool(name):
                     raise RuntimeError(f'{name} is required (set NXSHADER_TOOLS)')
-            xl = F.Translator(a.xlate, a.dotnet)
-            with (C.prewarm_lock(a.cache), tempfile.TemporaryDirectory(prefix='nxs_prewarm_') as work,
+            xl = F.Translator(a.xlate, a.dotnet, persistent=bool(a.pair_index))
+            with (closing(xl), C.prewarm_lock(a.cache), tempfile.TemporaryDirectory(prefix='nxs_prewarm_') as work,
                   ThreadPoolExecutor(a.jobs) as pool):
-                cache = C.Cache(a.cache)
+                cache = PreparationCache(a.cache) if a.pair_index else C.Cache(a.cache)
                 builder = N.Builder(corpus, cache, xl, work, require_valid=True)
                 chain_file = os.path.join(a.cache, 'vk', 'CHAIN')
                 try:
@@ -220,7 +250,10 @@ def main():
     ap.add_argument('--offline', action='store_true', help='prewarm a cache from completed NVN2 captures and exit')
     ap.add_argument('--since', type=int, default=0, help='ignore dumps older than this Unix timestamp')
     ap.add_argument('--jobs', type=int, default=min(3, os.cpu_count() or 1), choices=range(1, 5))
+    ap.add_argument('--pair-index', help=argparse.SUPPRESS)
     a = ap.parse_args()
+    if a.pair_index and not a.offline:
+        ap.error('--pair-index requires --offline')
     if a.batch < 1:
         ap.error('--batch must be positive')
     if a.offline:

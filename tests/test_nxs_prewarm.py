@@ -257,6 +257,45 @@ class PrewarmTests(unittest.TestCase):
         (self.dump / f'{key}.code').write_bytes(code)
         return key
 
+    def test_preparation_index_is_a_strict_subset_of_input_folders(self):
+        index = self.dump.parent / 'index.json'
+        key = 'a' * 16
+        index.write_text(json.dumps([[key, 1]]))
+        self.assertEqual(L.indexed_pairs(index, ['a', 'b']), {key: ['b']})
+        for rows in (None, {}, [None], [[key]], [[key, -1]], [[key, True]], [[key, 2]], [[key, 0], [key, 1]], [['../file', 0]]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                index.write_text(json.dumps(rows))
+                L.indexed_pairs(index, ['a', 'b'])
+
+    @unittest.skipUnless(os.environ.get('NXSHADER_TEST_DOTNET'), 'requires .NET 10 and SPIRV-Tools')
+    def test_archive_shard_matches_offline_and_resumes(self):
+        import nxs_prepare as prepare
+        dotnet = os.environ['NXSHADER_TEST_DOTNET']
+        key = self.write_capture()
+        code, report = self.offline(dotnet)
+        self.assertEqual(code, 0, report)
+        expected = C.Cache(self.cache)
+        chain = (self.cache / 'vk' / 'CHAIN').read_text().strip()
+        stage = self.cache.parent / 'stage'
+        cache = self.cache.parent / 'result'
+        args = ([str(self.dump)], str(cache), str(stage), chain, 2, str(TOOLS / 'xlate_bin'), dotnet)
+        counts, shards, keys = prepare.translate(*args)
+        self.assertEqual((counts['translated'], counts['failed']), (1, 0))
+        shard = Path(shards[0])
+        self.assertFalse((shard.parent / 'pairs').exists())
+        self.assertFalse((shard / 'final').exists())
+        self.assertEqual(C.Cache(shard).lookup(key), expected.lookup(key))
+        # An interrupted build can use the completed shard without retranslation.
+        before = (shard / 'vk' / (key + '.spv')).stat().st_mtime_ns
+        counts, shards, keys = prepare.translate(*args)
+        self.assertEqual(counts['failed'], 0)
+        self.assertEqual((shard / 'vk' / (key + '.spv')).stat().st_mtime_ns, before)
+        prepare.publish(str(cache), chain, shards)
+        self.assertEqual(prepare.summary(str(cache), chain, keys), (1, 0))
+        self.assertEqual(C.Cache(cache).lookup(key), expected.lookup(key))
+        counts, shards, keys = prepare.translate(*args)
+        self.assertEqual((counts['cached'], shards), (1, []))
+
     def test_key_ignores_control_size_and_rejects_changed_code(self):
         key, ctl, code = compute_capture()
         L.verify_nvn2_dump(key, ctl, code)
