@@ -1,6 +1,6 @@
 """Build the Orbitals Linux ELF files (runtime and game module) on Windows with zig cc, for SteamOS / the Steam Deck.
 
-    python tools/steamdeck/cross/build.py runtime [--jobs N] [--out DIR]
+    python tools/steamdeck/cross/build.py runtime [--jobs N] [--out DIR] [--nvn-profile FILE]
     python tools/steamdeck/cross/build.py code    [--jobs N] [--out DIR] [--generated DIR]
 
 The runtime is linked as a position independent executable. A fixed-address executable (zig's default) is loaded at
@@ -29,7 +29,14 @@ cli.add_argument("what", choices=("runtime", "code"))
 cli.add_argument("--jobs", type=int, default=max(2, (os.cpu_count() or 4) - 4))
 cli.add_argument("--out")
 cli.add_argument("--generated")
+cli.add_argument("--nvn-profile", type=Path, help="LLVM .profdata for the runtime's own NVN C sources only")
 settings = cli.parse_args()
+if settings.nvn_profile is not None:
+    if settings.what != "runtime" or not settings.nvn_profile.is_file():
+        cli.error("--nvn-profile requires runtime and an existing LLVM profile")
+    if any("-fprofile" in os.environ.get(k, "") for k in ("RT_EXTRA", "NVN_EXTRA")):
+        cli.error("remove conflicting profile flags from RT_EXTRA and NVN_EXTRA")
+    settings.nvn_profile = settings.nvn_profile.resolve()
 
 project = Path(__file__).resolve().parents[3]
 worktrees = project.parent
@@ -104,6 +111,9 @@ if settings.what == "runtime":
     shutil.rmtree(project / "build" / "nvn_lin", ignore_errors=True)
     sys.argv = [sys.argv[0], "--linux", "--jobs", str(settings.jobs)]
     import build_nvn
+    if settings.nvn_profile:
+        print("NVN runtime profile:", settings.nvn_profile, flush=True)
+        build_nvn.NVN_PROFILE = settings.nvn_profile.as_posix()
     build_nvn.main()
     sw.build_runtime("gcc", str(out / "Orbitals"), False, "x11", print)
     artifact = out / "Orbitals"
