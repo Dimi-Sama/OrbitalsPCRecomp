@@ -2,7 +2,7 @@
 translator (dmsh_xlate: Ryujinx.Graphics.Shader, MIT, with TargetLanguage.Spirv / TargetApi.Vulkan) → <key>.spv and <key>.res.json. Ported: records,
 job_for (with vertex_ab, early_fragment_tests, tf_layout) and the integer-input retranslation, the last read from the SPIR-V instead of the MSL. Not ported,
 being Metal's: spv_single_lane, the geometry-to-compute lowering, spirv-cross and everything after it (docs/m5-record-shaders.md lists each edit)."""
-import hashlib, json, os, re, struct, subprocess, sys, tempfile, threading
+import hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile, threading
 import dmsh_ampere, dmsh_meshstage
 from nxs_host import TranslationHost
 NO_WINDOW = 0x08000000 if os.name == 'nt' else 0   # CREATE_NO_WINDOW: a tool started from the launcher (no console) opens no window
@@ -160,9 +160,34 @@ def job_for(key, name, rec, w, facts, debug=True, reduced=True):
     return j, c1
 
 
+# Only these verified Orbitals 1.0.5 inputs fail with the bundled translator.
+# Keep the normal translator and its global chain unchanged for all existing entries.
+FIX_BASE = 'dmsh_xlate 71adcdd020e03a64 bin 76b8f0022f55dd2d'
+FIX_SHA = 'cadfdef14eae88ca856c0b91fe14dc69405f08a8cc7b6eb51204314eabe42a8f'
+FIX_KEYS = {
+    'ps': frozenset(('0819ab8858b617e1', '0e26bcc8edf5c314', '385967bc77240485', '4351363e6bd5c64b',
+                     '6cfd40a81e52c869', '94fc31af51f92571', 'beb34ca39fe55da6')),
+    'cs': frozenset(('0097f74976d86a51', '8231498273516914', 'fee6d07ef75f36a6')),
+}
+
+
+def fix_candidate(job):
+    return job.get('arch') == 'sm86' and job['key'] in FIX_KEYS.get(job.get('stage'), ())
+
+
+def fix_matches(job, error):
+    if not error or not fix_candidate(job):
+        return False
+    if job['stage'] == 'ps':
+        return 'Ampere 925 at ' in error and '0x925 form 3 outside' in error
+    return 'Ampere instruction 3a9 at ' in error and 'is not implemented' in error
+
+
 def job_digest(job):
     """What the translator's output depends on: the job with the code's bytes in place of its path"""
     j = dict(job)
+    if fix_candidate(job):
+        j['ampere_fix'] = FIX_SHA
     with open(j.pop('code'), 'rb') as stream:
         code = stream.read()
     return hashlib.sha256(json.dumps(j, sort_keys=True, separators=(',', ':')).encode() + b'\0' + code).hexdigest()
@@ -249,4 +274,41 @@ class Translator:
             if m: err[m.group(1)] = m.group(2)[:300]
         for j in jobs:
             if j['key'] not in err and not os.path.exists(os.path.join(w, j['key'] + '.spv')): err[j['key']] = 'no spv (' + (stderr.strip()[-200:] or 'exit %d' % returncode) + ')'
+        if err and self.id == FIX_BASE:
+            retry = [j for j in jobs if fix_matches(j, err.get(j['key']))]
+            if retry:
+                self._retry_ampere(retry, w, flags | NO_WINDOW, err)
         return err
+
+    def _retry_ampere(self, jobs, work, flags, errors):
+        # Never load the patched assembly into the normal persistent host. Use a
+        # separate output folder so a partial first attempt cannot count as success.
+        assembly = 'Ryujinx.Graphics.Shader.dll'
+        try:
+            with tempfile.TemporaryDirectory(prefix='nxs_fix_') as folder:
+                for name in os.listdir(self.bindir):
+                    if name.endswith(('.dll', '.json')) and name != assembly:
+                        shutil.copyfile(os.path.join(self.bindir, name), os.path.join(folder, name))
+                with open(os.path.join(os.path.dirname(__file__), 'fixes', assembly), 'rb') as stream:
+                    data = stream.read()
+                if hashlib.sha256(data).hexdigest() != FIX_SHA:
+                    raise ValueError('unexpected shader fix assembly')
+                with open(os.path.join(folder, assembly), 'wb') as stream:
+                    stream.write(data)
+                jobfile = os.path.join(folder, 'retry.json')
+                with open(jobfile, 'w', encoding='utf-8') as stream:
+                    json.dump(jobs, stream)
+                result = subprocess.run([self.dotnet, os.path.join(folder, 'dmsh_xlate.dll'), jobfile, folder],
+                                        capture_output=True, text=True, creationflags=flags, timeout=120)
+                for job in jobs:
+                    key = job['key']
+                    names = (key + '.spv', key + '.res.json')
+                    if (f'[RED] {key}:' in result.stderr or
+                            not all(os.path.isfile(os.path.join(folder, name)) for name in names)):
+                        continue
+                    for name in names:
+                        shutil.copyfile(os.path.join(folder, name), os.path.join(work, name))
+                    del errors[key]
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            if self._log:
+                self._log(f'Ampere shader retry failed: {error}')

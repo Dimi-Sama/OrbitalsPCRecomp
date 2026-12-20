@@ -281,6 +281,8 @@ class Builder:
             self.cache.final_put(d2, fspv, meta)
         meta = dict(meta)
         meta['cache'] = {'chain': self.chain, 'd1': d1, **({'d1_first': self.first[k]} if k in self.first else {}), 'd2': d2, 'translator': self.xl.id, 'front': FRONT_VERSION}   # front: nxs_reedit.py may move it to a new chain
+        if self.xl.id == F.FIX_BASE and F.fix_candidate(j):
+            meta['cache']['ampere_fix'] = F.FIX_SHA
         if self.require_valid:
             meta['cache']['spv_sha256'] = hashlib.sha256(fspv).hexdigest()
         if j.get('mesh_stage'): meta['stage'] = j['mesh_stage']['kind']; meta['mesh'] = j['mesh_stage']   # 'ts' / 'ms': the replay's stages 3 and 4, as the host keeps them (nvn_mtl.m gfx_stage_bits)

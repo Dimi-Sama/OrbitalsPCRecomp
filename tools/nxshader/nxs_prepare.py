@@ -279,7 +279,7 @@ def main(argv=None):
         for other in os.listdir(a.work):   # shards of an older chain: nothing will finish them
             if len(other) == 16 and other != chain: shutil.rmtree(os.path.join(a.work, other), ignore_errors=True)
         ok, bad = summary(a.cache, chain, game_keys)
-        C.atomic_write(os.path.join(a.cache, 'PREPARED'), json.dumps({'chain': chain, 'translator': xl.id, **counts, 'validated': ok,
+        C.atomic_write(os.path.join(a.cache, 'PREPARED'), json.dumps({'chain': chain, 'translator': xl.id, 'ampere_retry': 1, **counts, 'validated': ok,
                                                                       'invalid': bad, 'seconds': round(time.monotonic() - t0, 1), 'at': time.strftime('%Y-%m-%dT%H:%M:%S')}) + '\n')
         emit('done', **counts, validated=ok, invalid=bad, seconds=round(time.monotonic() - t0, 1))
         return 0 if not counts['failed'] else 2

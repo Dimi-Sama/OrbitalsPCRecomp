@@ -1046,7 +1046,17 @@ def shader_preparation(game, profiles):
         info = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return info if isinstance(info, dict) and info.get("discovered") else None
+    if not isinstance(info, dict) or not info.get("discovered"):
+        return None
+    # A previous completed archive can lack the ten unsupported Ampere entries.
+    # Retry once with updated tools. current_keys keeps every successful module.
+    if (info.get("chain") == "a86c88c82ea89686" and info.get("failed") == 10
+            and info.get("discovered") == 23427 and info.get("validated") == 23417
+            and not info.get("ampere_retry")):
+        tools = shader_tools(game)
+        if tools and (tools / "fixes" / "Ryujinx.Graphics.Shader.dll").is_file():
+            return None
+    return info
 
 
 def run_shader_tool(task, args, timeout, env, on_progress):

@@ -1,0 +1,60 @@
+--- a/dm/third_party/ryujinx/src/Ryujinx.Graphics.Shader/Decoders/DecoderAmpere.cs
++++ b/dm/third_party/ryujinx/src/Ryujinx.Graphics.Shader/Decoders/DecoderAmpere.cs
+@@ -277,6 +277,7 @@
+                     case 0x98e:
+                     case 0x9a8:
+                     case 0x3a8:
++                    case 0x3a9:
+                     case 0x9a9:
+                     case 0x59f:
+                     case 0xb9b:
+--- a/dm/third_party/ryujinx/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs
++++ b/dm/third_party/ryujinx/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs
+@@ -1346,6 +1346,14 @@
+         {
+             AmpereOp x = new(context.CurrOp);
+ 
++            // PIXLD sample index, with no predicate output, in fragment shaders only.
++            if (x.Bits(78, 81) == 3 && x.Bits(81, 84) == 7 && x.Bits(24, 32) == 0 &&
++                x.Bits(32, 48) == 0 && context.TranslatorContext.Definitions.Stage == ShaderStage.Fragment)
++            {
++                ASet(context, x, context.Load(StorageKind.Input, IoVariable.SampleId), false);
++                return;
++            }
++
+             if (x.Bits(78, 81) != 1 || x.Bits(81, 84) != 7 || x.Bits(24, 32) != 0 || x.Bits(32, 48) != 0 || context.TranslatorContext.Definitions.Stage != ShaderStage.Fragment)
+             {
+                 throw AFail(context, $"0x925 form {x.Bits(78, 81)} outside a covered pixel's read in a pixel shader");
+--- a/dm/third_party/ryujinx/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereMem.cs
++++ b/dm/third_party/ryujinx/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereMem.cs
+@@ -29,6 +29,7 @@
+             x(0x98e, InstName.Red, ARed, N, writesRd: false);
+             x(0x9a8, InstName.Atom, AAtomg, N);
+             x(0x3a8, InstName.Atom, AAtomg, N);
++            x(0x3a9, InstName.Atom, AAtomgCas, N);
+             x(AmpereOpcodes.Ldl, InstName.Ldl, ALdLocalShared, N);
+             x(0x984, InstName.Lds, ALdLocalShared, N);
+             x(0x387, InstName.Stl, AStLocalShared, N, writesRd: false);
+@@ -357,6 +358,22 @@
+         }
+ 
+         // ATOMG Rd, [Ra + UR + offset], Rb: operation 87..91; the uniform form keeps Ra's pair bit at 70
++        public static void AAtomgCas(EmitterContext context)
++        {
++            AmpereOp x = new(context.CurrOp);
++            // Only the 32-bit register-addressed form used by these compute shaders.
++            if (x.Bits(73, 76) != 0 || x.Bit(91))
++            {
++                throw AFail(context, "unsupported ATOMG.CAS form");
++            }
++
++            (Operand lo, Operand hi) = AGlobalAddress(context, x, 70, 64, 0);
++            int replacement = x.Bits(64, 72);
++            Operand expected = context.Copy(x.Rb == RegisterConsts.RegisterZeroIndex ? Const(0) : Register(x.Rb, RegisterType.Gpr));
++            Operand value = replacement == RegisterConsts.RegisterZeroIndex ? Const(0) : Register(replacement, RegisterType.Gpr);
++            ASet(context, x, context.AtomicCompareAndSwap(StorageKind.GlobalMemory, lo, hi, expected, value));
++        }
++
+         public static void AAtomg(EmitterContext context)
+         {
+             AmpereOp x = new(context.CurrOp);

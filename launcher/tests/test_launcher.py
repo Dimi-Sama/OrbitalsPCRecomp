@@ -371,6 +371,22 @@ class LocalStateTest(unittest.TestCase):
         decoder = self.profiles.root / "tools" / "kraken"
         self.assertTrue(any(decoder.iterdir()))
 
+    def test_old_archive_gets_one_ampere_retry_when_the_fix_is_available(self):
+        game = core.installation(self.native)
+        cache = core.shader_cache_root(game, self.profiles) / "cache"
+        cache.mkdir(parents=True, exist_ok=True)
+        info = dict(chain="a86c88c82ea89686", discovered=23427, validated=23417, failed=10)
+        marker = cache / "PREPARED"
+        marker.write_text(json.dumps(info))
+        with patch.object(core, "shader_tools", return_value=self.root):
+            self.assertEqual(core.shader_preparation(game, self.profiles), info)
+            (self.root / "fixes").mkdir()
+            (self.root / "fixes" / "Ryujinx.Graphics.Shader.dll").touch()
+            self.assertIsNone(core.shader_preparation(game, self.profiles))
+            for change in (dict(ampere_retry=1), dict(chain="unrelated"), dict(failed=0)):
+                marker.write_text(json.dumps(info | change))
+                self.assertEqual(core.shader_preparation(game, self.profiles), info | change)
+
     def test_shader_preparation_error_is_reported(self):
         self.fake_shader_tools("import json\nprint(json.dumps({'phase': 'error', 'error': 'no Unreal IoStore container'}))\nraise SystemExit(1)\n")
         game = core.installation(self.native)

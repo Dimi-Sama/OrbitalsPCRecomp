@@ -257,6 +257,23 @@ class PrewarmTests(unittest.TestCase):
         (self.dump / f'{key}.code').write_bytes(code)
         return key
 
+    def test_ampere_retry_is_limited_to_specific_errors_and_keys(self):
+        assembly = TOOLS / 'fixes' / 'Ryujinx.Graphics.Shader.dll'
+        self.assertEqual(hashlib.sha256(assembly.read_bytes()).hexdigest(), F.FIX_SHA)
+        self.assertEqual([len(F.FIX_KEYS[s]) for s in ('ps', 'cs')], [7, 3])
+        pixel = 'Ampere 925 at 0x0: 0x925 form 3 outside a covered pixel'
+        compute = 'Ampere instruction 3a9 at 0x4a0 is not implemented'
+        for stage, message in [('ps', pixel), ('cs', compute)]:
+            for key in F.FIX_KEYS[stage]:
+                job = dict(stage=stage, arch='sm86', key=key)
+                self.assertTrue(F.fix_matches(job, message))
+                self.assertFalse(F.fix_matches(job, None))
+                self.assertFalse(F.fix_matches(job, 'out of memory'))
+                self.assertFalse(F.fix_matches(job, compute if stage == 'ps' else pixel))
+                self.assertFalse(F.fix_matches(dict(job, key='a' * 16), message))
+                self.assertFalse(F.fix_matches(dict(job, arch='other'), message))
+                self.assertFalse(F.fix_matches(dict(job, stage='vs'), message))
+
     def test_preparation_index_is_a_strict_subset_of_input_folders(self):
         index = self.dump.parent / 'index.json'
         key = 'a' * 16

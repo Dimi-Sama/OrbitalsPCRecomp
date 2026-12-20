@@ -44,6 +44,7 @@ __pycache__/
 
 # the shader translator is shipped in the repository
 !tools/nxshader/xlate_bin/*.dll
+!tools/nxshader/fixes/Ryujinx.Graphics.Shader.dll
 !tools/nxshader/xlate_bin/dmsh_xlate
 /issue11-local/
 /issue11-results/
