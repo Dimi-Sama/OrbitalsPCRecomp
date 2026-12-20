@@ -16,7 +16,7 @@ Needs a display and a GPU; about 3.5 minutes a run. Close other heavy programs. 
 Optional: --height 540|720|1080 (internal 3D resolution), --start 172 --seconds 200 (stop measuring 2 s before exit),
 --start 270 --seconds 322 for the Steam Deck window. Results include the worst interval and share over 1000/35 ms,
 --set NXRT_VK_UPSCALE=fsr (an environment variable for every run; repeat), --ini key=value (Orbitals.ini, repeat),
---only-new-set NAME (apply --set/--ini to one install only).
+--only-new-set NAME (apply --set/--ini to one install only), --common-set ENV=VAL for shared cache paths.
 """
 import argparse, base64, csv, io, json, os, platform, re, shutil, statistics, subprocess, sys, tempfile, time, zipfile
 from pathlib import Path
@@ -146,6 +146,9 @@ def metrics(run, start, end):
     draws = samples(r"^\[\s*([\d.]+)\] \[vk\] replay up to frame \d+, per frame: ([\d.]+) draws")
     gpu = samples(r"^\[\s*([\d.]+)\] \[vk\] GPU time up to frame \d+: ([\d.]+) ms per frame")
     tr = samples(r"^\[\s*([\d.]+)\] \[nvn\] translation thread up to frame \d+: [\d.]+ ms a frame translating \(CPU ([\d.]+) ms\)")
+    captured = samples(r"^\[\s*([\d.]+)\] \[vk\] set_capture: ([\d.]+) sampled bindings")
+    deferred = samples(r"^\[\s*([\d.]+)\] \[vk\] write-back per frame: ([\d.]+) host barriers deferred")
+    batched = samples(r"^\[\s*([\d.]+)\] \[vk\] write-back per frame: [\d.]+ host barriers deferred, ([\d.]+) copy commands saved")
     pc = statistics.quantiles(iv, n=100, method="inclusive")
     med = lambda v: round(statistics.median(v), 2) if v else None
     slow = sorted(iv, reverse=True)
@@ -156,7 +159,9 @@ def metrics(run, start, end):
             "fps": round(1000 / statistics.mean(iv), 2), "low1_fps": low(.01), "low01_fps": low(.001),
             "p95_ms": round(pc[94], 2), "p99_ms": round(pc[98], 2),
             "over_20ms_pct": round(100 * sum(x > 20 for x in iv) / len(iv), 2), "gpu_ms": med(gpu),
-            "translation_cpu_ms": med(tr), "draws": med(draws)}
+            "translation_cpu_ms": med(tr), "draws": med(draws),
+            "captured_bindings": med(captured), "deferred_host_barriers": med(deferred),
+            "saved_copy_commands": med(batched)}
 
 
 def main():
@@ -169,12 +174,17 @@ def main():
     ap.add_argument("--height", type=int, default=540)
     ap.add_argument("--seconds", type=int, default=200)
     ap.add_argument("--start", type=float, default=START, help="first second included in the measured window")
+    ap.add_argument("--common-set", action="append", default=[], metavar="ENV=VAL",
+                    help="environment variables applied to all versions, including with --only-new-set")
     ap.add_argument("--set", action="append", default=[], metavar="ENV=VAL")
     ap.add_argument("--ini", action="append", default=[], metavar="key=value")
     ap.add_argument("--only-new-set", default=None, metavar="LABEL", help="apply --set/--ini to this install only")
     ap.add_argument("--out", type=Path, default=Path("bench-results"))
     ap.add_argument("--scratch", type=Path, default=None, help="where the run folders go (default: a temp folder)")
     a = ap.parse_args()
+    if any("=" not in entry or entry.startswith("=") for entry in a.common_set + a.set):
+        ap.error("environment variables must be ENV=VAL")
+    common = dict(s.split("=", 1) for s in a.common_set)
     installs = []
     for spec in a.install:
         label, _, path = spec.partition("=")
@@ -202,7 +212,9 @@ def main():
     print(f"{platform.platform()}; {len(plan)} runs of about {a.seconds // 60 + 1} minutes", flush=True)
     for label, path, warm, i in plan:
         mine = a.only_new_set in (None, label)
-        env = dict(s.split("=", 1) for s in a.set) if mine else {}
+        env = common.copy()
+        if mine:
+            env.update(s.split("=", 1) for s in a.set)
         ini = dict(s.split("=", 1) for s in a.ini) if mine else {}
         run = scratch / f"{label}-{'warm' if warm else 'r'}{i + 1}"
         safe_rmtree(run)
