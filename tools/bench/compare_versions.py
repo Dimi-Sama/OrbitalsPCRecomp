@@ -16,6 +16,7 @@ Needs a display and a GPU; about 3.5 minutes a run. Close other heavy programs. 
 Optional: --height 540|720|1080 (internal 3D resolution), --start 172 --seconds 200 (stop measuring 2 s before exit),
 --start 270 --seconds 322 for the Steam Deck window. Results include the worst interval and share over 1000/35 ms,
 --set NXRT_VK_UPSCALE=fsr (an environment variable for every run; repeat), --ini key=value (Orbitals.ini, repeat),
+--rotate (change which install goes first each round), --label-set NAME:ENV=VAL (override for a single install),
 --only-new-set NAME (apply --set/--ini to one install only), --common-set ENV=VAL for shared cache paths.
 """
 import argparse, base64, csv, io, json, os, platform, re, shutil, statistics, subprocess, sys, tempfile, time, zipfile
@@ -149,6 +150,12 @@ def metrics(run, start, end):
     captured = samples(r"^\[\s*([\d.]+)\] \[vk\] set_capture: ([\d.]+) sampled bindings")
     deferred = samples(r"^\[\s*([\d.]+)\] \[vk\] write-back per frame: ([\d.]+) host barriers deferred")
     batched = samples(r"^\[\s*([\d.]+)\] \[vk\] write-back per frame: [\d.]+ host barriers deferred, ([\d.]+) copy commands saved")
+    calls = r"^\[\s*([\d.]+)\] \[vk\] replay calls per frame: .*?memory uses "
+    uses = samples(calls + r"(\d+) ")
+    synced = samples(calls + r"\d+ \(fast \d+, synced (\d+)\)")
+    memo = samples(r"^\[\s*([\d.]+)\] \[vk\] memory uses per frame .*? \(page_memo\): ([\d.]+)")
+    passes = samples(r"^\[\s*([\d.]+)\] \[vk\] replay up to frame \d+, per frame: .*? ([\d.]+) passes,")
+    submissions = samples(r"^\[\s*([\d.]+)\] \[vk\] GPU time up to frame \d+: .*?, ([\d.]+) submissions per frame")
     pc = statistics.quantiles(iv, n=100, method="inclusive")
     med = lambda v: round(statistics.median(v), 2) if v else None
     slow = sorted(iv, reverse=True)
@@ -161,7 +168,30 @@ def metrics(run, start, end):
             "over_20ms_pct": round(100 * sum(x > 20 for x in iv) / len(iv), 2), "gpu_ms": med(gpu),
             "translation_cpu_ms": med(tr), "draws": med(draws),
             "captured_bindings": med(captured), "deferred_host_barriers": med(deferred),
-            "saved_copy_commands": med(batched)}
+            "saved_copy_commands": med(batched),
+            "memory_uses": med(uses), "memory_synced": med(synced), "page_memo_hits": med(memo),
+            "passes": med(passes), "submissions": med(submissions)}
+
+
+def label_settings(installs, entries):
+    result = {label: {} for label, _ in installs}
+    if len(result) != len(installs):
+        raise ValueError("use a distinct label for each --install")
+    for entry in entries:
+        label, _, spec = entry.partition(":")
+        name, sep, value = spec.partition("=")
+        if label not in result or not name or not sep:
+            raise ValueError("--label-set needs a known LABEL:ENV=VAL")
+        result[label][name] = value
+    return result
+
+
+def run_plan(installs, warmup, rounds, rotate):
+    plan = [(l, p, True, i) for i in range(warmup) for l, p in installs]
+    for i in range(rounds):
+        first = i % len(installs) if rotate else 0
+        plan.extend((l, p, False, i) for l, p in installs[first:] + installs[:first])
+    return plan
 
 
 def main():
@@ -179,6 +209,9 @@ def main():
     ap.add_argument("--set", action="append", default=[], metavar="ENV=VAL")
     ap.add_argument("--ini", action="append", default=[], metavar="key=value")
     ap.add_argument("--only-new-set", default=None, metavar="LABEL", help="apply --set/--ini to this install only")
+    ap.add_argument("--label-set", action="append", default=[], metavar="LABEL:ENV=VAL",
+                    help="per-install overrides, applied last")
+    ap.add_argument("--rotate", action="store_true", help="rotate the first install between measured rounds")
     ap.add_argument("--out", type=Path, default=Path("bench-results"))
     ap.add_argument("--scratch", type=Path, default=None, help="where the run folders go (default: a temp folder)")
     a = ap.parse_args()
@@ -193,6 +226,10 @@ def main():
             if not (p / need).exists():
                 sys.exit(f"{label}: {p / need} not found (--install takes the folder with {MODULE} and Orbitals_data)")
         installs.append((label, p))
+    try:
+        by_label = label_settings(installs, a.label_set)
+    except ValueError as exc:
+        ap.error(str(exc))
     rt = {}
     for spec in a.runtime:
         label, _, f = spec.partition("=")
@@ -207,14 +244,14 @@ def main():
     scratch = a.scratch or Path(tempfile.mkdtemp(prefix="liftoff-bench-"))
     a.out.mkdir(exist_ok=True)
     rows = []
-    plan = [(l, p, True, i) for i in range(a.warmup) for l, p in installs] + \
-           [(l, p, False, i) for i in range(a.rounds) for l, p in installs]
+    plan = run_plan(installs, a.warmup, a.rounds, a.rotate)
     print(f"{platform.platform()}; {len(plan)} runs of about {a.seconds // 60 + 1} minutes", flush=True)
     for label, path, warm, i in plan:
         mine = a.only_new_set in (None, label)
         env = common.copy()
         if mine:
             env.update(s.split("=", 1) for s in a.set)
+        env.update(by_label[label])
         ini = dict(s.split("=", 1) for s in a.ini) if mine else {}
         run = scratch / f"{label}-{'warm' if warm else 'r'}{i + 1}"
         safe_rmtree(run)
