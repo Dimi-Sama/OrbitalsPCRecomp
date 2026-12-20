@@ -992,7 +992,7 @@ static void wb_land(void *arg);
 static int g_wb_dropped_said;
 static _Atomic uint64_t s_wbb_host, s_wbb_dev, s_wbb_fb, s_wbb_forced, s_wbb_drop;
 // Per interval, recording thread only: dispatch ranges by what happened to them, the ring's fullest point, and the ranges seen again in a frame
-static struct { uint64_t ranges, bytes, distinct, distinct_bytes, none, none_bytes, peak, reused, reused_bytes; } g_wbr;
+static struct { uint64_t ranges, bytes, distinct, distinct_bytes, none, none_bytes, peak, reused, reused_bytes, saved_copies, saved_host; } g_wbr;
 static void wbr_note(uint64_t addr, uint64_t len, int planned) {
     enum { N = 4096 };   // a frame has under 1000 ranges
     static struct { uint64_t addr, len, frame; } seen[N];
@@ -1193,15 +1193,39 @@ int vkm_wb_prepare(vkm_writeback *w) {
     return 1;
 }
 // After the shader: exactly the path planned before it
-static void gpu_wrote_base(vkm_writeback *rg, VkCommandBuffer cb) {
+// Return 1 only when a readback was actually recorded here, not queued for close.
+static int gpu_wrote_base(vkm_writeback *rg, VkCommandBuffer cb) {
     wb_t *w = rg->land; rg->land = NULL;
     wblog("rec", w->addr, w->len, 3, 0);
     (void)wb_skip(w->addr, w->len, 1);   // (counts the bytes; the pool's flags were looked at when the plan was made)
     // Posted now either way. Deferred, the record stays valid until the comparison is recorded: its landing runs after this submission completes
-    if (wbc_on() && wbo_add(&g_wbo, w->addr, w->len, vkm_pool_gen(), w)) { wb_post_planned(w); return; }
+    if (wbc_on() && wbo_add(&g_wbo, w->addr, w->len, vkm_pool_gen(), w)) { wb_post_planned(w); return 0; }
     wbo_seal(&g_wbo, w->addr, w->len);
     wb_compare(cb, w);
     wb_post_planned(w);
+    return 1;
+}
+
+// Only plain readbacks from the same buffer into disjoint ring reservations.
+// Flush on a source change, before a GPU comparison or at the region limit.
+// The original landing list and both enclosing barriers stay in place.
+static void wb_close_batch(VkCommandBuffer cb) {
+    copy_batch batch;
+    batch.n = 0;
+    for (int i = 0; i < g_wbo.count; i++) {
+        wb_t *w = g_wbo.e[i].rec;
+        if (w->kind != 3) {
+            batch_flush(&batch, cb);
+            wb_compare(cb, w);
+            continue;
+        }
+        if (batch.n && (batch.src != w->pb || batch.n == 256)) batch_flush(&batch, cb);
+        if (batch.n) g_wbr.saved_copies++;
+        batch.src = w->pb;
+        batch.dst = g_wr;
+        batch.r[batch.n++] = (VkBufferCopy){w->po, w->after_at, w->len};
+    }
+    batch_flush(&batch, cb);
 }
 void vkm_wb_close(void) {
     if (!g_wbo.count) return;
@@ -1209,7 +1233,10 @@ void vkm_wb_close(void) {
     if (cb) {
         vk_mem_barrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
                        VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
-        for (int i = 0; i < g_wbo.count; i++) wb_compare(cb, g_wbo.e[i].rec);
+        static int batch = -1;
+        if (batch < 0) batch = vkc_int("wb_batch_readback", 0);
+        if (batch) wb_close_batch(cb);
+        else for (int i = 0; i < g_wbo.count; i++) wb_compare(cb, g_wbo.e[i].rec);
         wb_to_host(cb);
     } else VKRED("wb_coalesce: %d comparisons with no command buffer", g_wbo.count);
     g_wbo.count = 0;
@@ -1217,16 +1244,22 @@ void vkm_wb_close(void) {
 void vkm_gpu_writebacks(vkm_writeback *ranges, int count) {
     VkCommandBuffer cb = vks_cb();
     if (!cb || !count || wb_off()) { vkm_wb_drop(ranges, count); return; }
+    static int defer_host = -1;
+    if (defer_host < 0) defer_host = vkc_int("wb_defer_host", 0);
+    int immediate = 0;
     // These operations only read game buffers and write to independent staging allocations.
     vk_mem_barrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
                    VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
     for (int i = 0; i < count; i++) {
         wbr_note(ranges[i].a, ranges[i].n, ranges[i].land != NULL || ranges[i].covered);
         if (ranges[i].covered) { ranges[i].covered = 0; g_wbr.reused++; g_wbr.reused_bytes += ranges[i].n; (void)wb_skip(ranges[i].a, ranges[i].n, 1); continue; }
-        if (ranges[i].land) gpu_wrote_base(&ranges[i], cb);
-        else gpu_wrote(ranges[i].a, ranges[i].n, 1);
+        if (ranges[i].land) immediate |= gpu_wrote_base(&ranges[i], cb);
+        else { gpu_wrote(ranges[i].a, ranges[i].n, 1); immediate = 1; }
     }
-    wb_to_host(cb);
+    // Covered and queued ranges are read back only at vkm_wb_close, which
+    // publishes those writes to the host before every split or submission.
+    if (!defer_host || immediate || !g_wbo.count) wb_to_host(cb);
+    else g_wbr.saved_host++;
 }
 void vkm_wb_drop(vkm_writeback *ranges, int count) { for (int i = 0; i < count; i++) if (ranges[i].land) { wb_plan_drop(ranges[i].land); ranges[i].land = NULL; } }
 // Writes whose bytes the CPU knows (inline uniform updates, fills): the GPU writes the mirror in order, guest memory gets the same bytes at completion
@@ -1290,6 +1323,8 @@ void vkm_frame_tick(uint64_t frame) {
     if (g_wbr.ranges) VKLOG("wb_ring per frame: %.1f dispatch ranges (%.1f MB), %.1f distinct (%.1f MB); %.1f without a snapshot (whole range back, %.1f MB); ring %llu MB, at most %.0f MB in use",
         (double)g_wbr.ranges / df, g_wbr.bytes / 1048576.0 / df, (double)g_wbr.distinct / df, g_wbr.distinct_bytes / 1048576.0 / df,
         (double)g_wbr.none / df, g_wbr.none_bytes / 1048576.0 / df, (unsigned long long)(g_ring.size >> 20), g_wbr.peak / 1048576.0);
+    if (g_wbr.saved_host || g_wbr.saved_copies)
+        VKLOG("write-back per frame: %.1f host barriers deferred, %.1f copy commands saved", (double)g_wbr.saved_host / df, (double)g_wbr.saved_copies / df);
     if (g_wbr.reused) VKLOG("wb_coalesce per frame: %.1f ranges (%.1f MB) left to an earlier comparison", (double)g_wbr.reused / df, g_wbr.reused_bytes / 1048576.0 / df);
     memset(&g_wbr, 0, sizeof g_wbr);
     prev = s; prev_frame = frame; t_prev = now;
