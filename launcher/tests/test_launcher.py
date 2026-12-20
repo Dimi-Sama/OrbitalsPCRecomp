@@ -113,6 +113,14 @@ class InstallJobsTest(unittest.TestCase):
         with patch.dict(os.environ, {"ORBITALS_COMPILE_JOBS": "0"}):
             self.assertTrue(1 <= core.install_jobs() <= 16)
 
+    def test_shader_workers_respect_cpu_and_available_memory(self):
+        for logical, gib, expected in ((2, 12, 1), (4, 12, 3), (4, 4, 2), (5, 6, 3), (8, 10, 4), (24, 12, 8),
+                                       (24, 5, 4), (8, 4, 2), (8, 1, 1), (8, None, 4)):
+            with self.subTest(cpu=logical, gib=gib), \
+                    patch.object(core, "logical_processors", return_value=logical), \
+                    patch.object(core, "available_memory", return_value=None if gib is None else gib * 2**30):
+                self.assertEqual(core.shader_workers(), expected)
+
     def test_jobs_leave_room_for_the_system_and_the_recompiler(self):
         GB = 2**30
         self.assertEqual(core.memory_jobs(16 * GB), 21)     # a 32 GB PC with a browser open: still capped at 16 by install_jobs
@@ -348,6 +356,7 @@ class LocalStateTest(unittest.TestCase):
         self.fake_shader_tools(
             "import json, os, sys\nargs = sys.argv\ncache = args[args.index('--cache') + 1]\nos.makedirs(cache, exist_ok=True)\n"
             "assert os.path.isfile(args[args.index('--decoder') + 1])\n"
+            "assert 1 <= int(args[args.index('--workers') + 1]) <= 8\n"
             "print(json.dumps({'phase': 'translate', 'discovered': 4, 'cached': 1, 'translated': 2, 'failed': 1}))\n"
             "done = {'phase': 'done', 'discovered': 4, 'cached': 1, 'translated': 2, 'failed': 1, 'validated': 3, 'seconds': 60}\n"
             "open(os.path.join(cache, 'PREPARED'), 'w').write(json.dumps(done))\nprint(json.dumps(done))\n")

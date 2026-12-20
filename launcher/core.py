@@ -1196,7 +1196,9 @@ def prepare_shaders(game, profiles, on_progress=lambda event: None, task=None):
     cache.mkdir(parents=True, exist_ok=True)
     args = [sys.executable, "-B", str(tools / "nxs_prepare.py"), "--romfs", str(game.romfs), "--cache", str(cache / "cache"),
             "--work", str(profiles.root / "shader-prep" / game.ids["main"]), "--decoder", str(decoder), "--dotnet", str(dotnet)]
-    LOG.info("event=shader_preparation_started")
+    workers = shader_workers()
+    args.extend(["--workers", str(workers)])
+    LOG.info("event=shader_preparation_started workers=%s", workers)
     last = {}
     stopped = "The shader preparation was stopped. Completed shader translations are kept for the next run."
     timed_out = threading.Event()
@@ -1476,17 +1478,23 @@ def install_fraction(step, total, text):
     return max(0.0, min(1.0, done + weights[step - 1] * min(1.0, inside)))
 
 
-def install_jobs():
-    """Compiler jobs for the game's recompilation: one per logical processor the process may use, as many as the free RAM holds
-    (about 0.5 GB a job, 3 GB left to the system and 2.5 GB to the recompiler), at most 16. switchrecomp's MemoryGate also
-    holds back new compilers while less than 1.5 GB is available.
-
-    Measured 2026-12-01 on 48 of the 1.0.5 module's files (i7-14650HX held to some of its P-cores by affinity): 4 cores / 4 threads
-    258 s with 2 jobs (the old half-the-threads rule) -> 162 s with 4; 4c/8t 161 -> 107 s; 6c/6t 195 -> 125 s; 6c/12t 125 -> 94 s;
-    all 24 threads 125 s at 6 jobs (the old cap) -> 87 s at 16, 85 s at 22. A job peaked at 0.35-0.4 GB."""
+def logical_processors():
     cpu_count = getattr(os, "process_cpu_count", None)
     logical = (cpu_count() if cpu_count else None) or (len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()) or 4
-    jobs = max(1, min(16, logical))
+    if WINDOWS:
+        # Python can report every processor in the system even in an affinity-limited job.
+        import ctypes
+        mask, system = ctypes.c_size_t(), ctypes.c_size_t()
+        try:
+            if ctypes.windll.kernel32.GetProcessAffinityMask(
+                    ctypes.c_void_p(-1), ctypes.byref(mask), ctypes.byref(system)) and mask.value:
+                logical = min(logical, mask.value.bit_count())
+        except (AttributeError, OSError):
+            pass
+    return logical
+
+
+def available_memory():
     available = None
     if WINDOWS:
         try:
@@ -1507,6 +1515,32 @@ def install_jobs():
             available = int(fields["MemAvailable"].split()[0]) * 1024
         except (OSError, KeyError, ValueError):
             pass
+    return available
+
+
+def shader_workers():
+    """Each translator owns its own Python process, .NET host and SPIR-V tools.
+    Budget 768 MiB per worker after a 2 GiB reserve. Always allow one to proceed.
+    """
+    logical = logical_processors()
+    # On four logical CPUs a third worker helped, a fourth mainly raised peak commit.
+    workers = 3 if logical in (4, 5) else max(1, min(8, logical // 2))
+    available = available_memory()
+    if available is not None:
+        workers = min(workers, max(1, (available - 2 * 2**30) // (768 * 2**20)))
+    return workers
+
+
+def install_jobs():
+    """Compiler jobs for the game's recompilation: one per logical processor the process may use, as many as the free RAM holds
+    (about 0.5 GB a job, 3 GB left to the system and 2.5 GB to the recompiler), at most 16. switchrecomp's MemoryGate also
+    holds back new compilers while less than 1.5 GB is available.
+
+    Measured 2026-12-01 on 48 of the 1.0.5 module's files (i7-14650HX held to some of its P-cores by affinity): 4 cores / 4 threads
+    258 s with 2 jobs (the old half-the-threads rule) -> 162 s with 4; 4c/8t 161 -> 107 s; 6c/6t 195 -> 125 s; 6c/12t 125 -> 94 s;
+    all 24 threads 125 s at 6 jobs (the old cap) -> 87 s at 16, 85 s at 22. A job peaked at 0.35-0.4 GB."""
+    jobs = max(1, min(16, logical_processors()))
+    available = available_memory()
     if available is not None:
         jobs = min(jobs, memory_jobs(available))
     override = os.environ.get("ORBITALS_COMPILE_JOBS", "")   # advanced: a fixed job count (1-64) for the recompilation
