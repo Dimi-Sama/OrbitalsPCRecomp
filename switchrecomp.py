@@ -326,46 +326,74 @@ def discovery_key(mods):
 
 def discover_entries(prog, mods):
     """Function starts the analysis did not reach: marks and the starts of uncovered code after padding, outside every known function."""
-    import bisect
-    spans = sorted((f.start, f.addrs[-1]) for f in prog.funcs.values())
-    starts = [x for x, _ in spans]
-
-    def covered(a):
-        i = bisect.bisect_right(starts, a) - 1
-        return i >= 0 and spans[i][0] <= a <= spans[i][1]
+    # Walk the sorted spans once. Like bisect_right, use the *last* start <= pc,
+    # even if a nested function ends sooner than the outer one.
+    spans = iter(sorted((f.start, f.addrs[-1]) for f in prog.funcs.values()))
+    upcoming = next(spans, None)
+    end = -1
     found = set()
-    for m in mods:
-        t0, n = m.text[0], m.text[1] // 4
-        words = struct.unpack_from('<%dI' % n, m.image, t0)
+    for m in sorted(mods, key=lambda mod: mod.base + mod.text[0]):
+        offset, size = m.text
+        start = m.base + offset
+        words = getattr(m, '_words', None)
+        if words is None:  # standalone callers without Program's decoded word array
+            words = (v for v, in struct.iter_unpack('<I', memoryview(m.image)[offset:offset + size // 4 * 4]))
         prev_covered = True
-        for i, w in enumerate(words):
-            a = m.base + t0 + 4 * i
-            if w in DISCOVER_PADDING:
+        for pc, word in zip(range(start, start + size, 4), words):
+            if word in DISCOVER_PADDING:
                 continue
-            cov = covered(a)
-            if not cov and (w in DISCOVER_MARKS or prev_covered) and (w >> 16):
-                found.add(a)
-            prev_covered = cov
+            while upcoming is not None and upcoming[0] <= pc:
+                end = upcoming[1]
+                upcoming = next(spans, None)
+            covered = pc <= end
+            if not covered and (word in DISCOVER_MARKS or prev_covered) and word >> 16:
+                found.add(pc)
+            prev_covered = covered
     return sorted(found)
 
 
-def build_hints(recorded, mods, cache_path, say=lambda s: None):
-    """The hints a build uses: the ones this installation recorded while playing and the functions discovered in its executable
-    (cached in cache_path for this exact executable; the first time costs one more analysis)."""
+class DiscoveryProgram(codegen.Program):
+    """Reuse only instruction decoding. The final function boundaries depend on the new hints."""
+    discovering = True
+
+    def compute_leaders(self):
+        if not self.discovering:  # discover_entries needs only the spans
+            super().compute_leaders()
+
+    def restart(self, hints):
+        self.funcs.clear()
+        self.extra_entries.clear()
+        self._lastm = None
+        # The exploration worklist depends on set iteration order. Construct the set
+        # from scratch, exactly like Program.__init__, never update it in place.
+        self.hints = set(hints)
+        self.discovering = False
+
+
+def prepare_analysis(recorded, mods, cache_path, say):
+    """Return canonical hints and, on a cold discovery, the reusable decode cache."""
+    prog = None
     recorded = sorted(set(recorded) | set(bundled_hints(mods)))
     key = discovery_key(mods)
     found = read_discovered(cache_path, key)
     if found is None:
         t0 = time.time()
         say('Looking for functions the analysis misses...')
-        prog = codegen.Program(mods, recorded)
+        prog = DiscoveryProgram(mods, recorded)
         prog.analyze(say)
         found = discover_entries(prog, mods)
         write_discovered(cache_path, key, found)
         say('Discovered functions: %d (%.0fs)' % (len(found), time.time() - t0))
     else:
         say('Discovered functions: %d (cached)' % len(found))
-    return sorted(set(recorded) | set(found))
+    hints = sorted(set(recorded) | set(found))
+    if prog is not None:
+        prog.restart(hints)
+    return hints, prog
+
+
+def build_hints(recorded, mods, cache_path, say=lambda s: None):
+    return prepare_analysis(recorded, mods, cache_path, say)[0]
 
 
 def read_discovered(path, key):
@@ -886,10 +914,12 @@ def main():
     hints = read_hints(base + '.hints')
     if hints:
         say('Previous execution hints: %d' % len(hints))
+    prog = None
     if not a.no_discover and not a.interp_only:
-        hints = build_hints(hints, mods, base + '.discovered', say)
+        hints, prog = prepare_analysis(hints, mods, base + '.discovered', say)
     inputs = generation_inputs(a.input, title, a.chunk, a.interp_only, hints, romfs)
-    prog = codegen.Program(mods, hints)
+    if prog is None:
+        prog = codegen.Program(mods, hints)
     if a.interp_only:
         prog.funcs = {}; prog.extra_entries = set()
     else:
