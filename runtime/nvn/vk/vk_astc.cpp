@@ -11,6 +11,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include "../gfx/nvn_env_path.h"
 #include <shlobj.h>
 #include <atomic>
 #include <cstdio>
@@ -365,7 +366,7 @@ extern "C" void vka_wait_idle(void) { std::unique_lock<std::mutex> lk(g_mu); g_i
 extern "C" int vka_init(const char *dir) {
     if (dir && *dir) MultiByteToWideChar(CP_UTF8, 0, dir, -1, g_dir, MAX_PATH);
     else {
-        const char *e = getenv("NXRT_VK_CACHE_DIR"); wchar_t base[MAX_PATH] = L"";
+        NVN_ENV_PATH(e, "NXRT_VK_CACHE_DIR"); wchar_t base[MAX_PATH] = L"";
         if (e && *e) MultiByteToWideChar(CP_UTF8, 0, e, -1, base, MAX_PATH);
         else { wchar_t *la = nullptr; if (SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la) == S_OK) { _snwprintf(base, MAX_PATH, L"%ls\\pokopia-native", la); CreateDirectoryW(base, nullptr); _snwprintf(base, MAX_PATH, L"%ls\\pokopia-native\\vulkan", la); CoTaskMemFree(la); } }
         if (base[0]) { CreateDirectoryW(base, nullptr); _snwprintf(g_dir, MAX_PATH, L"%ls\\astc-bc7", base); }
