@@ -23,6 +23,8 @@ LEGAL: does not include or download games, keys or firmware. Use your own copy.
 """
 import argparse, os, sys, shlex, shutil, subprocess, time, hashlib, filecmp, re, struct, tempfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -127,7 +129,20 @@ def run_cc(cmd, cc, **kw):
 
 
 # ======================================================================= codegen
+# The generation and module recipes remain independent of scheduling. Only
+# notify the current build, after the file has been completely written.
+_unit_ready = ContextVar('unit_ready', default=None)
+
+
 def write_if_changed(p, text):
+    changed = _write_source(p, text)
+    notify = _unit_ready.get()
+    if notify and re.fullmatch(r'code_[0-9A-F]+\.c', os.path.basename(p)):
+        notify(p)
+    return changed
+
+
+def _write_source(p, text):
     # don't touch unchanged files so make-style reuse of the .o works
     try:
         with open(p, 'r', encoding='utf-8') as fi:
@@ -530,6 +545,60 @@ class MemoryGate:
     def __exit__(self, *exc):
         with self.cond:
             self.running -= 1; self.cond.notify_all()
+
+
+def overlap_jobs(jobs, available):
+    # The generator still holds the decoded program and must build the large
+    # dispatch tables. Keep 5 GiB free and budget 1.5 GiB per Clang job.
+    if available is None or jobs < 4:
+        return 0
+    return max(0, min(6, jobs - 2, (available - 5 * 2**30) // (1536 * 2**20)))
+
+
+@contextmanager
+def overlap_codegen(cc, opt, build, target_win, jobs, say, object_cache, enabled):
+    """Populate only the existing content-addressed object cache. The normal
+    compile_all later rechecks every key and determines the exact link order."""
+    if not enabled or not overlap_jobs(jobs, available_memory()):
+        yield
+        return
+    compiler = compiler_identity(cc)
+    pending = []
+    future = None
+    warmed = 0
+
+    def warm(paths, count):
+        try:
+            compile_all(paths, cc, opt, build, target_win, count, lambda _: None,
+                        object_cache=object_cache, compiler=compiler)
+            return len(paths)
+        except (SystemExit, OSError, subprocess.SubprocessError):
+            # Leave diagnostics and retries to the ordinary compilation.
+            return 0
+
+    def ready(path):
+        nonlocal future, warmed
+        pending.append(path)
+        if len(pending) < 12 or (future and not future.done()):
+            return
+        if future:
+            warmed += future.result()
+            future = None
+        count = overlap_jobs(jobs, available_memory())
+        if count:
+            batch = pending[:12]
+            del pending[:12]
+            future = pool.submit(warm, batch, count)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        token = _unit_ready.set(ready)
+        try:
+            yield
+        finally:
+            _unit_ready.reset(token)
+    if future:
+        warmed += future.result()
+    say('Early object cache: %d units checked during C generation' % warmed)
 
 
 def compile_all(files, cc, opt, outdir, target_win, jobs, say, extra_flags=(), *, object_cache=None, compiler=None):
@@ -940,7 +1009,10 @@ def main():
     build = base + '_build'
     os.makedirs(build, exist_ok=True)
     say('Translating ARM64 to C...')
-    files = gen_module(prog, mods, npdm, build, title, a.chunk, say)
+    overlap = (os.environ.get('SWR_PIPELINE_COMPILE') == '1' and not a.no_build
+               and is_zig(cc) and not extra_cflags(cc, a.native))
+    with overlap_codegen(cc, a.O, build, target_win, a.jobs, say, a.object_cache, overlap):
+        files = gen_module(prog, mods, npdm, build, title, a.chunk, say)
     module_build.write_json(Path(build) / 'generation.json', inputs | {'units': [Path(file).name for file in files]})
     datadir = base + '_data'
     if not a.no_copy_data:
