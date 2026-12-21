@@ -489,32 +489,7 @@ class Launcher:
         if self.game and not shader_preparation(self.game, self.profiles) and not self.profiles.data.get("shader_prep_declined"):
             return Card("Shaders are not prepared", "The first session pauses for each new one. Preparing them all takes about 15 minutes, "
                         "once.", [("Prepare now", act(self.prepare_shaders)), ("Not now", act(self.skip_shaders))])
-        if self.game and self.optimize_offered():
-            return Card("The game code can run faster", "Some functions still run in the interpreter, the slow path. Recompiling them takes about as "
-                        "long as the first setup, once. Saves, settings and shaders stay; the current code is kept until the new one passes its checks.",
-                        [("Optimize now", act(self.optimize_now)), ("Not now", act(self.skip_optimize))])
         return None
-
-    def optimize_signature(self):
-        """What the card was declined for: it comes back when the kit or a session brings more functions."""
-        st = core.optimization_status(self.game)
-        return [st["new"], st["discovered_missing"], st["compiled"]]
-
-    def optimize_offered(self):
-        try:
-            if self.process:
-                return False
-            st = core.optimization_status(self.game)
-            # Missing discovery metadata is not evidence that a rebuild would add code.
-            # Keep manual discovery in Tools for older installations.
-            return (st["available"] and bool(st["new"] or st["discovered_missing"])
-                    and self.profiles.data.get("optimize_declined") != self.optimize_signature())
-        except (OSError, LauncherError, ValueError):
-            return False
-
-    def skip_optimize(self):
-        self.profiles.update(optimize_declined=self.optimize_signature())
-        self.refresh()
 
     def skip_shaders(self):
         self.profiles.update(shader_prep_declined=True)
