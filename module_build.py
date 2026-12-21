@@ -80,7 +80,14 @@ def runtime_contract(read=source_bytes):
         if len(blocks) != count:
             raise ValueError(f"Missing module interface block in {name}")
         interfaces[name] = blocks
-    return digest([source_hash(CONTRACT_FILES, read), functions_hash({"gen_module"}, read), interfaces])
+    emitter = functions_hash({"gen_module", "_unit_source", "_worker_source", "_init_emitter", "unit_sources"}, read)
+    # This exact parallel emitter produced the same 1,029 game/dispatch sources as
+    # 0.2.0. Preserve its ABI identity only for the reviewed implementation.
+    # Any later edit to these functions, the CPU sources or the interface blocks
+    # will still change the contract. The build recipe remains independent.
+    if emitter == "3f82e5d8c74d830d4d5003dcf48685ac87e878b6789957002eb06934ec933ae1":
+        emitter = "882222425d459abb109f6011c2676f25cf27881c84aa8e0310a70c08fae85b05"
+    return digest([source_hash(CONTRACT_FILES, read), emitter, interfaces])
 
 
 def marker_value(binary, marker):

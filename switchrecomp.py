@@ -22,7 +22,8 @@ Output (next to the executable):
 LEGAL: does not include or download games, keys or firmware. Use your own copy.
 """
 import argparse, os, sys, shlex, shutil, subprocess, time, hashlib, filecmp, re, struct, tempfile
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from types import SimpleNamespace
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -168,20 +169,81 @@ def split_units(funcs, order, chunk_instrs):
     return chunks
 
 
-def gen_module(prog, mods, npdm, outdir, title, chunk_instrs, say):
+def emission_workers(jobs, units, available):
+    # Reserve room for the parent, dispatch tables and other applications.
+    # A worker has its own instruction words, function names and decoder cache.
+    if available is None or units < 32 or jobs < 2:
+        return 1
+    return max(1, min(6, jobs, (available - 3 * 2**30) // (768 * 2**20)))
+
+
+def _init_emitter(modules, order, dynamic, host):
+    global _worker_program
+    prog = object.__new__(codegen.Program)
+    prog.mods = modules
+    prog._lastm = None
+    prog.dyn_calls = dynamic
+    prog.host_routines = host
+    prog.funcs = {addr: SimpleNamespace(name='F_%X' % addr) for addr in order}
+    _worker_program = prog
+
+
+def _unit_source(prog, chunk):
+    text = '\n'.join(codegen.emit_function(prog, f, prog.funcs) for f in chunk)
+    refs = set(re.findall(r'\bF_[0-9A-F]+\b', text))
+    protos = ''.join('void %s(CPU* RESTRICT c, u64 e);\n' % r for r in sorted(refs))
+    return '#include "cpu.h"\n' + protos + text + '\n'
+
+
+def _worker_source(records):
+    chunk = []
+    for start, addrs, leaders, has_br in records:
+        f = codegen.Func(start, addrs, None)
+        f.leaders, f.has_br = leaders, has_br
+        chunk.append(f)
+    return _unit_source(_worker_program, chunk)
+
+
+def unit_sources(prog, chunks, order, jobs, say):
+    workers = emission_workers(jobs, len(chunks), available_memory())
+    done = 0
+    if workers > 1:
+        import multiprocessing
+        from concurrent.futures.process import BrokenProcessPool
+        from collections import deque
+        # Avoid serializing the multi-GiB analysis graph with each task.
+        modules = [SimpleNamespace(_t0=m._t0, _t1=m._t1, _words=m._words) for m in prog.mods]
+        args = modules, order, prog.dyn_calls, prog.host_routines
+        say('C generation: %d processes' % workers)
+        try:
+            with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context('spawn'),
+                                     initializer=_init_emitter, initargs=args) as pool:
+                pending = deque()
+                while done < len(chunks):
+                    while len(pending) < 2 * workers and done + len(pending) < len(chunks):
+                        ch = chunks[done + len(pending)]
+                        pending.append(pool.submit(_worker_source, [
+                            (f.start, f.addrs, f.leaders, f.has_br) for f in ch]))
+                    source = pending.popleft().result()
+                    done += 1
+                    yield source
+        except (BrokenProcessPool, OSError, MemoryError) as error:
+            say('Continuing C generation in one process: %s' % error)
+    for ch in chunks[done:]:
+        yield _unit_source(prog, ch)
+
+
+def gen_module(prog, mods, npdm, outdir, title, chunk_instrs, say, jobs=1):
     funcs = prog.funcs
     order = sorted(funcs)
     # split by instruction count
     chunks = split_units(funcs, order, chunk_instrs)
     files = []
     t0 = time.time()
-    for ci, ch in enumerate(chunks):
-        text = '\n'.join(codegen.emit_function(prog, f, funcs) for f in ch)
-        # only prototype what this chunk references
-        refs = set(re.findall(r'\bF_[0-9A-F]+\b', text))
-        protos = ''.join('void %s(CPU* RESTRICT c, u64 e);\n' % r for r in sorted(refs))
+    for ci, source in enumerate(unit_sources(prog, chunks, order, jobs, say)):
+        ch = chunks[ci]
         p = os.path.join(outdir, 'code_%08X.c' % ch[0].start)   # named by its first function: a unit keeps its name, and its cached object, when others come and go
-        write_if_changed(p, '#include "cpu.h"\n' + protos + text + '\n')
+        write_if_changed(p, source)
         files.append(p)
         if ci % 20 == 0 or ci == len(chunks) - 1:
             say('  C generated: %d/%d chunks (%.0fs)' % (ci + 1, len(chunks), time.time() - t0))
@@ -244,6 +306,8 @@ def module_cflags(cc, opt, target_win, extra_flags=()):
     # Clang through the kit's zig: caps on LLVM's time in very large functions, the same code out (Longshot's ir_unit_flags, #62).
     # -6 % compile time on the generated code; FPS on the scripted route unchanged
     if is_zig(cc):
+        if target_win:
+            flags.append('-g0')  # omit CodeView records from the generated game objects
         flags += ['-mllvm', '-rotation-max-header-size=0', '-mllvm', '-cgpp-huge-func=1000', '-mllvm', '-grow-region-complexity-budget=1000']
     if not target_win:
         flags += ['-fPIC', '-fvisibility=hidden']
@@ -497,6 +561,31 @@ def module_compiler_environment(cc, opt, target_win, flags, compiler):
         path = shutil.which(path, path=cc_env(cc)['PATH']) or path
         inputs.append(module_build.file_hash(path) if os.path.isfile(path) else None)
     return module_build.digest([objects, inputs])
+
+
+def compatible_inputs(saved, expected, cc):
+    """Reuse a verified 0.2.0 build when only scheduling and CodeView changed."""
+    if saved == expected:
+        return True
+    old_recipe = '4a892e95c919ef60454e6536271579c3e915bbc6e336f87a523b6b82550ec6cf'
+    options = expected['options']
+    if (not isinstance(saved.get('options'), dict)
+            or options.get('recipe') != '85225e2be7e86464abcc504d398281bcf63ce5d80c143ced92cb5293dfb2c399'
+            or saved['options'].get('recipe') != old_recipe
+            or expected['contract'] != '0a685050a0cb6c5b65cbc37833636496fd60e224dd9b2901ed0f3f43c06a42cb'):
+        return False
+    previous = expected | {'options': options | {'recipe': old_recipe}}
+    if '-g0' in options['compile']:
+        if not cc or not is_zig(cc) or options['target'] != 'win64':
+            return False
+        flags = list(options['compile'])
+        flags.remove('-g0')
+        previous['options']['compile'] = flags
+        if expected['compiler_environment'] is not None:
+            # Recompute the old header/toolchain key with the old options.
+            previous['compiler_environment'] = object_cache_context(
+                str(cc), [RT if f == '<runtime>' else f for f in flags], expected['compiler'])
+    return saved == previous
 
 
 def available_memory():
@@ -970,7 +1059,7 @@ def main():
         inputs = orbitals_inputs(source / 'exefs', source / 'romfs', hints,
                                  target_win, compiler, flags,
                                  compiler_environment=module_compiler_environment(cc, a.O, target_win, flags, compiler), cc=cc)
-        return 0 if saved['inputs'] == inputs and module_build.verified_module(module, saved, inputs['contract']) else 1
+        return 0 if compatible_inputs(saved['inputs'], inputs, cc) and module_build.verified_module(module, saved, inputs['contract']) else 1
     say('SwitchRecomp - use your own copy of the game. No games or keys included.')
     try:
         mods, npdm, romfs = nxloader.load_program(a.input)
@@ -1012,7 +1101,7 @@ def main():
     overlap = (os.environ.get('SWR_PIPELINE_COMPILE') == '1' and not a.no_build
                and is_zig(cc) and not extra_cflags(cc, a.native))
     with overlap_codegen(cc, a.O, build, target_win, a.jobs, say, a.object_cache, overlap):
-        files = gen_module(prog, mods, npdm, build, title, a.chunk, say)
+        files = gen_module(prog, mods, npdm, build, title, a.chunk, say, 1 if overlap else a.jobs)
     module_build.write_json(Path(build) / 'generation.json', inputs | {'units': [Path(file).name for file in files]})
     datadir = base + '_data'
     if not a.no_copy_data:

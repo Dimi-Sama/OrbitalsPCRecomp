@@ -116,7 +116,7 @@ def plan(game, source=None):
         if cross:
             expected["options"]["cross_recipe"] = build.source_hash(("tools/steamdeck/cross/build.py",))
             expected["options"]["compile"] = [flag for flag in expected["options"]["compile"] if flag not in CROSS_DROPPED_FLAGS]
-        if saved["inputs"] != expected or not build.verified_module(module, saved, contract):
+        if not sw.compatible_inputs(saved["inputs"], expected, cc) or not build.verified_module(module, saved, contract):
             return RECOMPILE
     except (AttributeError, OSError, ValueError, KeyError, subprocess.SubprocessError):
         return RECOMPILE
