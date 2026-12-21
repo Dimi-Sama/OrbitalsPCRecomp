@@ -7,7 +7,7 @@ enum { SETTINGS_MESSAGE=WM_APP+9, SETTINGS_MENU=0x1C10, SETTINGS_REVERT_TIMER=0x
        SETTINGS_ROWS_Y=150, SETTINGS_ROW_STEP=82, SETTINGS_ROW_HEIGHT=72, SETTINGS_FROM_GAME=0x10000,
        SETTINGS_LIST_Y=108, SETTINGS_LIST_STEP=47, SETTINGS_LIST_HEIGHT=43,
        SETTINGS_CONFIRM_Y=344, SETTINGS_CONFIRM_HEIGHT=78, SETTINGS_KEEP_X=48, SETTINGS_REVERT_X=334, SETTINGS_CONFIRM_WIDTH=258 };
-enum SettingsRow { SET_DISPLAY, SET_SIZE, SET_TV, SET_VSYNC, SET_FPS, SET_SCENE, SET_UPSCALE, SET_TEMPORAL, SET_FOV, SET_FPS_COUNTER, SET_FPS_CORNER, SET_VOLUME, SET_KEYBOARD, SET_MOUSE, SET_MOUSE_SENSITIVITY, SET_VIBRATION };
+enum SettingsRow { SET_DISPLAY, SET_SIZE, SET_TV, SET_VSYNC, SET_FPS, SET_SCENE, SET_UPSCALE, SET_TEMPORAL, SET_FOV, SET_FPS_COUNTER, SET_FPS_CORNER, SET_QUIT, SET_VOLUME, SET_KEYBOARD, SET_MOUSE, SET_MOUSE_SENSITIVITY, SET_VIBRATION };
 
 static HWND settings_window;
 static int settings_tab, settings_row, settings_saved_size, settings_vsync, settings_fps, settings_audio_muted;
@@ -23,11 +23,11 @@ static struct {
   int value;
 } settings_display;
 enum { SETTINGS_TABS=5 };
-static const char* const settings_tabs[SETTINGS_TABS]={"Display","Graphics","Overlay","Audio","Controls"};
+static const char* const settings_tabs[SETTINGS_TABS]={"Display","Graphics","Game","Audio","Controls"};
 static const int settings_first[SETTINGS_TABS+1]={SET_DISPLAY,SET_SCENE,SET_FPS_COUNTER,SET_VOLUME,SET_KEYBOARD,SET_VIBRATION+1};
-static const char* const settings_keys[]={"borderless","window_height","tv_resolution","vsync","fps","scene_height","upscale","temporal","fov","fps_counter","fps_counter_corner","volume","keyboard","mouse","mouse_sensitivity","vibration"};
+static const char* const settings_keys[]={"borderless","window_height","tv_resolution","vsync","fps","scene_height","upscale","temporal","fov","fps_counter","fps_counter_corner",NULL,"volume","keyboard","mouse","mouse_sensitivity","vibration"};
 static const char* const settings_names[]={
-  "Window mode","Window resolution","TV resolution","VSync","Frame rate","3D resolution","Upscaling filter","Temporal upscaler","Field of view","FPS counter","Counter position","Master volume","Keyboard player","Right stick","Mouse sensitivity","Vibration"
+  "Window mode","Window resolution","TV resolution","VSync","Frame rate","3D resolution","Upscaling filter","Temporal upscaler","Field of view","FPS counter","Counter position","Quit game","Master volume","Keyboard player","Right stick","Mouse sensitivity","Vibration"
 };
 static const char* const settings_details[]={
   "Switch between a resizable window and the full display.",
@@ -41,6 +41,7 @@ static const char* const settings_details[]={
   "Widen or narrow the camera, in percent of the game's own.",
   "Show the frames the game presents each second.",
   "Choose the corner of the window the counter sits in.",
+  "Return to the desktop. Unsaved progress will be lost.",
   "Adjust the sound sent to your audio device.",
   "Assign the keyboard and mouse to a player.",
   "Use the mouse as the right stick alongside I J K L.",
@@ -139,6 +140,7 @@ static int settings_enabled(enum SettingsRow row){
 
 static int settings_choice_count(enum SettingsRow row){
   switch(row){
+  case SET_QUIT: return 2;
   case SET_SIZE: return sizeof settings_window_sizes/sizeof *settings_window_sizes;
   case SET_TV: return sizeof settings_tv_sizes/sizeof *settings_tv_sizes;
   case SET_SCENE: return sizeof settings_scene_sizes/sizeof *settings_scene_sizes;
@@ -158,7 +160,8 @@ static int settings_current_choice(enum SettingsRow row){
   }
 }
 static void settings_choice_label(enum SettingsRow row,int index,char* text,size_t size){
-  if(row==SET_TV){
+  if(row==SET_QUIT) snprintf(text,size,"%s",index?"Quit to desktop":"Cancel");
+  else if(row==SET_TV){
     int w=settings_tv_sizes[index][0], h=settings_tv_sizes[index][1];
     snprintf(text,size,"%d x %d   %s",w,h,settings_tv_aspect(w,h));
   }else if(row==SET_FPS_CORNER) snprintf(text,size,"%s",settings_corner_names[index]);
@@ -172,6 +175,7 @@ static void settings_choice_label(enum SettingsRow row,int index,char* text,size
 
 static void settings_value(enum SettingsRow row, char* text, size_t size){
   switch(row){
+  case SET_QUIT: snprintf(text,size,"Confirm"); break;
   case SET_DISPLAY: snprintf(text,size,"%s",g_fullscreen?"Borderless":"Windowed"); break;
   case SET_SIZE: snprintf(text,size,"%d x %d",g_ww,g_wh); break;
   case SET_TV:
@@ -265,6 +269,9 @@ static void settings_apply_choice(enum SettingsRow row,int index){
   settings_choice=-1;
   if(settings_enabled(row) && index!=settings_current_choice(row)){
     switch(row){
+    case SET_QUIT:
+      if(index==1) PostMessageA(g_hwnd,WM_CLOSE,0,0);
+      break;
     case SET_SIZE: settings_preview_display(row,settings_window_sizes[index]); break;
     case SET_TV: settings_preview_display(row,index); break;
     case SET_SCENE:
@@ -292,7 +299,7 @@ static void settings_open_choices(void){
 }
 
 static void settings_change(enum SettingsRow row, int direction){
-  if(!settings_enabled(row) || settings_display.deadline) return;
+  if(row==SET_QUIT || !settings_enabled(row) || settings_display.deadline) return;
   int count=settings_choice_count(row);
   if(count){
     int current=settings_current_choice(row);
@@ -400,7 +407,9 @@ static void settings_paint_choices(HDC dc,HFONT title,HFONT body,HFONT small){
   cw_text(dc,small,"Enter / South to select   Esc / East to go back",28,583,584,28,DT_LEFT,settings_muted);
 }
 static void settings_paint_menu(HDC dc,HFONT title,HFONT body,HFONT small){
-  cw_text(dc,title,"PC settings",28,16,450,56,DT_LEFT,settings_text);
+  cw_text(dc,title,"PC settings",28,16,370,56,DT_LEFT,settings_text);
+  cw_rect(dc,410,28,122,34,settings_surface);
+  cw_text(dc,small,"Quit game",410,28,122,34,DT_CENTER,settings_accent);
   cw_rect(dc,544,28,68,34,settings_surface);
   cw_text(dc,small,"Close",544,28,68,34,DT_CENTER,settings_text);
   for(int i=0;i<SETTINGS_TABS;i++){
@@ -420,7 +429,7 @@ static void settings_paint_menu(HDC dc,HFONT title,HFONT body,HFONT small){
     COLORREF control=settings_enabled(i)?settings_accent:settings_muted;
     if(settings_enabled(i) && settings_choice_count(i)){
       cw_text(dc,body,value,338,y+9,166,32,DT_CENTER,control);
-      cw_text(dc,small,"List >",514,y+9,70,32,DT_CENTER,control);
+      cw_text(dc,small,i==SET_QUIT?">":"List >",514,y+9,70,32,DT_CENTER,control);
     }else{
       if(settings_enabled(i)){
         cw_text(dc,body,"<",380,y+9,32,32,DT_CENTER,control);
@@ -548,6 +557,11 @@ static LRESULT CALLBACK settings_proc(HWND window,UINT message,WPARAM key,LPARAM
       return 0;
     }
     if(y>=28 && y<62 && x>=544 && x<612) settings_close();
+    else if(y>=28 && y<62 && x>=410 && x<532){
+      settings_select_tab(2);
+      settings_row=SET_QUIT;
+      settings_open_choices();
+    }
     else if(y>=94 && y<138 && x>=28 && x<612 && (x-28)%118<110) settings_select_tab((x-28)/118);
     else if(y>=SETTINGS_ROWS_Y && x>=28 && x<612){
       int row_offset=y-SETTINGS_ROWS_Y;

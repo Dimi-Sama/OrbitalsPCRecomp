@@ -336,6 +336,10 @@ The launcher's **SETTINGS** set the graphics (preset, frame rate, 3D resolution,
 and the launcher. On Windows, the game's own **Settings** screen (main and pause menus) also opens **PC settings** in the game window:
 window mode, 3D resolution, volume, keyboard player, mouse camera and vibration apply during play.
 
+To quit, open **F10** (or **L + R + Plus** on a controller). On Windows click **Quit game** at the top or choose
+**Game → Quit game**. On Linux select **Quit game** at the bottom of the list. Choose **Quit to desktop** to confirm.
+**Cancel** is selected first. Unsaved progress will be lost if you quit.
+
 | Setting | Where | Values |
 |---|---|---|
 | Frame pacing | SETTINGS → GRAPHICS, `Orbitals.ini` `ue_fps` | `0` reference (30 FPS, default), `30` async replay, `60` experimental |

@@ -1,9 +1,9 @@
 /* Orbitals PC Recomp. GNU AGPL v3.0 with the additional terms of NOTICE.txt. */
 /* Included by backend_x11.c. The window, saved settings and input drain belong to video_poll. */
 #include "settings_choices.h"
-enum PcRow { PC_DISPLAY, PC_SIZE, PC_TV, PC_VSYNC, PC_FPS, PC_SCENE, PC_UPSCALE, PC_TEMPORAL, PC_FOV, PC_COUNTER, PC_CORNER, PC_VOLUME, PC_KEYBOARD, PC_MOUSE, PC_MSENS, PC_VIBRATION, PC_ROWS };   /* the same rows, in the same order, as settings_win32.inc */
+enum PcRow { PC_DISPLAY, PC_SIZE, PC_TV, PC_VSYNC, PC_FPS, PC_SCENE, PC_UPSCALE, PC_TEMPORAL, PC_FOV, PC_COUNTER, PC_CORNER, PC_VOLUME, PC_KEYBOARD, PC_MOUSE, PC_MSENS, PC_VIBRATION, PC_QUIT, PC_ROWS };   /* keep actions after all saved preferences */
 static const char *const pc_keys[] = {"borderless","window_height","tv_resolution","vsync","fps","scene_height","upscale","temporal","fov","fps_counter","fps_counter_corner","volume","keyboard","mouse","mouse_sensitivity","vibration"};
-static const char *const pc_labels[] = {"Window mode","Window resolution","TV resolution","VSync","Frame rate","3D resolution","Upscaling filter","Temporal upscaler","Field of view","FPS counter","Counter position","Master volume","Keyboard player","Right stick","Mouse sensitivity","Vibration"};
+static const char *const pc_labels[] = {"Window mode","Window resolution","TV resolution","VSync","Frame rate","3D resolution","Upscaling filter","Temporal upscaler","Field of view","FPS counter","Counter position","Master volume","Keyboard player","Right stick","Mouse sensitivity","Vibration","Quit game"};
 static int pc_saved[PC_ROWS];   /* -1 until a row was saved (pc_load sets them) */
 static int pc_fps;   /* 0 = 30 reference, 30 = 30 async, 60 = 60 experimental (SWR_PRESENT_INTERVAL / SWR_ASYNC_SUBMIT) */
 static const int pc_frame_rates[]={0,30,60};
@@ -56,7 +56,7 @@ static void pc_load(int *width,int *height){
     int value;
     while(fgets(line,sizeof line,f)){
       if(sscanf(line," %31[a-z_] = %d %c",key,&value,&extra)!=2) continue;
-      for(int i=0;i<PC_ROWS;i++) if(!strcmp(key,pc_keys[i]) && pc_valid(i,value)) pc_saved[i]=value;
+      for(int i=0;i<PC_QUIT;i++) if(!strcmp(key,pc_keys[i]) && pc_valid(i,value)) pc_saved[i]=value;
     }
     fclose(f);
   }
@@ -96,7 +96,7 @@ static void pc_save(enum PcRow row,int value){
     FILE* f=fdopen(fd,"w");
     if(f){
       int ok=fputs("[Settings]\n",f)!=EOF;
-      for(int i=0;i<PC_ROWS;i++){
+      for(int i=0;i<PC_QUIT;i++){
         if(pc_saved[i]>=0 && fprintf(f,"%s=%d\n",pc_keys[i],pc_saved[i])<0) ok=0;
       }
       if(fclose(f)==0 && ok && rename(tmp,pc_path)==0) success=1;
@@ -130,6 +130,7 @@ static int pc_enabled(int row){
 }
 
 static int pc_choice_count(int row){
+  if(row==PC_QUIT) return 2;
   if(row==PC_TV) return sizeof settings_tv_sizes/sizeof *settings_tv_sizes;
   if(row==PC_SIZE) return sizeof settings_window_sizes/sizeof *settings_window_sizes;
   if(row==PC_SCENE) return sizeof settings_scene_sizes/sizeof *settings_scene_sizes;
@@ -138,6 +139,7 @@ static int pc_choice_count(int row){
   return 0;
 }
 static int pc_current_choice(int row){
+  if(row==PC_QUIT) return -1;
   if(row==PC_CORNER) return pc_corner;
   if(row==PC_UPSCALE) return nvn_upscale_get();
   if(row==PC_TV) return settings_tv_index(g_display_w?g_display_w:1920,g_display_h?g_display_h:1080);
@@ -145,6 +147,7 @@ static int pc_current_choice(int row){
   return g_ww==g_wh*16/9?settings_size_index(settings_window_sizes,pc_choice_count(row),g_wh):-1;
 }
 static void pc_choice_label(int row,int index,char* text,size_t size){
+  if(row==PC_QUIT){ snprintf(text,size,"%s",index?"Quit to desktop (lose unsaved progress)":"Cancel"); return; }
   if(row==PC_TV){
     int w=settings_tv_sizes[index][0], h=settings_tv_sizes[index][1];
     snprintf(text,size,"%d x %d   %s",w,h,settings_tv_aspect(w,h));
@@ -187,6 +190,7 @@ static void pc_value(int row,char* value,size_t size){
   case PC_KEYBOARD: snprintf(value,size,"Player %d",g_kb_player); break;
   case PC_MOUSE: snprintf(value,size,"%s",mouse_mode?"Mouse + keys":"I J K L keys"); break;
   case PC_MSENS: snprintf(value,size,"%d%%",mouse_sensitivity); break;
+  case PC_QUIT: snprintf(value,size,"Confirm"); break;
   case PC_VIBRATION: snprintf(value,size,"%s",g_vibration?"On":"Off"); break;
   }
 }
@@ -316,6 +320,7 @@ static void pc_apply_choice(int index){
   pc_choice=-1;
   if(pc_enabled(pc_row) && index!=pc_current_choice(pc_row)){
     switch(pc_row){
+    case PC_QUIT: if(index==1) g_quit=1; break;
     case PC_SIZE: {
       int height=settings_window_sizes[index];
       pc_preview_display(height,height*16/9,height);
@@ -347,7 +352,7 @@ static void pc_open_choices(void){
   pc_paint();
 }
 static void pc_change(int direction){
-  if(pc_display.deadline || !pc_enabled(pc_row)) return;
+  if(pc_row==PC_QUIT || pc_display.deadline || !pc_enabled(pc_row)) return;
   int count=pc_choice_count(pc_row);
   if(count){
     int current=pc_current_choice(pc_row);

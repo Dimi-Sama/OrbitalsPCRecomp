@@ -11,6 +11,7 @@
 
 typedef uint64_t u64;
 typedef struct { u64 buttons; int lx,ly,rx,ry; } PadState;
+static int g_quit;
 static Display* dpy;
 static Window win;
 static int g_ww=960,g_wh=540,g_fullscreen,g_want_fs,mouse_focused=1,volume=50;
@@ -132,6 +133,13 @@ int main(void){
   pc_row=PC_VOLUME;
   pc_change(1);
   assert(volume==55 && pc_saved[PC_VOLUME]==55);
+  pc_row=PC_QUIT;
+  pc_key(XK_Left); pc_key(XK_Right);
+  assert(!g_quit && pc_choice<0);
+  pc_key(XK_Return); pc_key(XK_Return);
+  assert(!g_quit && pc_choice<0);
+  pc_key(XK_Return); pc_key(XK_Down); pc_key(XK_Return);
+  assert(g_quit && pc_saved[PC_QUIT]==-1);
 
   pads[0].buttons=1;
   pc_controller(pads);

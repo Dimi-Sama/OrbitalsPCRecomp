@@ -154,6 +154,16 @@ int main(void){
   press(VK_RIGHT);
   assert(upscale_mode==UPSCALE_STANDARD);
 
+  MSG msg;
+  click(460,45);
+  assert(settings_row==SET_QUIT && settings_choice==0);
+  press(VK_RETURN);
+  press(VK_LEFT); press(VK_RIGHT);
+  assert(settings_choice<0 && !PeekMessageA(&msg,g_hwnd,WM_CLOSE,WM_CLOSE,PM_REMOVE));
+  press(VK_RETURN); press(VK_DOWN); press(VK_ESCAPE);
+  assert(!PeekMessageA(&msg,g_hwnd,WM_CLOSE,WM_CLOSE,PM_REMOVE));
+  press(VK_RETURN); press(VK_DOWN); press(VK_RETURN);
+  assert(PeekMessageA(&msg,g_hwnd,WM_CLOSE,WM_CLOSE,PM_REMOVE));
   settings_close();
   DestroyWindow(g_hwnd);
   DeleteFileA(settings_path);
