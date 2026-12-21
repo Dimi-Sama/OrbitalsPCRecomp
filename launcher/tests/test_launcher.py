@@ -281,6 +281,11 @@ class LocalStateTest(unittest.TestCase):
         config.write_text("[Settings]\nupscale=2\n", encoding="ascii")
         core.import_pc_settings(run, self.profiles)
         self.assertEqual(self.profiles.settings["upscale"], "FSR1")
+        config.write_text("[Settings]\ntemporal=1\n", encoding="ascii")
+        with self.assertLogs(core.LOG, level="INFO") as logs:
+            core.import_pc_settings(run, self.profiles)
+        self.assertIn("spatial=unchanged temporal=fsr", "\n".join(logs.output))
+        self.assertEqual(self.profiles.settings["upscale"], "FSR1")
         config.write_text("[Settings]\nupscale=3\n", encoding="ascii")
         core.import_pc_settings(run, self.profiles)
         _, env = core.launch_options(core.installation(self.native), run, self.root / "cache", self.profiles.settings)

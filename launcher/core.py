@@ -2059,7 +2059,8 @@ def launch(game, profiles, *, overrides=None, run=None, runtime_override=None, l
             profiles.update_active(settings=profiles.profile["settings"] | {"gyro_calibrate": False})
         except (OSError, LauncherError):
             LOG.warning("event=calibration_request_save_failed")
-    LOG.info("event=play pid=%s args=%s fps=%s", process.pid, " ".join(args[1:]), fps)
+    LOG.info("event=play pid=%s args=%s fps=%s upscale_requested=%s frame_generation_requested=%s",
+             process.pid, " ".join(args[1:]), fps, env.get("NXRT_VK_UPSCALE", "standard"), env.get("NXRT_VK_FG", "off"))
     return process, run
 
 
@@ -2144,6 +2145,10 @@ def import_pc_settings(run, profiles):
         updated = profile | {"settings": profile["settings"] | changes}
         profiles.update(profiles=profiles.entries | {profile_id: updated})
         LOG.info("event=pc_settings_imported fields=%s", ",".join(changes))
+    temporal = {"0": "off", "1": "fsr", "2": "dlss"}.get(raw.get("temporal"))
+    if temporal or "upscale" in changes:
+        LOG.info("event=pc_upscale_settings spatial=%s temporal=%s",
+                 changes.get("upscale", "unchanged"), temporal or "unchanged")
 
 
 def finish_session(run, code, profiles=None):
