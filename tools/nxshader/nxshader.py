@@ -84,13 +84,14 @@ class _SpvDiagnostic(ctypes.Structure):
     _fields_ = [('position', _SpvPosition), ('error', ctypes.c_char_p), ('isTextSource', ctypes.c_bool)]
 
 
-def spirv_val(path):
+def spirv_val(path, data=None):
     """'ok', or spirv-val's first line about the module (Vulkan 1.3 rules). In this process through SPIRV-Tools' C API when its shared library is
     there (the same validator spirv-val runs, with its default options), else with spirv-val; NXSHADER_VAL_PROCESS=1 forces spirv-val"""
     lib = _spirv_tools_lib()
     if lib is not None:
-        with open(path, 'rb') as stream:
-            data = stream.read()
+        if data is None:
+            with open(path, 'rb') as stream:
+                data = stream.read()
         if len(data) % 4: return 'error: the module is not a whole number of words'
         ctx = lib.spvContextCreate(SPV_ENV_VULKAN_1_3)
         diag = ctypes.c_void_p()
@@ -103,6 +104,9 @@ def spirv_val(path):
         finally:
             if diag: lib.spvDiagnosticDestroy(diag)
             lib.spvContextDestroy(ctx)
+    if data is not None:  # standalone validator needs a file
+        with open(path, 'wb') as stream:
+            stream.write(data)
     r = subprocess.run([vk_tool('spirv-val'), '--target-env', 'vulkan1.3', path], capture_output=True, text=True, creationflags=NO_WINDOW)
     return 'ok' if r.returncode == 0 else (r.stdout + r.stderr).strip().splitlines()[0][:300] if (r.stdout + r.stderr).strip() else 'exit %d' % r.returncode
 
@@ -264,7 +268,10 @@ class Builder:
         else:
             applied = [p.ident() for p in passes if p.run(m, j['stage'])]
             fspv = m.bytes()
-            meta = R.reflect(k, j['mesh_stage']['kind'] if j.get('mesh_stage') else j['stage'], S.Module(fspv), res)
+            # Edits may invalidate names and definitions. Refresh those without
+            # allocating a second copy of every instruction for reflection.
+            m.reindex()
+            meta = R.reflect(k, j['mesh_stage']['kind'] if j.get('mesh_stage') else j['stage'], m, res)
             meta['edits'] = applied
             if getattr(m, 'first_stores', None):   # the replay makes these before the dispatch (nxs_spv.py FirstStore)
                 by = {b['binding']: b for b in meta['bindings']}
@@ -272,9 +279,7 @@ class Builder:
                 meta['first_store'] = [{'reg': by[bindof(f['var'])]['nvn']['reg'], 'word': f['word'], 'value': f['value']} for f in m.first_stores]
             if self.validate:
                 vp = os.path.join(self.w, k + '.final.spv')
-                with open(vp, 'wb') as stream:
-                    stream.write(fspv)
-                meta['spirv_val'] = spirv_val(vp)
+                meta['spirv_val'] = spirv_val(vp, fspv)
         if self.require_valid and meta.get('spirv_val') != 'ok':
             return {'key': k, 'stage': j['stage'], 'status': 'validation failed', 'error': meta.get('spirv_val')}
         if not hit:

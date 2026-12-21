@@ -1210,6 +1210,8 @@ def prepare_shaders(game, profiles, on_progress=lambda event: None, task=None):
     args.extend(["--workers", str(workers)])
     LOG.info("event=shader_preparation_started workers=%s", workers)
     last = {}
+    started = time.monotonic()
+    milestones = set()
     stopped = "The shader preparation was stopped. Completed shader translations are kept for the next run."
     timed_out = threading.Event()
     with tempfile.TemporaryDirectory(prefix="shader-prep-", dir=cache) as working, tempfile.TemporaryFile() as stderr:
@@ -1234,6 +1236,12 @@ def prepare_shaders(game, profiles, on_progress=lambda event: None, task=None):
                     except ValueError:
                         continue
                     last = event
+                    phase = event.get("phase")
+                    if phase == "publish" and "checked" in event:
+                        phase = "check"
+                    if phase in ("translate", "publish_wait", "check") and phase not in milestones:
+                        milestones.add(phase)
+                        LOG.info("event=shader_stage phase=%s elapsed_s=%.1f", phase, time.monotonic() - started)
                     if event.get("phase") == "publish_wait":
                         timer.cancel()
                         timer.join()
@@ -1636,6 +1644,7 @@ def install_from_files(game_data, install_dir=None, on_progress=lambda step, tot
         ready = linux_dependencies(local or data_home(), components, env, progress, task)
         if clang:
             env.update(ORBITALS_CLANG="1", ORBITALS_ZIG=str(zig or ready["cxx"]))
+    started = time.monotonic()
     LOG.info("event=install_start jobs=%s compiler=%s", command[-1], "clang" if clang else "gcc")
     if object_cache is not None:
         env.update(ORBITALS_OBJECT_CACHE=str(object_cache), ORBITALS_NO_COPY_DATA="1")
@@ -1654,8 +1663,18 @@ def install_from_files(game_data, install_dir=None, on_progress=lambda step, tot
             m = re.match(r"\s*\[(\d)/(\d)\]\s*(.*)", line)
             if m:
                 step, last = int(m.group(1)), m.group(3)
+                LOG.info("event=install_stage step=%d elapsed_s=%.1f", step, time.monotonic() - started)
             elif line.strip():
                 last = line.strip()[:120]
+            # Record only stage names and counters, never player paths or tool output.
+            for marker, phase in (("Analyzing the code...", "analysis"), ("Translating ARM64 to C...", "generate"),
+                                  ("Compiling with ", "compile"), ("Linking ", "link")):
+                if line.startswith(marker):
+                    LOG.info("event=code_stage phase=%s elapsed_s=%.1f", phase, time.monotonic() - started)
+                    break
+            cache_result = re.match(r"Object cache: (\d+) reused, (\d+) compiled", line)
+            if cache_result:
+                LOG.info("event=object_cache reused=%s compiled=%s", *cache_result.groups())
             on_progress(step, SETUP_STEPS, last)
         code = process.wait()
     if task is not None and task.stopped:
@@ -1663,7 +1682,7 @@ def install_from_files(game_data, install_dir=None, on_progress=lambda step, tot
         raise Stopped("The recompilation was stopped. The game code in use did not change.")
     if code:
         raise LauncherError(f"The installation failed (code {code}). The details are in {log_path}.")
-    LOG.info("event=install_done")
+    LOG.info("event=install_done elapsed_s=%.1f", time.monotonic() - started)
     return installation(game_dir)
 
 

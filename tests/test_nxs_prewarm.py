@@ -32,6 +32,22 @@ def compute_capture():
     return key, ctl, code
 
 
+class InMemoryValidationTests(unittest.TestCase):
+    def test_file_fallback_gets_exact_module(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / 'module.spv'
+            data = b'12345678'
+            with patch.object(N, '_spirv_tools_lib', return_value=None), patch.object(N, 'vk_tool', return_value='spirv-val'), \
+                    patch.object(N.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as run:
+                self.assertEqual(N.spirv_val(str(path), data), 'ok')
+            self.assertEqual(path.read_bytes(), data)
+            self.assertEqual(run.call_args.args[0], ['spirv-val', '--target-env', 'vulkan1.3', str(path)])
+
+    def test_shared_library_does_not_need_a_temporary_file(self):
+        with patch.object(N, '_spirv_tools_lib', return_value=object()):
+            self.assertIn('whole number of words', N.spirv_val(None, b'abc'))
+
+
 class LiveLookupTests(unittest.TestCase):
     def test_only_requested_keys_are_read_and_partial_entries_retry(self):
         from unittest.mock import Mock

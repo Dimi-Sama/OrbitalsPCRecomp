@@ -105,6 +105,7 @@ def upscaler_files(game_dir):
 
 def shaders(game, profiles):
     if shader_preparation(game, profiles):
+        LOG.info("event=shader_preparation_reused")
         return
     progress(0.8, "Preparing the shaders")
 
@@ -129,6 +130,7 @@ def shaders(game, profiles):
 
 
 def prepare(args, game_dir, profiles):
+    LOG.info("event=managed_prepare shaders_requested=%s", bool(args.shaders))
     games = game_dir.parent
     clang = args.compiler != "gcc"   # Clang unless --compiler=gcc (#62)
     info = build_info(game_dir)
