@@ -2,6 +2,22 @@
 
 The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
+## v0.2.1 — unreleased
+
+A maintenance update for v0.2.0: a faster installation, and fixes for the first reports after the release. **A game module built by v0.2.0 is reused as it is** (no recompilation to move from v0.2.0); an installation from v0.1.7.x still recompiles once.
+
+**Faster installation.** On an i7-14650HX laptop with 32 GB (one run per scenario, Clang, 8 jobs): the translation of the game to C takes 78 s instead of 435 s (it is spread over several processes, bounded by the free RAM), the Clang compilation 961 s instead of 1,236 s (no CodeView records in the objects), and the complete installation without shaders 18 min 58 s instead of 29 min 44 s. A migration from v0.1.7.5 with its shader cache takes about 19 min instead of 30. Shader preparation reads the archives through an index and keeps its translators alive; their number follows your free RAM and the processors the process may use. Method and tables: [docs/GENERATION_PARALLELE_021.md](docs/GENERATION_PARALLELE_021.md), [docs/BENCH_INSTALLATION_021.md](docs/BENCH_INSTALLATION_021.md), [docs/MIGRATION_0175_021.md](docs/MIGRATION_0175_021.md). An early object cache that compiles while the C is still being written exists as an opt-in experiment (`SWR_PIPELINE_COMPILE=1`).
+
+**Fixes.**
+- The title screen no longer offers **Optimize now** by itself ([#79](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/79)): it proposed a full recompilation again and again. Optimizing stays available in Tools. The discovery data is also kept when a compatible module is published or restored.
+- **Black screen at start with accents or non-Latin characters in the path of the caches** ([#80](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/80)): the runtime read the cache paths in the Windows code page instead of UTF-16, so shaders went missing. Not yet confirmed on the reporter's RX 6750 XT.
+- **Quit to desktop** in the F10 panel, with a confirmation, on Windows and Linux ([#78](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/78)).
+- **Python setup failing with "access denied"** while moving the runtime into place, when an antivirus still holds the folder ([#81](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/81)): the move is retried.
+- Ten shaders that failed on NVIDIA Ampere are retried with two isolated fixes, once.
+- FSR temporal and DLSS restart their history per view after an interruption and when the split-screen boundary moves.
+
+[Known issues](KNOWN_ISSUES.md)
+
 ## v0.2.0 — 2026-12-18
 
 The big update after v0.1.7: LAN co-op, a faster translation of the game's graphics, recompiled game code that builds quicker, controllers that follow the pad you hold, and experimental temporal upscaling and frame generation. **The game code has to be recompiled once** (Liftoff offers it; saves, settings and shader caches are kept). It supports game update 1.0.5 only. The release candidates that led here are listed below it.

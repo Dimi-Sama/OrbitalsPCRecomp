@@ -1,4 +1,4 @@
-# Known issues — v0.2.0
+# Known issues — v0.2.1
 
 ## Open in v0.2.0
 
@@ -14,7 +14,7 @@
 - **First session after an installation: stutters.** Vulkan pipelines are made while playing and one frame can take up to 3 seconds on an RTX 5080 on a new cache. Run **Prepare shaders** first and play a second session: the pipeline cache is kept.
 - **A flash when the second player gets a camera after a cutscene** with DLSS was addressed (the upscaler's history restarts on a camera cut) but is not confirmed on the reporter's PC.
 - **Heavy co-op scenes can fall below 60 FPS on fast CPUs** (about 5,900 draws and 15 to 18 ms of translation per frame measured on a 7800X3D with an RTX 5080). The translation thread, not the GPU, is the limit. A profile (`profile=1`) of such a scene would help.
-- The title screen card "The game code can run faster" can come back after the first compilation, until the interpreter has recorded more functions on your PC.
+- The title screen no longer offers to recompile the game code by itself; **Tools** can still do it.
 - LAN co-op is experimental ([docs/NATIVE_LAN.md](docs/NATIVE_LAN.md)). Liftoff's **LAN CO-OP** page only links the two PCs (host or join, the other PC's IPv4 address, a key): the synchronised loading and cutscenes, the lobby discovery and the Smooth profile are in the command-line LAN launcher (`tools/native_lan`). RecompLauncher and Quiver start the game without LAN.
 
 Earlier open issues of v0.1.7 below still apply unless marked fixed.
