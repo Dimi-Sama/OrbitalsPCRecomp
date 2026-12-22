@@ -5,7 +5,7 @@ Co-op space adventure, split screen, controllers, the game's own rendering — r
 
 **Experimental LAN co-op (Windows and Linux / SteamOS)** · [Build, connect two PCs and test the Smooth profile](docs/NATIVE_LAN.md). Each PC runs its own copy. Liftoff's **LAN CO-OP** page links two PCs (host or join, the other PC's IPv4 address, a shared key); lobby discovery, synchronised loading and cutscenes and the Smooth profile are in the command-line LAN launcher. RecompLauncher and Quiver do not offer LAN. Ordinary offline and local play keep LAN disabled.
 
-**[Download v0.2.0](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases/tag/v0.2.0)** · [Getting started](#getting-started) · [Release notes](docs/RELEASE_NOTES_v0.2.0.md) · [RecompLauncher and Quiver](#recomplauncher-and-quiver) · [Public releases](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases)
+**[Download v0.2.1](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases/tag/v0.2.1)** · [Getting started](#getting-started) · [Release notes](docs/RELEASE_NOTES_v0.2.1.md) · [RecompLauncher and Quiver](#recomplauncher-and-quiver) · [Public releases](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases)
 
 [![Get it on RecompLauncher](https://recomplauncher.com/assets/press/launcher/badge-dark.svg)](https://recomplauncher.com/game/orbitalspcrecomp)
 [![Verified developer on RecompStore](https://recompstore.com/assets/press/verified-dark.svg)](https://recompstore.com/dev/dimi-sama)
@@ -15,6 +15,8 @@ Co-op space adventure, split screen, controllers, the game's own rendering — r
 [![Linux setup](https://img.shields.io/badge/Linux-Setup-1A9FFF?style=for-the-badge&logo=linux&logoColor=white)](#linux)
 
 Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
+
+**v0.2.1.** Faster installation (the game code builds in about 21 minutes instead of 28 on an i7-14650HX with 8 compiler jobs, 14 minutes with 16), no more automatic "Optimize now" card, a Quit to desktop action in F10, and fixes for the first v0.2.0 reports. A game built by v0.2.0 is reused. [Release notes](docs/RELEASE_NOTES_v0.2.1.md) · [Changelog](CHANGELOG.md#v021--2026-12-22)
 
 **v0.2.0.** Faster co-op on PC and Steam Deck, experimental LAN co-op, automatic controller prompts, and experimental FSR / DLSS upscaling with frame generation. [What's new](#whats-new-in-020) · [Benchmarks](#performance-benchmarks) · [Changelog](CHANGELOG.md#v020--2026-12-18)
 

@@ -2,7 +2,7 @@
 
 The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
-## v0.2.1 — unreleased
+## v0.2.1 — 2026-12-22
 
 A maintenance update for v0.2.0: a faster installation, and fixes for the first reports after the release. **A game module built by v0.2.0 is reused as it is** (no recompilation to move from v0.2.0); an installation from v0.1.7.x still recompiles once.
 
