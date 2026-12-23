@@ -293,8 +293,9 @@ class Launcher:
         if game is None:
             raise LauncherError("Locate an installation.")
 
-        def offer(choice):
-            self.page_state.set(choice)
+        def offer(plan):
+            choice, title = plan
+            self.page_state.set(title)
             if choice == code_update.READY:
                 if then:
                     self.keep_old_game()
@@ -305,7 +306,7 @@ class Launcher:
             text = ("The installed game code can be reused. Applying the kit for this version takes a few seconds."
                     if choice == code_update.FAST else f"{code_update.recompile_reason(game)} {code_update.KEPT}")
             buttons = ("Update and play", "Play previous version", "Cancel") if then else ("Update", "Keep current version")
-            answer = dialogs.choose(self.root, choice, text, buttons)
+            answer = dialogs.choose(self.root, title, text, buttons)
             if answer == 1 and then:
                 self.keep_old_game()
                 then()
@@ -320,11 +321,11 @@ class Launcher:
                 if then:
                     then()
 
-            self.background(choice + "…", lambda: code_update.apply(
+            self.background(title + "…", lambda: code_update.apply(
                 game, choice, local=self.local, on_progress=lambda s, n, t: self.events.put(("progress", (s, n, t)))),
                 done, demo="RECOMPILING ORBITALS" if compile_needed else None, retry=self.recompile_game)
 
-        self.background("Checking the installed game code…", lambda: code_update.plan(game), offer)
+        self.background("Checking the installed game code…", lambda: (lambda c: (c, code_update.title(game, c)))(code_update.plan(game)), offer)
 
     def optimize_text(self):
         """Tools > Optimize compiled game: what a recompilation would add (core.optimization_status)."""

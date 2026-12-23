@@ -642,40 +642,51 @@ def module_compiler_environment(cc, opt, target_win, flags, compiler):
     return module_build.digest([objects, inputs])
 
 
-def compatible_inputs(saved, expected, cc):
-    """Whether a module built from `saved` still serves where `expected` would be built now. Besides equal inputs: a verified 0.2.0 build
-    (only scheduling, CodeView, the SLP vectorizer and the program compiling the units changed since) and the same recipe with or without
-    the faster Clang (fast_clang). The ABI, the game, the generated C and the linker are the same in all of them."""
+def compatible_inputs(saved, expected):
+    """Whether a module built from `saved` still serves where `expected` would be built now: equal inputs, or the same ones with or without
+    the faster Clang (fast_clang), whose key can't be made again once it is absent or changed. The module was verified with it."""
     if saved == expected:
         return True
-    old_recipe = '4a892e95c919ef60454e6536271579c3e915bbc6e336f87a523b6b82550ec6cf'
-    options, compiler = expected['options'], expected['compiler']
-    if (not isinstance(saved.get('options'), dict) or not isinstance(saved.get('compiler'), dict) or not isinstance(compiler, dict)
-            or options.get('recipe') != '6ce75a9db66aa0f236b32b1aee78620b34feb17e2beec779894965f2379d815b'
-            or expected['contract'] != '0a685050a0cb6c5b65cbc37833636496fd60e224dd9b2901ed0f3f43c06a42cb'):
+    was, now = saved.get('compiler'), expected['compiler']
+    if not isinstance(was, dict) or not isinstance(now, dict) or now.get('driver') != 'zig-cc' or was.get('units') == now.get('units'):
         return False
-    zig = compiler.get('driver') == 'zig-cc'
-    flags = options['compile']
-    if saved['options'].get('recipe') == old_recipe:
-        recipe = old_recipe
-        flags = [flag for flag in flags if flag not in ('-g0', '-fno-slp-vectorize')]
-        if flags != options['compile'] and not zig:
-            return False
-    elif saved['options'].get('recipe') == options['recipe'] and zig:
-        recipe = options['recipe']
-    else:
-        return False
-    environment = expected['compiler_environment']
-    base = {name: value for name, value in compiler.items() if name != 'units'}
-    if saved['compiler'].get('units') and recipe != old_recipe:
-        # Built with the faster Clang, absent or changed now: its key cannot be made again, the module was verified with it
-        base['units'] = saved['compiler']['units']
-        environment = saved.get('compiler_environment')
-    elif zig and environment is not None and cc and shutil.which(str(cc)):
-        # The key of that compiler and those options. A kit just unpacked has no compiler yet: the caller then passes the module's own key.
-        environment = object_cache_context(str(cc), [RT if f == '<runtime>' else f for f in flags], base)
-    return saved == expected | {'options': options | {'recipe': recipe, 'compile': flags}, 'compiler': base,
-                                'compiler_environment': environment}
+    return saved == expected | {'compiler': {k: v for k, v in now.items() if k != 'units'} | ({'units': was['units']} if 'units' in was else {}),
+                                'compiler_environment': saved.get('compiler_environment')}
+
+
+# Modules whose objects still serve in the module built now, by contract: the hash of the headers they were compiled with and their build
+# recipe. v0.2.0: since then only the C of the functions with a wait loop changed (codegen.wait_heads, #83), and how the units are compiled.
+REUSABLE_OBJECTS = {'0a685050a0cb6c5b65cbc37833636496fd60e224dd9b2901ed0f3f43c06a42cb': (
+    '6fb1f4f13ef003cd9c7d3638b730eb8ba2946ec04103d0a09981375262f8c6c5', '4a892e95c919ef60454e6536271579c3e915bbc6e336f87a523b6b82550ec6cf')}
+OBJECT_HEADERS = ('runtime/cpu.h', 'runtime/cpu_helpers.c', 'runtime/cpu_fpinl.h', 'runtime/module_abi.h')
+
+
+def reusable_objects(saved, cache):
+    """The object cache key of an installed module of an older contract whose objects can be linked into the new one, None otherwise.
+    An object is still taken by the hash of its C file only: a unit that changed is compiled."""
+    try:
+        inputs = saved['inputs']
+        headers, recipe = REUSABLE_OBJECTS[inputs['contract']]
+        if (inputs['options']['recipe'] == recipe and inputs['compiler']['driver'] == 'zig-cc' and inputs['chunk'] == DEFAULT_CHUNK
+                and inputs['contract'] != module_build.runtime_contract() and module_build.source_hash(OBJECT_HEADERS) == headers
+                and sum(1 for _ in Path(cache).glob('*.o')) >= 500):
+            return inputs['compiler_environment']
+    except (KeyError, TypeError, OSError):
+        pass
+    return None
+
+
+def installed_objects(cache, target_win, game, compiler):
+    """(key, entry points) of the installed module next to `cache` (<install>/Orbitals_build/objects-v1) when its objects can be reused
+    for this game and compiler. Its own entry points: other ones move the units' limits and change nearly all of them."""
+    if not cache:
+        return None, None
+    saved = module_build.read_manifest(Path(cache).parent.parent / ('Orbitals_code.dll' if target_win else 'Orbitals_code.so'))
+    key = reusable_objects(saved, cache) if saved else None
+    if (not key or saved['inputs'].get('game') != game or saved['inputs']['options'].get('target') != ('win64' if target_win else 'linux')
+            or saved['inputs']['compiler'].get('driver_sha256') != compiler.get('driver_sha256')):
+        return None, None
+    return key, saved['inputs']['hints']
 
 
 def available_memory():
@@ -762,7 +773,7 @@ def overlap_jobs(jobs, available):
 
 
 @contextmanager
-def overlap_codegen(cc, opt, build, target_win, jobs, say, object_cache, enabled):
+def overlap_codegen(cc, opt, build, target_win, jobs, say, object_cache, enabled, installed=None):
     """Compile each unit as soon as it is written, the largest waiting first, into the content-addressed object cache. compile_all then
     checks every key again and determines the exact link order; a unit that failed here is compiled, and reported, by it."""
     count = overlap_jobs(jobs, available_memory()) if enabled else 0
@@ -792,7 +803,7 @@ def overlap_codegen(cc, opt, build, target_win, jobs, say, object_cache, enabled
                 state.active += 1
             try:
                 compile_all([path], cc, opt, build, target_win, 1, lambda text: say(text) if 'low memory' in text else None,
-                            object_cache=object_cache, compiler=compiler)
+                            object_cache=object_cache, compiler=compiler, installed=installed)
             except (SystemExit, OSError, subprocess.SubprocessError):
                 pass
             with cond:
@@ -823,7 +834,9 @@ def overlap_codegen(cc, opt, build, target_win, jobs, say, object_cache, enabled
     say('Early object cache: %d units compiled during C generation, %d in all (%.0fs)' % (early, state.done, time.time() - started))
 
 
-def compile_all(files, cc, opt, outdir, target_win, jobs, say, extra_flags=(), *, object_cache=None, compiler=None):
+def compile_all(files, cc, opt, outdir, target_win, jobs, say, extra_flags=(), *, object_cache=None, compiler=None,
+                installed=None):
+    # installed: the key of an installed module whose objects also serve (reusable_objects)
     flags = module_cflags(cc, opt, target_win, extra_flags)
     # Custom switches can inject inputs outside the standard header set (e.g.
     # response files or plugins), and -march=native depends on the current CPU.
@@ -838,10 +851,12 @@ def compile_all(files, cc, opt, outdir, target_win, jobs, say, extra_flags=(), *
     def one(src):
         path = Path(src).resolve()
         if cache:
-            key = module_build.digest([context, path.name, module_build.file_hash(path)])
-            obj = cache / (key + '.o')
-            if obj.is_file() and obj.stat().st_size:
-                return obj, None, True
+            source = module_build.file_hash(path)
+            for known in (installed, context):
+                if known:
+                    obj = cache / (module_build.digest([known, path.name, source]) + '.o')
+                    if obj.is_file() and obj.stat().st_size:
+                        return obj, None, True
         else:
             obj = path.with_suffix('.o')
         fd, tmp = tempfile.mkstemp(suffix='.o', dir=obj.parent)
@@ -1193,7 +1208,7 @@ def main():
         inputs = orbitals_inputs(source / 'exefs', source / 'romfs', hints,
                                  target_win, compiler, flags,
                                  compiler_environment=module_compiler_environment(cc, a.O, target_win, flags, compiler), cc=cc)
-        return 0 if compatible_inputs(saved['inputs'], inputs, cc) and module_build.verified_module(module, saved, inputs['contract']) else 1
+        return 0 if compatible_inputs(saved['inputs'], inputs) and module_build.verified_module(module, saved, inputs['contract']) else 1
     say('SwitchRecomp - use your own copy of the game. No games or keys included.')
     try:
         mods, npdm, romfs = nxloader.load_program(a.input)
@@ -1217,8 +1232,16 @@ def main():
     hints = read_hints(base + '.hints')
     if hints:
         say('Previous execution hints: %d' % len(hints))
-    prog = None
-    if not a.no_discover and not a.interp_only:
+    prog = installed = None
+    # SWR_REUSE_INSTALLED=0: Tools > Optimize compiled game, which is there to compile the new entry points
+    if (os.environ.get('SWR_REUSE_INSTALLED') != '0' and cc and is_zig(cc) and title == 'Orbitals' and a.chunk == DEFAULT_CHUNK
+            and not a.interp_only and not extra_cflags(cc, a.native)):
+        installed, entries = installed_objects(a.object_cache, target_win, module_build.game_inputs(
+            Path(nxloader.find_exefs(a.input)), Path(romfs) if romfs else None), compiler_identity(cc))
+    if installed:
+        hints = entries
+        say('Reusing the installed game code: only what changed is compiled')
+    elif not a.no_discover and not a.interp_only:
         hints, prog = prepare_analysis(hints, mods, base + '.discovered', say)
     inputs = generation_inputs(a.input, title, a.chunk, a.interp_only, hints, romfs)
     if prog is None:
@@ -1234,7 +1257,7 @@ def main():
     say('Translating ARM64 to C...')
     overlap = (os.environ.get('SWR_PIPELINE_COMPILE') != '0' and not a.no_build
                and is_zig(cc) and not extra_cflags(cc, a.native))
-    with overlap_codegen(cc, a.O, build, target_win, a.jobs, say, a.object_cache, overlap):
+    with overlap_codegen(cc, a.O, build, target_win, a.jobs, say, a.object_cache, overlap, installed):
         files = gen_module(prog, mods, npdm, build, title, a.chunk, say, a.jobs)
     module_build.write_json(Path(build) / 'generation.json', inputs | {'units': [Path(file).name for file in files]})
     datadir = base + '_data'
@@ -1253,7 +1276,7 @@ def main():
                   compiler_environment=module_compiler_environment(cc, a.O, target_win, extra, compiler))
     files.append(module_identity_file(build, inputs))
     objs = compile_all(files, cc, a.O, build, target_win, a.jobs, say, extra,
-                       object_cache=a.object_cache, compiler=compiler)
+                       object_cache=a.object_cache, compiler=compiler, installed=installed)
     say('Linking %s ...' % os.path.basename(modout))
     with module_build.staging_directory(outdir, '.recompile-') as work:
         pending_module = Path(work) / Path(modout).name

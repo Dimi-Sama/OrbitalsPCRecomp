@@ -1608,7 +1608,8 @@ def setup_log(install_dir=None):
 
 
 def install_from_files(game_data, install_dir=None, on_progress=lambda step, total, text: None, command=None, rebuild=False,
-                       *, game_dir=None, object_cache=None, cflags=(), task=None, clang=False, local=None):
+                       *, game_dir=None, object_cache=None, cflags=(), task=None, clang=False, local=None,
+                       reuse_installed=False):
     """Build from the player's ExeFS and RomFS and record progress in setup.log. `command` supplies a test installer.
     rebuild: recompile the game code even where a compiled one is already there (an update in place)."""
     game_data = Path(game_data).resolve()
@@ -1663,6 +1664,7 @@ def install_from_files(game_data, install_dir=None, on_progress=lambda step, tot
     note, note_until = "", 0.0
     if object_cache is not None:
         env.update(ORBITALS_OBJECT_CACHE=str(object_cache), ORBITALS_NO_COPY_DATA="1")
+    env["SWR_REUSE_INSTALLED"] = "1" if reuse_installed else "0"
     env.pop("SWR_CFLAGS", None)
     if cflags:   # the processor level (cpu_level.py); switchrecomp records it in the module's manifest
         env["SWR_CFLAGS"] = " ".join(cflags)

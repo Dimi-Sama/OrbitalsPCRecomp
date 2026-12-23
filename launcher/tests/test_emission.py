@@ -1,5 +1,7 @@
 """Parallel C emission must keep the serial source and unit order."""
 import array
+from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -56,44 +58,57 @@ class EmissionTests(unittest.TestCase):
         return dict(contract=sw.module_build.runtime_contract(), options=sw.module_options('zig.exe', '2', True, []),
                     compiler={'driver': 'zig-cc', 'version': '0.15.2'}, compiler_environment='zig', hints=[1]) | changes
 
-    def legacy_inputs(self, expected):
-        opts = expected['options']
-        return expected | dict(options=opts | dict(recipe='4a892e95c919ef60454e6536271579c3e915bbc6e336f87a523b6b82550ec6cf', compile=[
-            f for f in opts['compile'] if f not in ('-g0', '-fno-slp-vectorize')]), compiler_environment='old',
-            compiler={'driver': 'zig-cc', 'version': '0.15.2'})
-
-    def test_only_reviewed_recipe_can_reuse_a_020_build(self):
-        # a kit just unpacked: no zig.exe, so the caller hands over the module's own key and nothing may be run
-        with patch.object(sw, 'object_cache_context', side_effect=FileNotFoundError):
-            fresh = self.expected_inputs(compiler_environment='old')
-            legacy = self.legacy_inputs(fresh)
-            self.assertTrue(sw.compatible_inputs(legacy, fresh, 'missing/zig.exe'))
-            self.assertTrue(sw.compatible_inputs(legacy, fresh, None))
-            self.assertFalse(sw.compatible_inputs(legacy | dict(hints=[2]), fresh, 'missing/zig.exe'))
-        for units in ({}, {'units': 'fast'}):       # the kit with zig alone, and with the faster Clang beside it
-            expected = self.expected_inputs()
-            expected['compiler'] = expected['compiler'] | units
-            legacy = self.legacy_inputs(expected)
-            with patch.object(sw, 'object_cache_context', return_value='old') as context, patch.object(sw.shutil, 'which', return_value='z'):
-                self.assertTrue(sw.compatible_inputs(legacy, expected, 'zig.exe'))
-                self.assertNotIn('-g0', context.call_args.args[1])
-                self.assertNotIn('-fno-slp-vectorize', context.call_args.args[1])
-                self.assertNotIn('units', context.call_args.args[2])     # 0.2.0 compiled with zig itself
-                self.assertIn('-g0', expected['options']['compile'])
-                for change in (dict(hints=[2]), dict(compiler_environment='other'), dict(contract='other'),
-                               dict(compiler={'driver': 'different'}), dict(options=expected['options'] | dict(recipe='unknown'))):
-                    self.assertFalse(sw.compatible_inputs(legacy | change, expected, 'zig.exe'))
-                self.assertFalse(sw.compatible_inputs(
-                    legacy, expected | dict(options=expected['options'] | dict(recipe='future')), 'zig.exe'))
-
     def test_a_module_stays_valid_when_the_faster_clang_comes_or_goes(self):
         plain = self.expected_inputs()
         fast = plain | dict(compiler=plain['compiler'] | {'units': 'fast'}, compiler_environment='fast key')
-        with patch.object(sw, 'object_cache_context', return_value='zig'), patch.object(sw.shutil, 'which', return_value='zig.exe'):
-            self.assertTrue(sw.compatible_inputs(fast, plain, 'zig.exe'))
-            self.assertTrue(sw.compatible_inputs(plain, fast, 'zig.exe'))
-            self.assertFalse(sw.compatible_inputs(fast | dict(hints=[2]), plain, 'zig.exe'))
-            self.assertFalse(sw.compatible_inputs(plain | dict(compiler=plain['compiler'] | {'version': '0.16'}), fast, 'zig.exe'))
+        self.assertTrue(sw.compatible_inputs(plain, plain))
+        self.assertTrue(sw.compatible_inputs(fast, plain))
+        self.assertTrue(sw.compatible_inputs(plain, fast))
+        self.assertTrue(sw.compatible_inputs(fast, plain | dict(compiler=plain['compiler'] | {'units': 'newer'}, compiler_environment='new')))
+        for change in (dict(hints=[2]), dict(contract='other'), dict(options=plain['options'] | dict(recipe='other')),
+                       dict(compiler=plain['compiler'] | {'version': '0.16'})):
+            self.assertFalse(sw.compatible_inputs(fast | change, plain))
+        self.assertFalse(sw.compatible_inputs(plain | dict(compiler_environment='other'), plain))
+        gcc = plain | dict(compiler={'driver': 'gcc'})
+        self.assertFalse(sw.compatible_inputs(gcc, plain))
+
+    def test_objects_of_020_are_reused_under_the_reviewed_headers_only(self):
+        contract, (headers, recipe) = next(iter(sw.REUSABLE_OBJECTS.items()))
+        self.assertEqual(sw.module_build.source_hash(sw.OBJECT_HEADERS), headers)     # a header changed: the old objects are stale
+        saved = {'inputs': dict(contract=contract, options=dict(recipe=recipe, target='win64'), chunk=sw.DEFAULT_CHUNK, hints=[1],
+                                compiler=dict(driver='zig-cc', driver_sha256='z'), compiler_environment='old key', game='g')}
+        with tempfile.TemporaryDirectory() as temp:
+            cache = Path(temp) / 'Orbitals_build/objects-v1'
+            cache.mkdir(parents=True)
+            self.assertIsNone(sw.reusable_objects(saved, cache))        # the objects were deleted
+            for i in range(500):
+                (cache / f'{i}.o').touch()
+            self.assertEqual(sw.reusable_objects(saved, cache), 'old key')
+            for change in (dict(contract='other'), dict(options=dict(recipe='other')), dict(compiler=dict(driver='gcc')), dict(chunk=1)):
+                self.assertIsNone(sw.reusable_objects({'inputs': saved['inputs'] | change}, cache))
+            with patch.object(sw.module_build, 'source_hash', return_value='changed'):
+                self.assertIsNone(sw.reusable_objects(saved, cache))
+            with patch.object(sw.module_build, 'read_manifest', return_value=saved):
+                self.assertEqual(sw.installed_objects(cache, True, 'g', {'driver_sha256': 'z'}), ('old key', [1]))
+                for args in ((cache, True, 'other game', {'driver_sha256': 'z'}), (cache, False, 'g', {'driver_sha256': 'z'}),
+                             (cache, True, 'g', {'driver_sha256': 'y'}), (None, True, 'g', {'driver_sha256': 'z'})):
+                    self.assertEqual(sw.installed_objects(*args), (None, None))
+
+    def wait_heads(self, *words):
+        start = 0x8000000
+        prog = SimpleNamespace(word=lambda a: words[(a - start) // 4],
+                               decode=lambda a: (words[(a - start) // 4], sw.codegen.a64.emit_static(words[(a - start) // 4], a)))
+        s = [start + 4 * i for i in range(len(words))]
+        return [(a - start) // 4 for a in sorted(sw.codegen.wait_heads(prog, s, set(s)))]
+
+    def test_wait_loops_read_memory_again(self):
+        ldrb, ret = 0x39400269, 0xD65F03C0                      # ldrb w9,[x19]
+        self.assertEqual(self.wait_heads(0xD503203F, ldrb, 0x3707FFC9, ret), [0])            # yield; ldrb; tbnz w9,#0 (#83)
+        self.assertEqual(self.wait_heads(0x39410408, 0x7100051F, 0x54FFFFC1, ret), [0])      # ldrb w8,[x0,#65]; cmp w8,#1; b.ne
+        self.assertEqual(self.wait_heads(0xF9400000, 0xB5FFFFE0, ret), [])                   # a list: ldr x0,[x0]; cbnz x0
+        self.assertEqual(self.wait_heads(ldrb, 0x71000508, 0x54FFFFC1, ret), [])             # it counts: ldrb; subs w8,w8,#1; b.ne
+        self.assertEqual(self.wait_heads(ldrb, 0x94000100, 0x3707FFC9, ret), [])             # a call in the loop
+        self.assertEqual(self.wait_heads(0xB4000000, ret), [])                               # cbz x0 to itself: the game's own trap
 
     def test_direct_commands_need_the_exact_shape(self):
         cmd = ['zig.exe', '-O2', '-c', 'b/code_08000000.c', '-o', 'x.o']
