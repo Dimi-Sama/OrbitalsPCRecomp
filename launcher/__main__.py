@@ -10,7 +10,8 @@ def liftoff(argv=None):
     from tkinter import messagebox
 
     from . import desktop, fonts
-    from .core import LauncherError, data_home, instance_lock, launch_kit, migrate_portable_data, portable_kit, setup_logging
+    from . import kit_update
+    from .core import REPO, LauncherError, data_home, instance_lock, launch_kit, migrate_portable_data, portable_kit, setup_logging
     from .look import sharp_windows
     from .ui import Launcher
 
@@ -45,6 +46,14 @@ def liftoff(argv=None):
             root.deiconify()
             root.mainloop()
         if getattr(app, "next_kit", None):
+            if getattr(app, "install_update", False):
+                try:
+                    kit_update.apply(REPO)
+                except kit_update.KitUpdateError as error:   # the old version is back: it opens again after the message
+                    window = tk.Tk()
+                    window.withdraw()
+                    messagebox.showerror("Orbitals Recomp", str(error), parent=window)
+                    window.destroy()
             launch_kit(*app.next_kit)
     except (LauncherError, OSError, ValueError) as error:
         messagebox.showerror("Orbitals Recomp", str(error), parent=root)
@@ -62,7 +71,26 @@ def liftoff(argv=None):
     return 0
 
 
+def recover():
+    """Undo an update that was cut short, before any other module of the launcher is loaded."""
+    from . import kit_update
+
+    try:
+        kit_update.recover(Path(__file__).resolve().parents[1])
+    except (OSError, kit_update.KitUpdateError) as error:
+        print(error, file=sys.stderr)
+        if "--prepare" not in sys.argv and "--play" not in sys.argv:
+            import tkinter as tk
+            from tkinter import messagebox
+
+            window = tk.Tk()
+            window.withdraw()
+            messagebox.showerror("Orbitals Recomp", str(error), parent=window)
+        raise SystemExit(1)
+
+
 def main():
+    recover()
     argv = sys.argv[1:]
     if argv[:1] == ["--issue11-test"]:
         from .issue11_preview import main as issue11_preview

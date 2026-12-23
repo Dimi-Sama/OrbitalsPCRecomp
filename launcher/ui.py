@@ -11,7 +11,7 @@ import webbrowser
 from pathlib import Path
 from tkinter import filedialog, ttk
 
-from . import VERSION, code_update, core, cpu_level, desktop, dialogs, lan
+from . import VERSION, code_update, core, cpu_level, desktop, dialogs, kit_update, lan
 from .core import (DEFAULT_SETTINGS, LOG, REPO, WINDOWS, InstallationLinksMissing, LauncherError, NupProgress,
                    Profiles, check_update, detect_installation, download_update, finish_session, game_source, game_supported, UNSUPPORTED_GAME_TEXT,
                    inspect_install_destination, install_fraction, installation, json_bytes, latest_run, launch,
@@ -450,15 +450,21 @@ class Launcher:
 
     def update_ready(self, kit):
         self.update_kit = kit
-        self.update_answer = f"Version {self.update_info['latest']} is ready in {kit}."
+        self.update_answer = (f"Version {self.update_info['latest']} is ready. Liftoff restarts to install it." if self.in_place()
+                              else f"Version {self.update_info['latest']} is ready in {kit}.")
         self.page_state.set(self.update_answer)
         self.refresh()
+
+    def in_place(self):
+        """The downloaded kit replaces this one's files, instead of being a second folder."""
+        return self.update_kit is not None and Path(self.update_kit).parent.name == kit_update.WORK
 
     def open_update(self):
         self.guard()
         # The next process takes the same profile lock. Start it after mainloop
         # exits and releases the lock, including for a custom data directory.
-        self.next_kit = (self.update_kit, self.local, self.game, self.profiles.kit)
+        self.install_update = self.in_place()
+        self.next_kit = (REPO if self.install_update else self.update_kit, self.local, self.game, self.profiles.kit)
         self.close()
 
     def update_notes(self):
@@ -477,11 +483,15 @@ class Launcher:
         if self.notice:
             return self.notice
         if self.update_kit and not self.update_later:
+            if self.in_place():
+                return Card(f"Version {self.update_info['latest']} is ready", "Liftoff closes, replaces its own files in this folder and opens "
+                            "again. Your game, saves and settings stay where they are.",
+                            [("Restart and update", act(self.open_update)), ("Later", self.not_now)])
             return Card(f"Version {self.update_info['latest']} is ready", "Open the kit to check whether the installed game code can be reused.",
                         [("Open it", act(self.open_update)), ("Later", self.not_now)])
         if self.update_info and not self.update_later:
-            return Card(f"Version {self.update_info['latest']} is available", f"You have {VERSION}. It is checked (SHA-256) and unpacked "
-                        "beside this one; nothing is replaced.",
+            return Card(f"Version {self.update_info['latest']} is available", f"You have {VERSION}. It is downloaded and checked (SHA-256) "
+                        "first; your game and saves are not changed.",
                         [("Update", act(self.download_update)), ("What's new", act(self.update_notes)), ("Later", self.not_now)])
         old = self.old_game()
         if old:

@@ -27,7 +27,7 @@ from uuid import uuid4
 
 from module_build import staging_directory
 
-from . import VERSION, graphics, lan, nup, nup_codec
+from . import VERSION, graphics, kit_update, lan, nup, nup_codec
 from .tasks import Stopped, Task
 
 REPO = Path(__file__).resolve().parent.parent
@@ -1310,7 +1310,9 @@ def validate_settings(settings):
 # Update check: the public repository's releases on GitHub ("owner/name"; empty until the repository is published: no request then).
 # Only GET https://api.github.com/repos/<owner/name>/releases/latest is made, on demand or at start when the player enables it;
 # with auto-update on, the release's archive for this platform is downloaded, checked against the release's SHA256SUMS.txt and
-# unpacked beside this kit (download_update); the player's game is then recompiled by the new kit (outdated_release).
+# unpacked in this kit's .liftoff-update, and replaces this kit's own files when the launcher restarts (kit_update.py). A kit without
+# a list of its files (a source checkout) gets the new one beside it instead (download_update). The player's game is then recompiled
+# by the new kit when it needs it (outdated_release).
 UPDATE_REPOSITORY = "Dimi-Sama/OrbitalsPCRecomp"
 RELEASES_URL = f"https://github.com/{UPDATE_REPOSITORY}/releases"
 MANAGED = os.environ.get("RECOMPLAUNCHER") == "1"
@@ -1382,8 +1384,8 @@ def _fetch(url, opener, timeout=30):
 
 def download_update(info, parent=None, on_progress=lambda done, total: None, opener=None, platform=None, task=None):
     """Download the new kit of `info` (check_update), check its SHA-256 against the release's SHA256SUMS.txt and unpack it in
-    `parent` (default: the folder holding this kit). Returns the new kit's folder; an existing one is reused, nothing is
-    overwritten, and this kit, the game and the saves are left as they are."""
+    `parent` (default: this kit's .liftoff-update/new when it can be updated in place, else the folder holding this kit). Returns
+    the new kit's folder; a complete one is reused, and this kit, the game and the saves are left as they are."""
     if MANAGED:
         raise LauncherError(MANAGED_TEXT)
     version = info["latest"].lstrip("vV")
@@ -1391,10 +1393,19 @@ def download_update(info, parent=None, on_progress=lambda done, total: None, ope
     assets = info.get("assets") or {}
     if name not in assets or "SHA256SUMS.txt" not in assets:
         raise LauncherError(f"The release {info['latest']} has no {name} with its SHA256SUMS.txt: download it from the release page.")
-    parent = Path(parent or REPO.parent).resolve()
-    target = parent / f"OrbitalsPCRecomp-{version}"
-    if (target / "launcher" / "__main__.py").is_file():
-        return target
+    in_place = parent is None and kit_update.supported(REPO)
+    if in_place:
+        parent = REPO.resolve() / kit_update.WORK
+        target = parent / "new"
+        if kit_update.ready(REPO, version):
+            return target
+        kit_update.forget(REPO.resolve())
+        parent.mkdir(exist_ok=True)
+    else:
+        parent = Path(parent or REPO.parent).resolve()
+        target = parent / f"OrbitalsPCRecomp-{version}"
+        if (target / "launcher" / "__main__.py").is_file():
+            return target
     if os.path.lexists(target):
         raise LauncherError("The update folder already exists. Move it before downloading the update.")
     stopped = "The download was stopped. Nothing was changed."
@@ -1439,6 +1450,9 @@ def download_update(info, parent=None, on_progress=lambda done, total: None, ope
         root = inner[0] if len(inner) == 1 and inner[0].is_dir() else staging
         if not (root / "launcher" / "__main__.py").is_file():
             raise LauncherError("The downloaded archive is not an Orbitals PC Recomp kit.")
+        if in_place and (kit_update.listed(root) is None or kit_update.problems(root)):
+            raise LauncherError("The update's files are not complete after unpacking (an antivirus can remove one). Nothing was changed. "
+                                "Try again, or download it from the release page.")
         if os.path.lexists(target):
             raise LauncherError("The update folder appeared during the download. It was kept as it is.")
         root.rename(target)
@@ -1477,6 +1491,10 @@ def launch_kit(kit, local=None, game=None, portable=None):
         args += ["--game-dir", str(game.root)]
     if portable is not None:
         args += ["--portable-kit", str(portable)]
+    if not WINDOWS and Path(kit).resolve() == REPO.resolve():
+        # The same process: an AppImage unmounts its Python when the program it started ends, and Steam follows that program
+        os.chdir(kit)
+        os.execv(sys.executable, args)
     subprocess.Popen(args, cwd=kit, **options)
 
 
