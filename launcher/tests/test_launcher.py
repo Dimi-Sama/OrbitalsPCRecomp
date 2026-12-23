@@ -128,6 +128,16 @@ class InstallJobsTest(unittest.TestCase):
         self.assertEqual(core.memory_jobs(7 * GB), 3)
         self.assertEqual(core.memory_jobs(4 * GB), 1)       # never below one job
 
+    def test_the_progress_line_says_when_memory_limits_the_compilers(self):
+        with patch.object(core, "logical_processors", return_value=16), patch.dict(os.environ):
+            os.environ.pop("ORBITALS_COMPILE_JOBS", None)
+            self.assertIn("2 at a time", core.jobs_note(2))
+            self.assertEqual(core.jobs_note(16), "")
+            os.environ["ORBITALS_COMPILE_JOBS"] = "2"          # the player's own choice
+            self.assertEqual(core.jobs_note(2), "")
+        with patch.object(core, "logical_processors", return_value=4):
+            self.assertEqual(core.jobs_note(4), "")            # all the processor can run
+
 
 class LocalStateTest(unittest.TestCase):
     def setUp(self):
