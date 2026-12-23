@@ -611,6 +611,11 @@ int swr_main(int argc, char** argv){
     backend_list_gamepads();
     return 0;
   }
+  if(argc==2 && !strcmp(argv[1],"--check-memory")){
+    extern int plat_identity_check(void);
+    puts("Orbitals memory check v1");
+    return plat_identity_check();
+  }
   split_path(argv[0]);
 #ifdef SWR_LAN_TEST_SIDECAR
   /* The optional test executable shares the installed game module and data. */

@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import unittest
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -403,6 +404,16 @@ class DescribeTest(unittest.TestCase):
         self.assertEqual(info.problem(), "")
         self.assertFalse(info.other_game())
 
+    def test_a_refused_update_is_named_with_its_title_id(self):
+        title = nup.ORBITALS_TITLE_IDS[0]
+        other = nup.ORBITALS_TITLE_IDS[1] + 0x800
+        info = self.describe(package_archive([(0, self.files, {}), (1, self.files, {})], title_ids=(title, other)))
+        for title_id in (title, title + 0x800, other):
+            self.assertIn(f"{title_id:016X}", info.problem())
+        base, update = info.packages
+        marked = nup.ArchiveInfo((base, replace(update, title_id=title + 0x800, standalone=True)))
+        self.assertIn("marked standalone", marked.problem())
+
     def test_more_than_one_base_is_a_problem(self):
         info = self.describe(package_archive([(0, self.files, {}), (0, self.files, {})]))
         self.assertIn("more than one base game", info.problem())
@@ -671,6 +682,42 @@ class StagedInstallTest(unittest.TestCase):
         extract.assert_not_called()
         setup.assert_not_called()
         self.assertTrue(os.path.samestat(original, self.destination.stat()))
+
+    def memory_check(self, results, content=core.MEMORY_CHECK.encode()):
+        runtime = self.external / "runtime.exe"
+        runtime.write_bytes(b"MZ" + content)
+        answers = [core.subprocess.CompletedProcess([], code, core.MEMORY_CHECK + "\n" + text, "") for code, text in results]
+        with patch.object(core.subprocess, "run", side_effect=answers) as run:
+            try:
+                core.windows_memory_preflight(runtime)
+            finally:
+                self.tries = run.call_count
+
+    @unittest.skipUnless(core.WINDOWS, "Windows installation preflight")
+    def test_memory_check_names_what_blocks_the_range_after_every_try(self):
+        blocked = (1, "blocked 487\nused 10000000-10010000 other.dll\n")
+        with self.assertRaisesRegex(core.LauncherError, r"(?s)Nothing was compiled.*10000000-10010000 other\.dll.*error 487"):
+            self.memory_check([blocked] * core.MEMORY_CHECK_TRIES)
+        self.assertEqual(self.tries, core.MEMORY_CHECK_TRIES)
+        self.memory_check([blocked, (0, "ok\n")])     # a later process gets the range, as when the game starts
+        self.assertEqual(self.tries, 2)
+
+    @unittest.skipUnless(core.WINDOWS, "Windows installation preflight")
+    def test_memory_check_never_judges_an_older_or_failing_runtime(self):
+        self.memory_check([], content=b"older")
+        self.assertEqual(self.tries, 0)
+        self.memory_check([(3, "")])
+        core.windows_memory_preflight(self.external / "missing.exe")
+
+    @unittest.skipUnless(core.WINDOWS, "Windows installation preflight")
+    def test_blocked_memory_stops_before_extraction_or_compile(self):
+        with (patch.object(core, "windows_memory_preflight", side_effect=core.LauncherError("addresses")),
+              patch.object(core, "extract_install_data") as extract,
+              patch.object(core, "install_from_files") as setup):
+            with self.assertRaisesRegex(core.LauncherError, "addresses"):
+                core.stage_install(self.archive, self.destination, from_nup=True, install_dir=self.shared)
+        extract.assert_not_called()
+        setup.assert_not_called()
 
     @unittest.skipUnless(core.WINDOWS, "Windows installation preflight")
     def test_unsupported_junction_stops_liftoff_before_compilation(self):

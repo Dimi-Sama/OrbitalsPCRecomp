@@ -121,9 +121,17 @@ class ArchiveInfo:
         updates = [package for package in self.packages if package.kind == KIND_UPDATE and package is not base]
         if not updates:
             return None
-        if (base is None or not base.title_id
-                or any(package.standalone or package.title_id != base.title_id + UPDATE_TITLE_OFFSET for package in updates)):
-            raise NupError("The NUP update does not match the base game title ID.")
+        if base is None or not base.title_id:
+            raise NupError("The NUP update does not match the base game title ID: the base game has no title ID.")
+        expected = base.title_id + UPDATE_TITLE_OFFSET
+        for package in updates:
+            if package.title_id != expected:
+                raise NupError(f"The NUP update does not match the base game title ID: the base game is {base.title_id:016X}, "
+                               f"so its update should be {expected:016X}, but this one is {package.title_id:016X} "
+                               f"({package.version_text}{', marked standalone' if package.standalone else ''}).")
+            if package.standalone:
+                raise NupError(f"The NUP update {package.title_id:016X} ({package.version_text}) is marked standalone (made to be "
+                               f"used without a base game), but this archive also has the base game {base.title_id:016X}.")
         if len(updates) != 1:
             raise NupError("This NUP contains several game updates. Choose an archive with the base and the update you want to install.")
         if not (updates[0].has_exefs or updates[0].has_romfs):

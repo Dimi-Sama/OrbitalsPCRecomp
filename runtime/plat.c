@@ -150,14 +150,47 @@ LONG plat_lazy_try(EXCEPTION_POINTERS* e){ return veh_lazy(e); }   /* the NVN la
 /* renderer=vulkan (the NVN layer): the game's addresses become the host's, since the layer reads the game's pointers
    directly. An exe with high-entropy ASLR has nothing below 128 GB but two fixed Windows pages at 7ffe0000 and, now and
    then, its main stack; when that's in the way this copy starts a new one and passes on its exit code. SWR_IDMEM=0/1 */
+static int identity_reserve(void){
+  void* a=VirtualAlloc((void*)AS_BASE,0x7FFE0000ull-AS_BASE,MEM_RESERVE,PAGE_NOACCESS);
+  void* b=a? VirtualAlloc((void*)0x7FFF0000ull,AS_SIZE-0x7FFF0000ull,MEM_RESERVE,PAGE_NOACCESS) : NULL;
+  if(a && b) return 1;
+  DWORD e=GetLastError(); if(a) VirtualFree(a,0,MEM_RELEASE);
+  SetLastError(e); return 0; }
+
+/* what sits in the game's address range, one "used <from>-<to> <what>" line each (file names without their folder) */
+static void identity_blockers(char* out, size_t cap){
+  typedef DWORD (WINAPI *MappedName)(HANDLE,LPVOID,LPSTR,DWORD);
+  MappedName mapped=(MappedName)(void*)GetProcAddress(GetModuleHandleA("kernel32.dll"),"K32GetMappedFileNameA");
+  size_t n=0; out[0]=0; MEMORY_BASIC_INFORMATION m; u64 at=AS_BASE;
+  while(at<AS_SIZE && VirtualQuery((void*)at,&m,sizeof m)){
+    u64 from=(u64)m.BaseAddress, to=from+m.RegionSize;
+    if(m.State!=MEM_FREE){
+      void* owner=m.AllocationBase; DWORD type=m.Type; MEMORY_BASIC_INFORMATION k;
+      while(to<AS_SIZE && VirtualQuery((void*)to,&k,sizeof k) && k.State!=MEM_FREE && k.AllocationBase==owner) to+=k.RegionSize;
+      if(from<0x7FFE0000ull || to>0x7FFF0000ull){   /* Windows' own fixed pages are left out of the reservation */
+        char file[1024]=""; const char* what= type==MEM_PRIVATE? "private memory" : "shared memory";
+        if(type!=MEM_PRIVATE && mapped && mapped(GetCurrentProcess(),owner,file,sizeof file-1)){
+          char* s=strrchr(file,'\\'); what= s? s+1 : file; }
+        int w=snprintf(out+n,cap-n,"used %llx-%llx %s\n",(unsigned long long)from,(unsigned long long)to,what);
+        if(w<0 || (size_t)w>=cap-n){ out[n]=0; return; }
+        n+=(size_t)w; } }
+    at=to; } }
+
+/* --check-memory: can this PC give the game its addresses? Liftoff asks before the long compilation (#85). One try:
+   the caller starts a new process for the next one, as a start of the game does */
+int plat_identity_check(void){
+  if(identity_reserve()){ puts("ok"); return 0; }
+  DWORD e=GetLastError(); char used[1200]; identity_blockers(used,sizeof used);
+  printf("blocked %lu\n%s",e,used); return 1; }
+
 int plat_identity_early(void){
   extern int g_identity_mem; const char* gb=getenv("SWR_GPU"); const char* id=getenv("SWR_IDMEM");
   if(id? !atoi(id) : !(gb && !strcmp(gb,"nvn"))) return 0;
-  void* a=VirtualAlloc((void*)AS_BASE,0x7FFE0000ull-AS_BASE,MEM_RESERVE,PAGE_NOACCESS);
-  void* b=a? VirtualAlloc((void*)0x7FFF0000ull,AS_SIZE-0x7FFF0000ull,MEM_RESERVE,PAGE_NOACCESS) : NULL;
-  if(a==(void*)AS_BASE && b==(void*)0x7FFF0000ull){ g_identity_mem=1; return 1; }
+  if(identity_reserve()){ g_identity_mem=1; return 1; }
+  DWORD error=GetLastError();
   char tries[16]; DWORD n=GetEnvironmentVariableA("SWR_IDMEM_TRY",tries,sizeof tries); int t= n? atoi(tries) : 0;
-  if(t>=16) fatal("Could not reserve the game's addresses (below %llu GB) after %d tries.",(unsigned long long)(AS_SIZE>>30),t);
+  if(t>=16){ char used[1200]; identity_blockers(used,sizeof used);
+    fatal("Could not reserve the game's addresses (below %llu GB) after %d tries (Windows error %lu).\n%s",(unsigned long long)(AS_SIZE>>30),t,error,used); }
   snprintf(tries,sizeof tries,"%d",t+1); SetEnvironmentVariableA("SWR_IDMEM_TRY",tries);
   STARTUPINFOA si; PROCESS_INFORMATION pi; memset(&si,0,sizeof si); si.cb=sizeof si;
   if(!CreateProcessA(NULL,GetCommandLineA(),NULL,NULL,TRUE,0,NULL,NULL,&si,&pi)) fatal("Could not restart the game (error %lu).",GetLastError());
@@ -706,6 +739,8 @@ u64 plat_vm_committed_run(u64 a, u64 max_pages){ _Atomic u64* b=atomic_load(&g_c
 int plat_vm_commit(u8* p, u64 size){ int r=mprotect(p,size,PROT_READ|PROT_WRITE); if(!r) cbits_set((u64)(uintptr_t)p,size,1); return r; }
 /* renderer=vulkan (the NVN layer): the game's addresses become the host's. Linux keeps the exe and libraries far above
    128 GB, so the range is normally free; MAP_FIXED_NOREPLACE never takes over a mapping that is there */
+int plat_identity_check(void){ puts("ok"); return 0; }   /* only Windows asks before an installation */
+
 int plat_identity_early(void){
   extern int g_identity_mem; const char* gb=getenv("SWR_GPU"); const char* id=getenv("SWR_IDMEM");
   if(id? !atoi(id) : !(gb && !strcmp(gb,"nvn"))) return 0;

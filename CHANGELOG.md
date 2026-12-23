@@ -2,6 +2,11 @@
 
 The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
+## Unreleased
+
+- **Setup checks the game's memory addresses before compiling** ([#85](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/85)): on a PC where Windows cannot reserve them, the installation stops at the start and names what is in the way, instead of failing at the first Play. The game's own error gives the same details. This does not make the game start on such a PC. No recompilation is needed for the new runtime.
+- A NUP refused because its update does not match the base game now says which title IDs it holds, and whether the update is marked standalone ([#86](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/86)). The rule itself has not changed.
+
 ## v0.2.1 — 2026-12-23
 
 A maintenance update for v0.2.0: a fix for a freeze of the picture, a faster installation, and fixes for the first reports after the release. **An installation of v0.2.0 compiles only the files that changed** (81 of 1,030; 3 min 25 s on an i7-14650HX with the tools already downloaded); one from v0.1.7.x still recompiles once.

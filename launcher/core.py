@@ -1825,6 +1825,38 @@ def check_windows_delete_access(path):
     kernel.CloseHandle(handle)
 
 
+MEMORY_CHECK = "Orbitals memory check v1"
+MEMORY_CHECK_TRIES = 17     # as many processes as one start of the game: what blocks the range can change from one to the next
+
+
+def windows_memory_preflight(runtime=None):
+    """Stop before the long compilation when Windows cannot give the game its fixed addresses (#85).
+
+    Only the runtime's own answer stops an installation: a missing or older runtime, or one that cannot run, is not judged."""
+    runtime = Path(runtime or REPO / "bin/runtime_win64_win32.exe")
+    try:
+        with runtime.open("rb") as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            # Older binaries treat unknown arguments as a request to start the game.
+            if data.find(MEMORY_CHECK.encode("ascii")) < 0:
+                return
+        lines = []
+        for _ in range(MEMORY_CHECK_TRIES):
+            result = subprocess.run([str(runtime), "--check-memory"], cwd=runtime.parent, capture_output=True, encoding="utf-8",
+                                    errors="replace", timeout=10, stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+            lines = result.stdout.splitlines()
+            if result.returncode != 1 or len(lines) < 2 or lines[0] != MEMORY_CHECK or not lines[1].startswith("blocked "):
+                return
+    except (OSError, ValueError, subprocess.SubprocessError):
+        LOG.warning("event=memory_check_unavailable", exc_info=True)
+        return
+    error, used = lines[1].removeprefix("blocked "), [line.removeprefix("used ") for line in lines[2:] if line.startswith("used ")]
+    LOG.error("event=memory_check_blocked error=%s used=%s", error, "; ".join(used) or "nothing listed")
+    found = "In the way:\n" + "\n".join(used[:8]) if used else "Windows does not say what is in the way."
+    raise LauncherError("Windows cannot give the game the memory addresses it needs on this PC, so it would not start. "
+                        f"Nothing was compiled.\n\n{found}\n(Windows error {error})\n\nRestart the PC and try again. If it "
+                        "still fails, report it with this message.")
+
+
 def windows_install_preflight(destination, work, existing=()):
     """Probe a move from staging into the final parent on the actual volume."""
     try:
@@ -1939,6 +1971,7 @@ def stage_install(source, destination=None, *, from_nup=False, install_dir=None,
                     with tempfile.TemporaryFile(dir=destination):
                         pass  # check write access to the selected folder before running the build
                 if WINDOWS:
+                    windows_memory_preflight()
                     windows_install_preflight(destination, work, [destination] if empty_directory is not None else [])
                     # Code updates and game-data repairs also need local junctions on this volume.
                     for folder in (work, install_dir):
