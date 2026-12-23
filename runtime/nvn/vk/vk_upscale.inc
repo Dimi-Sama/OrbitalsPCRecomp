@@ -181,7 +181,6 @@ static int up_reprojection(const up_camera *c, float *out) {
 typedef struct {
     uint32_t w, h, ow, oh;   // render and output sizes the images and the context were made for
     VkImage img[4]; vk_alloc mem[4]; VkImageView view[4];   // colour, depth, motion (inputs); output
-    VkImageView src_depth; VkImage src_depth_img;            // the depth aspect of the game's depth buffer
     ffxContext ctx; int made;
     uint64_t last_ns;
 } up_fsr_view;
@@ -337,13 +336,10 @@ static up_fsr_view *fsr_view(int v, uint32_t w, uint32_t h, uint32_t ow, uint32_
     return u;
 }
 
-static VkImageView fsr_depth_view(up_fsr_view *u, vkt_image *d) {
-    if (u->src_depth && u->src_depth_img == d->img) return u->src_depth;
-    VkImageViewCreateInfo vci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, d->img, VK_IMAGE_VIEW_TYPE_2D, d->fi->vk, {0}, {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1}};
-    VkImageView view;
-    if (vkCreateImageView(g_vk.dev, &vci, NULL, &view) != VK_SUCCESS) return VK_NULL_HANDLE;
-    u->src_depth = view; u->src_depth_img = d->img;   // (the previous one is left: a depth buffer is replaced rarely)
-    return view;
+// The depth aspect of the game's depth buffer. The view belongs to the image and goes with it: a view kept here and recognised by its VkImage
+// handle outlived the image when a split screen started or ended, and the driver gives a new image the handle of a freed one.
+static VkImageView fsr_depth_view(vkt_image *d) {
+    return vkt_view_raw_(d, d->fi->vk, VK_IMAGE_VIEW_TYPE_2D, 0, 1, 0, 1, VK_IMAGE_ASPECT_DEPTH_BIT, NULL);
 }
 
 // One view through FSR or DLSS: source (sx0, sy0, sw, sh) of the source colour into (x0, y0, w, h) of the pass's target. 1: done
@@ -379,7 +375,7 @@ static int fsr_view_upscale(int v, vkt_image *source, int32_t sx0, int32_t sy0, 
     }
     up_fsr_view *u = fsr_view(v, source->w, source->h, target->w, target->h, !dlss);
     if (!u) return 0;
-    VkImageView dview = fsr_depth_view(u, c->depth);
+    VkImageView dview = fsr_depth_view(c->depth);
     if (!dview) return 0;
     float k[16]; int history = previous && up_reprojection(c, k);
     if (!history) { static const float id[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}; memcpy(k, id, sizeof k); }
@@ -414,6 +410,8 @@ static int fsr_view_upscale(int v, vkt_image *source, int32_t sx0, int32_t sy0, 
     struct { float k[16]; int32_t origin[2], extent[2]; float jitter[4]; } pc = {{0}, {same_depth ? sx0 : c->vx, same_depth ? sy0 : c->vy}, {(int32_t)sw, (int32_t)sh}, {jitter[0], jitter[1], 0, 0}};
     memcpy(pc.k, k, sizeof pc.k);
     vkCmdPushConstants(cb, g_fsr.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+    // (checkpoints: a lost device's report names these passes instead of the game's last dispatch before them)
+    vk_checkpoint(cb, 'c', "upscale: depth and motion", (sw + 7) / 8, (sh + 7) / 8, 1, 0);
     vkCmdDispatch(cb, (sw + 7) / 8, (sh + 7) / 8, 1);
     if (dread != VK_IMAGE_LAYOUT_GENERAL)
         vk_image_barrier(cb, d->img, d->aspect, dread, d->rest, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT,
@@ -423,6 +421,7 @@ static int fsr_view_upscale(int v, vkt_image *source, int32_t sx0, int32_t sy0, 
                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT);
     // frame generation: this view's depth and motion into the texture of the picture in the making (vk_fsrfg.c)
     if (vkfg_active()) vkfg_frame_part(cb, v, u->img[UP_DEPTH], u->img[UP_MOTION], sw, sh, jitter, 2.0f * atanf(1.0f / c->y_scale), !history);
+    vk_checkpoint(cb, 'c', dlss ? "upscale: DLSS" : "upscale: FSR", sw, sh, 1, 0);
     // FSR and DLSS record with the driver's own entry points: what the deferral ring holds goes into cb first
     vkd_drain();
     uint64_t now = now_ns();
@@ -479,6 +478,7 @@ static int fsr_view_upscale(int v, vkt_image *source, int32_t sx0, int32_t sy0, 
                   dlss ? "dlss" : "fsr", v, (unsigned long long)g_up_frame, sw, sh, w, h);
     }
     view->rendered = 1;
+    vk_checkpoint(cb, 'c', "upscale: result", w, h, 1, 0);
     // the result into the view's viewport
     vk_image_barrier(cb, u->img[UP_OUT], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                      VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
