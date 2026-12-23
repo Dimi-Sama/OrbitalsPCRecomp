@@ -115,6 +115,9 @@ try {
   if ($Clang) {
     $zig = Join-Path $repo 'tools\linux-cross\zig-x86_64-windows-0.15.2\zig.exe'
     if (-not (Test-Path -LiteralPath $zig)) { & $py -B -I (Join-Path $repo 'tools\linux-cross\fetch_zig.py'); Check 'fetch_zig.py (Clang)' }
+    # A faster Clang for the game's files; without it (no connection to GitHub) zig compiles them
+    & $py -B -I (Join-Path $repo 'tools\linux-cross\fetch_clang.py')
+    if ($LASTEXITCODE) { Write-Host '  the game code is compiled with zig instead (slower)' }
     $compiler = $zig
     Write-Host "  game code compiler: Clang ($zig)"
   }

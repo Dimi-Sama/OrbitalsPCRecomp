@@ -23,6 +23,8 @@ external/
 
 # Linux cross build inputs (tools/linux-cross/*.py download them)
 tools/linux-cross/zig*
+tools/linux-cross/clang-*
+tools/linux-cross/.clang-*
 tools/linux-cross/sysroot/
 tools/linux-cross/cache/
 

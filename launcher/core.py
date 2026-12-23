@@ -1574,12 +1574,15 @@ def memory_jobs(available):
     return max(1, int((available / 2**30 - 5.5) / 0.5))
 
 
-def jobs_note(jobs):
-    """What the progress line adds when free RAM, not the processor, limits the compiler jobs (#84): the build then takes several times
-    longer and nothing on screen said why. "" when the processor is the limit or the player fixed the count."""
-    if os.environ.get("ORBITALS_COMPILE_JOBS", "") or jobs >= min(16, logical_processors()):
-        return ""
-    return f" · {jobs} at a time, few because of low free memory"
+def processor_jobs():
+    """Compilers the processor can run at once; switchrecomp.MemoryGate starts fewer while RAM is short."""
+    return max(1, min(16, logical_processors()))
+
+
+def jobs_note(jobs, available):
+    """What the progress line adds while free RAM, not the processor, limits the compilers (#84): the build then takes several times
+    longer and nothing on screen said why."""
+    return f" · {jobs} at a time: low free memory ({available}), close other programs"
 
 
 def linux_install_command(game_data, install_dir, game_dir=None):
@@ -1654,7 +1657,10 @@ def install_from_files(game_data, install_dir=None, on_progress=lambda step, tot
             env.update(ORBITALS_CLANG="1", ORBITALS_ZIG=str(zig or ready["cxx"]))
     started = time.monotonic()
     LOG.info("event=install_start jobs=%s compiler=%s", command[-1], "clang" if clang else "gcc")
-    note = jobs_note(int(command[-1])) if str(command[-1]).isdigit() else ""
+    env.pop("SWR_COMPILE_JOBS", None)
+    if not os.environ.get("ORBITALS_COMPILE_JOBS", ""):   # the recompiler itself follows the RAM while it runs (MemoryGate)
+        env["SWR_COMPILE_JOBS"] = str(processor_jobs())
+    note, note_until = "", 0.0
     if object_cache is not None:
         env.update(ORBITALS_OBJECT_CACHE=str(object_cache), ORBITALS_NO_COPY_DATA="1")
     env.pop("SWR_CFLAGS", None)
@@ -1674,8 +1680,12 @@ def install_from_files(game_data, install_dir=None, on_progress=lambda step, tot
                 step, last = int(m.group(1)), m.group(3)
                 LOG.info("event=install_stage step=%d elapsed_s=%.1f", step, time.monotonic() - started)
             elif line.strip():
+                low = re.match(r"\s*low memory \((.*?) available\): (\d+) compilers at once", line)
+                if low:     # said every 15 s while it lasts
+                    note, note_until = jobs_note(int(low.group(2)), low.group(1)), time.monotonic() + 40
+                    continue
                 last = line.strip()[:120]
-                if last.startswith("compiled "):
+                if last.startswith("compiled ") and time.monotonic() < note_until:
                     last += note
             # Record only stage names and counters, never player paths or tool output.
             for marker, phase in (("Analyzing the code...", "analysis"), ("Translating ARM64 to C...", "generate"),

@@ -10,24 +10,23 @@ v0.2.1 is a maintenance update for v0.2.0: the game code builds faster, the titl
 
 ## Faster installation
 
-The game code (without shaders), v0.2.0 against v0.2.1, built back to back on an i7-14650HX laptop with 32 GB, Clang, `-O2`, 8 compiler jobs, empty object cache, one run each:
+The game code of 1.0.5 (without shaders), on an i7-14650HX laptop with 32 GB, Clang, empty object cache, one run each:
 
 | | v0.2.0 | v0.2.1 |
 |---|---:|---:|
-| Translation of the game to C | 427 s | **99 s** |
-| Clang compilation (1,030 objects) | 1,147 s | **1,087 s** |
-| **Total** | **28 min 23 s** | **21 min 22 s** |
+| 8 compilers | 28 min 23 s | not measured (21 min 22 s with an earlier build) |
+| 16 compilers | not measured | **9 min 32 s** (14 min 03 s with an earlier build) |
 
-With 16 compiler jobs, which Liftoff uses when the free RAM allows it, v0.2.1 took 14 min 03 s on the same laptop (74 s of translation, 670 s of compilation). v0.2.0 was not measured with 16 jobs.
-
-- The translation to C runs in several processes (bounded by the free RAM and the processors the installation may use).
-- The generated objects no longer carry debugging records (CodeView) on Windows.
+- On Windows, setup downloads a faster Clang (23.1.8, from [llvm-mingw](https://github.com/mstorsjo/llvm-mingw), about 90 MB of its archive, checked against a pinned SHA-256). It compiles the game's files; Zig still links them, and compiles them as before if the download fails.
+- The translation to C runs in several processes, and the files are compiled while the others are still being written.
+- LLVM's SLP vectorizer and the debugging records (CodeView) are off for the game code.
+- The number of compilers follows the free RAM during the whole build. Close other programs during the installation if the screen says memory is low.
 - Shader preparation reads the archives through an index and keeps its translators alive; their number follows the free RAM.
-- A smaller PC gets fewer parallel processes. **Gains on PCs with fewer cores or less RAM were not measured**; expect a smaller improvement.
+- On Linux and the Steam Deck the faster Clang is not used. **Gains there, and on PCs with fewer cores or less RAM, were not measured.**
 
-An early object cache that compiles while the C is still being written exists as an opt-in experiment (`SWR_PIPELINE_COMPILE=1`). It is off by default.
+The game runs as fast as before: 63.8 FPS with the new game code against 63.7 FPS with the previous one in the same two-player scene (three runs each, RTX 5070 Laptop, 540p, unlimited).
 
-Details: [BENCH_INSTALLATION_021.md](BENCH_INSTALLATION_021.md), [GENERATION_PARALLELE_021.md](GENERATION_PARALLELE_021.md), [MIGRATION_0175_021.md](MIGRATION_0175_021.md) (in French).
+Earlier measurements: [BENCH_INSTALLATION_021.md](BENCH_INSTALLATION_021.md), [GENERATION_PARALLELE_021.md](GENERATION_PARALLELE_021.md), [MIGRATION_0175_021.md](MIGRATION_0175_021.md) (in French).
 
 ## Fixed
 
@@ -38,7 +37,7 @@ Details: [BENCH_INSTALLATION_021.md](BENCH_INSTALLATION_021.md), [GENERATION_PAR
 - Ten shaders that failed on NVIDIA Ampere GPUs are retried once with two isolated fixes.
 - FSR temporal and DLSS restart their history per view after an interruption and when the split-screen boundary moves.
 - FSR temporal and DLSS could read the depth buffer of a split screen that had just ended, after its memory was freed. This is a possible cause of the GPU crash of [#82](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/82); **neither that crash nor the hangs of [#83](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/83) are confirmed fixed.** A crash report now also names the upscaling passes.
-- The installation screen says when low free memory, and not the processor, limits the number of compilers running at once ([#84](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/84)). The slow build of that report is not explained yet.
+- **Very slow recompilation when little RAM is free at the start** ([#84](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/84)): the number of compilers was fixed once, from the RAM free when the installation began. It now follows the free RAM during the whole build, and the installation screen says when low memory is the limit. This is the likely cause of that report, not a confirmed one.
 
 ## Not changed
 

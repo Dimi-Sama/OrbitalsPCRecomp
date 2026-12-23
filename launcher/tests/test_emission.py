@@ -52,26 +52,64 @@ class EmissionTests(unittest.TestCase):
         self.assertNotIn('-g0', sw.module_cflags('zig', '2', False))
         self.assertNotIn('-g0', sw.module_cflags('gcc', '2', True))
 
-    def test_only_reviewed_recipe_can_reuse_codeview_build(self):
-        old = '4a892e95c919ef60454e6536271579c3e915bbc6e336f87a523b6b82550ec6cf'
-        opts = sw.module_options('zig.exe', '2', True, [])
-        expected = dict(contract=sw.module_build.runtime_contract(), options=opts,
-                        compiler={'driver': 'zig-cc'}, compiler_environment='current', hints=[1])
-        legacy = expected | dict(options=opts | dict(recipe=old, compile=[
-            f for f in opts['compile'] if f != '-g0']), compiler_environment='old')
+    def expected_inputs(self, **changes):
+        return dict(contract=sw.module_build.runtime_contract(), options=sw.module_options('zig.exe', '2', True, []),
+                    compiler={'driver': 'zig-cc', 'version': '0.15.2'}, compiler_environment='zig', hints=[1]) | changes
+
+    def legacy_inputs(self, expected):
+        opts = expected['options']
+        return expected | dict(options=opts | dict(recipe='4a892e95c919ef60454e6536271579c3e915bbc6e336f87a523b6b82550ec6cf', compile=[
+            f for f in opts['compile'] if f not in ('-g0', '-fno-slp-vectorize')]), compiler_environment='old',
+            compiler={'driver': 'zig-cc', 'version': '0.15.2'})
+
+    def test_only_reviewed_recipe_can_reuse_a_020_build(self):
         # a kit just unpacked: no zig.exe, so the caller hands over the module's own key and nothing may be run
         with patch.object(sw, 'object_cache_context', side_effect=FileNotFoundError):
-            fresh = expected | dict(compiler_environment='old')
+            fresh = self.expected_inputs(compiler_environment='old')
+            legacy = self.legacy_inputs(fresh)
             self.assertTrue(sw.compatible_inputs(legacy, fresh, 'missing/zig.exe'))
+            self.assertTrue(sw.compatible_inputs(legacy, fresh, None))
             self.assertFalse(sw.compatible_inputs(legacy | dict(hints=[2]), fresh, 'missing/zig.exe'))
-        with patch.object(sw, 'object_cache_context', return_value='old') as context, patch.object(sw.os.path, 'isfile', return_value=True):
-            self.assertTrue(sw.compatible_inputs(legacy, expected, 'zig.exe'))
-            self.assertNotIn('-g0', context.call_args.args[1])
-            self.assertIn('-g0', expected['options']['compile'])
-            for change in (dict(hints=[2]), dict(compiler_environment='other'), dict(contract='other'),
-                           dict(compiler={'driver': 'different'}), dict(options=opts | dict(recipe='unknown'))):
-                self.assertFalse(sw.compatible_inputs(legacy | change, expected, 'zig.exe'))
-            self.assertFalse(sw.compatible_inputs(legacy, expected | dict(options=opts | dict(recipe='future')), 'zig.exe'))
+        for units in ({}, {'units': 'fast'}):       # the kit with zig alone, and with the faster Clang beside it
+            expected = self.expected_inputs()
+            expected['compiler'] = expected['compiler'] | units
+            legacy = self.legacy_inputs(expected)
+            with patch.object(sw, 'object_cache_context', return_value='old') as context, patch.object(sw.shutil, 'which', return_value='z'):
+                self.assertTrue(sw.compatible_inputs(legacy, expected, 'zig.exe'))
+                self.assertNotIn('-g0', context.call_args.args[1])
+                self.assertNotIn('-fno-slp-vectorize', context.call_args.args[1])
+                self.assertNotIn('units', context.call_args.args[2])     # 0.2.0 compiled with zig itself
+                self.assertIn('-g0', expected['options']['compile'])
+                for change in (dict(hints=[2]), dict(compiler_environment='other'), dict(contract='other'),
+                               dict(compiler={'driver': 'different'}), dict(options=expected['options'] | dict(recipe='unknown'))):
+                    self.assertFalse(sw.compatible_inputs(legacy | change, expected, 'zig.exe'))
+                self.assertFalse(sw.compatible_inputs(
+                    legacy, expected | dict(options=expected['options'] | dict(recipe='future')), 'zig.exe'))
+
+    def test_a_module_stays_valid_when_the_faster_clang_comes_or_goes(self):
+        plain = self.expected_inputs()
+        fast = plain | dict(compiler=plain['compiler'] | {'units': 'fast'}, compiler_environment='fast key')
+        with patch.object(sw, 'object_cache_context', return_value='zig'), patch.object(sw.shutil, 'which', return_value='zig.exe'):
+            self.assertTrue(sw.compatible_inputs(fast, plain, 'zig.exe'))
+            self.assertTrue(sw.compatible_inputs(plain, fast, 'zig.exe'))
+            self.assertFalse(sw.compatible_inputs(fast | dict(hints=[2]), plain, 'zig.exe'))
+            self.assertFalse(sw.compatible_inputs(plain | dict(compiler=plain['compiler'] | {'version': '0.16'}), fast, 'zig.exe'))
+
+    def test_direct_commands_need_the_exact_shape(self):
+        cmd = ['zig.exe', '-O2', '-c', 'b/code_08000000.c', '-o', 'x.o']
+        inner = ('"zig.exe" "-cc1" "-emit-obj" "-main-file-name" "code_08000000.c" "-object-file-name=t.obj" "-O2" "-faddrsig" '
+                 '"-o" "t.obj" "-x" "c" "b/code_08000000.c"')
+        for text, ok in ((inner, True), (inner.replace('"-x" "c" ', ''), False), (inner + '\n' + inner, False), ('', False)):
+            with patch.dict(sw._cc1, clear=True), patch.object(sw.subprocess, 'run') as run, patch.object(sw, 'cc_env', return_value={}):
+                run.return_value.stderr, run.return_value.returncode = text, 0
+                first = sw.cc1_command(cmd, 'zig.exe')
+                second = sw.cc1_command(cmd[:-3] + ['b/code_08000010.c', '-o', 'y.o'], 'zig.exe')
+                self.assertEqual(run.call_count, 1)
+                if not ok:
+                    self.assertIsNone(first); self.assertIsNone(second); continue
+                self.assertEqual(second[-5:], ['-o', 'y.o', '-x', 'c', 'b/code_08000010.c'])
+                self.assertEqual(second[second.index('-main-file-name') + 1], 'code_08000010.c')
+                self.assertFalse([a for a in second if a.startswith('-object-file-name')])
 
     def test_changed_emitter_invalidates_contract(self):
         build = sw.module_build
