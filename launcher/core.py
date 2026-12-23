@@ -1046,7 +1046,17 @@ def shader_preparation(game, profiles):
         info = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return info if isinstance(info, dict) and info.get("discovered") else None
+    if not isinstance(info, dict) or not info.get("discovered"):
+        return None
+    # A previous completed archive can lack the ten unsupported Ampere entries.
+    # Retry once with updated tools. current_keys keeps every successful module.
+    if (info.get("chain") == "a86c88c82ea89686" and info.get("failed") == 10
+            and info.get("discovered") == 23427 and info.get("validated") == 23417
+            and not info.get("ampere_retry")):
+        tools = shader_tools(game)
+        if tools and (tools / "fixes" / "Ryujinx.Graphics.Shader.dll").is_file():
+            return None
+    return info
 
 
 def run_shader_tool(task, args, timeout, env, on_progress):
@@ -1196,8 +1206,12 @@ def prepare_shaders(game, profiles, on_progress=lambda event: None, task=None):
     cache.mkdir(parents=True, exist_ok=True)
     args = [sys.executable, "-B", str(tools / "nxs_prepare.py"), "--romfs", str(game.romfs), "--cache", str(cache / "cache"),
             "--work", str(profiles.root / "shader-prep" / game.ids["main"]), "--decoder", str(decoder), "--dotnet", str(dotnet)]
-    LOG.info("event=shader_preparation_started")
+    workers = shader_workers()
+    args.extend(["--workers", str(workers)])
+    LOG.info("event=shader_preparation_started workers=%s", workers)
     last = {}
+    started = time.monotonic()
+    milestones = set()
     stopped = "The shader preparation was stopped. Completed shader translations are kept for the next run."
     timed_out = threading.Event()
     with tempfile.TemporaryDirectory(prefix="shader-prep-", dir=cache) as working, tempfile.TemporaryFile() as stderr:
@@ -1222,6 +1236,12 @@ def prepare_shaders(game, profiles, on_progress=lambda event: None, task=None):
                     except ValueError:
                         continue
                     last = event
+                    phase = event.get("phase")
+                    if phase == "publish" and "checked" in event:
+                        phase = "check"
+                    if phase in ("translate", "publish_wait", "check") and phase not in milestones:
+                        milestones.add(phase)
+                        LOG.info("event=shader_stage phase=%s elapsed_s=%.1f", phase, time.monotonic() - started)
                     if event.get("phase") == "publish_wait":
                         timer.cancel()
                         timer.join()
@@ -1476,17 +1496,23 @@ def install_fraction(step, total, text):
     return max(0.0, min(1.0, done + weights[step - 1] * min(1.0, inside)))
 
 
-def install_jobs():
-    """Compiler jobs for the game's recompilation: one per logical processor the process may use, as many as the free RAM holds
-    (about 0.5 GB a job, 3 GB left to the system and 2.5 GB to the recompiler), at most 16. switchrecomp's MemoryGate also
-    holds back new compilers while less than 1.5 GB is available.
-
-    Measured 2026-12-01 on 48 of the 1.0.5 module's files (i7-14650HX held to some of its P-cores by affinity): 4 cores / 4 threads
-    258 s with 2 jobs (the old half-the-threads rule) -> 162 s with 4; 4c/8t 161 -> 107 s; 6c/6t 195 -> 125 s; 6c/12t 125 -> 94 s;
-    all 24 threads 125 s at 6 jobs (the old cap) -> 87 s at 16, 85 s at 22. A job peaked at 0.35-0.4 GB."""
+def logical_processors():
     cpu_count = getattr(os, "process_cpu_count", None)
     logical = (cpu_count() if cpu_count else None) or (len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()) or 4
-    jobs = max(1, min(16, logical))
+    if WINDOWS:
+        # Python can report every processor in the system even in an affinity-limited job.
+        import ctypes
+        mask, system = ctypes.c_size_t(), ctypes.c_size_t()
+        try:
+            if ctypes.windll.kernel32.GetProcessAffinityMask(
+                    ctypes.c_void_p(-1), ctypes.byref(mask), ctypes.byref(system)) and mask.value:
+                logical = min(logical, mask.value.bit_count())
+        except (AttributeError, OSError):
+            pass
+    return logical
+
+
+def available_memory():
     available = None
     if WINDOWS:
         try:
@@ -1507,6 +1533,32 @@ def install_jobs():
             available = int(fields["MemAvailable"].split()[0]) * 1024
         except (OSError, KeyError, ValueError):
             pass
+    return available
+
+
+def shader_workers():
+    """Each translator owns its own Python process, .NET host and SPIR-V tools.
+    Budget 768 MiB per worker after a 2 GiB reserve. Always allow one to proceed.
+    """
+    logical = logical_processors()
+    # On four logical CPUs a third worker helped, a fourth mainly raised peak commit.
+    workers = 3 if logical in (4, 5) else max(1, min(8, logical // 2))
+    available = available_memory()
+    if available is not None:
+        workers = min(workers, max(1, (available - 2 * 2**30) // (768 * 2**20)))
+    return workers
+
+
+def install_jobs():
+    """Compiler jobs for the game's recompilation: one per logical processor the process may use, as many as the free RAM holds
+    (about 0.5 GB a job, 3 GB left to the system and 2.5 GB to the recompiler), at most 16. switchrecomp's MemoryGate also
+    holds back new compilers while less than 1.5 GB is available.
+
+    Measured 2026-12-01 on 48 of the 1.0.5 module's files (i7-14650HX held to some of its P-cores by affinity): 4 cores / 4 threads
+    258 s with 2 jobs (the old half-the-threads rule) -> 162 s with 4; 4c/8t 161 -> 107 s; 6c/6t 195 -> 125 s; 6c/12t 125 -> 94 s;
+    all 24 threads 125 s at 6 jobs (the old cap) -> 87 s at 16, 85 s at 22. A job peaked at 0.35-0.4 GB."""
+    jobs = max(1, min(16, logical_processors()))
+    available = available_memory()
     if available is not None:
         jobs = min(jobs, memory_jobs(available))
     override = os.environ.get("ORBITALS_COMPILE_JOBS", "")   # advanced: a fixed job count (1-64) for the recompilation
@@ -1520,6 +1572,17 @@ def memory_jobs(available):
     Python holds the analysed game while the jobs run), then 0.5 GB a job. Measured 2026-12-17 with Clang and 16 jobs on
     game 1.0.5: 0.5 GB resident a job, the parent 2.5 GB. A 32 GB PC (16 GB or more available) keeps 16 jobs."""
     return max(1, int((available / 2**30 - 5.5) / 0.5))
+
+
+def processor_jobs():
+    """Compilers the processor can run at once; switchrecomp.MemoryGate starts fewer while RAM is short."""
+    return max(1, min(16, logical_processors()))
+
+
+def jobs_note(jobs, available):
+    """What the progress line adds while free RAM, not the processor, limits the compilers (#84): the build then takes several times
+    longer and nothing on screen said why."""
+    return f" · {jobs} at a time: low free memory ({available}), close other programs"
 
 
 def linux_install_command(game_data, install_dir, game_dir=None):
@@ -1545,7 +1608,8 @@ def setup_log(install_dir=None):
 
 
 def install_from_files(game_data, install_dir=None, on_progress=lambda step, total, text: None, command=None, rebuild=False,
-                       *, game_dir=None, object_cache=None, cflags=(), task=None, clang=False, local=None):
+                       *, game_dir=None, object_cache=None, cflags=(), task=None, clang=False, local=None,
+                       reuse_installed=False):
     """Build from the player's ExeFS and RomFS and record progress in setup.log. `command` supplies a test installer.
     rebuild: recompile the game code even where a compiled one is already there (an update in place)."""
     game_data = Path(game_data).resolve()
@@ -1592,9 +1656,15 @@ def install_from_files(game_data, install_dir=None, on_progress=lambda step, tot
         ready = linux_dependencies(local or data_home(), components, env, progress, task)
         if clang:
             env.update(ORBITALS_CLANG="1", ORBITALS_ZIG=str(zig or ready["cxx"]))
+    started = time.monotonic()
     LOG.info("event=install_start jobs=%s compiler=%s", command[-1], "clang" if clang else "gcc")
+    env.pop("SWR_COMPILE_JOBS", None)
+    if not os.environ.get("ORBITALS_COMPILE_JOBS", ""):   # the recompiler itself follows the RAM while it runs (MemoryGate)
+        env["SWR_COMPILE_JOBS"] = str(processor_jobs())
+    note, note_until = "", 0.0
     if object_cache is not None:
         env.update(ORBITALS_OBJECT_CACHE=str(object_cache), ORBITALS_NO_COPY_DATA="1")
+    env["SWR_REUSE_INSTALLED"] = "1" if reuse_installed else "0"
     env.pop("SWR_CFLAGS", None)
     if cflags:   # the processor level (cpu_level.py); switchrecomp records it in the module's manifest
         env["SWR_CFLAGS"] = " ".join(cflags)
@@ -1610,8 +1680,24 @@ def install_from_files(game_data, install_dir=None, on_progress=lambda step, tot
             m = re.match(r"\s*\[(\d)/(\d)\]\s*(.*)", line)
             if m:
                 step, last = int(m.group(1)), m.group(3)
+                LOG.info("event=install_stage step=%d elapsed_s=%.1f", step, time.monotonic() - started)
             elif line.strip():
+                low = re.match(r"\s*low memory \((.*?) available\): (\d+) compilers at once", line)
+                if low:     # said every 15 s while it lasts
+                    note, note_until = jobs_note(int(low.group(2)), low.group(1)), time.monotonic() + 40
+                    continue
                 last = line.strip()[:120]
+                if last.startswith("compiled ") and time.monotonic() < note_until:
+                    last += note
+            # Record only stage names and counters, never player paths or tool output.
+            for marker, phase in (("Analyzing the code...", "analysis"), ("Translating ARM64 to C...", "generate"),
+                                  ("Compiling with ", "compile"), ("Linking ", "link")):
+                if line.startswith(marker):
+                    LOG.info("event=code_stage phase=%s elapsed_s=%.1f", phase, time.monotonic() - started)
+                    break
+            cache_result = re.match(r"Object cache: (\d+) reused, (\d+) compiled", line)
+            if cache_result:
+                LOG.info("event=object_cache reused=%s compiled=%s", *cache_result.groups())
             on_progress(step, SETUP_STEPS, last)
         code = process.wait()
     if task is not None and task.stopped:
@@ -1619,7 +1705,7 @@ def install_from_files(game_data, install_dir=None, on_progress=lambda step, tot
         raise Stopped("The recompilation was stopped. The game code in use did not change.")
     if code:
         raise LauncherError(f"The installation failed (code {code}). The details are in {log_path}.")
-    LOG.info("event=install_done")
+    LOG.info("event=install_done elapsed_s=%.1f", time.monotonic() - started)
     return installation(game_dir)
 
 
@@ -1814,7 +1900,7 @@ def copy_compatible_module(game, game_data, stage):
     exefs, romfs = game_data / "exefs", game_data / "romfs"
     if game.ids != build_ids(exefs) or saved["inputs"].get("game") != game_inputs(exefs, romfs):
         return
-    for file in (module, manifest_path(module), game.root / "Orbitals.hints"):
+    for file in (module, manifest_path(module), game.root / HINTS, game.root / HINTS_BUILD, game.root / DISCOVERED):
         if file.is_file():
             shutil.copy2(file, stage / file.name)
 
@@ -2015,7 +2101,8 @@ def launch(game, profiles, *, overrides=None, run=None, runtime_override=None, l
             profiles.update_active(settings=profiles.profile["settings"] | {"gyro_calibrate": False})
         except (OSError, LauncherError):
             LOG.warning("event=calibration_request_save_failed")
-    LOG.info("event=play pid=%s args=%s fps=%s", process.pid, " ".join(args[1:]), fps)
+    LOG.info("event=play pid=%s args=%s fps=%s upscale_requested=%s frame_generation_requested=%s",
+             process.pid, " ".join(args[1:]), fps, env.get("NXRT_VK_UPSCALE", "standard"), env.get("NXRT_VK_FG", "off"))
     return process, run
 
 
@@ -2100,6 +2187,10 @@ def import_pc_settings(run, profiles):
         updated = profile | {"settings": profile["settings"] | changes}
         profiles.update(profiles=profiles.entries | {profile_id: updated})
         LOG.info("event=pc_settings_imported fields=%s", ",".join(changes))
+    temporal = {"0": "off", "1": "fsr", "2": "dlss"}.get(raw.get("temporal"))
+    if temporal or "upscale" in changes:
+        LOG.info("event=pc_upscale_settings spatial=%s temporal=%s",
+                 changes.get("upscale", "unchanged"), temporal or "unchanged")
 
 
 def finish_session(run, code, profiles=None):

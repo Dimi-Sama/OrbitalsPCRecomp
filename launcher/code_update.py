@@ -17,13 +17,29 @@ FAST = "Quick update"
 RECOMPILE = "Recompilation required (estimated 20–60 minutes; up to 90 on Steam Deck)"
 READY = "Already built"
 # Why a recompilation is needed when the kit's game-code contract changed (module_build.runtime_contract). Keep it to the latest change.
-CONTRACT_CHANGE = ("This version makes the recompiled game code faster (math and condition flags handled inline, memory copies "
-                   "as host calls). The game code has to be compiled again, once.")
+CONTRACT_CHANGE = ("This version fixes the game code that could freeze the picture while the sound went on. The game code has to be "
+                   "compiled again, once.")
+PARTIAL = "Game code update (a few minutes)"
+PARTIAL_CHANGE = ("This version fixes the game code that could freeze the picture while the sound went on. Only the parts that changed "
+                  "are compiled again.")
 KEPT = "Saves, settings and shader caches are kept, and the current game code stays until the new one passes its checks."
+
+
+def partial(game):
+    """Whether a recompilation can keep most of the installed module's objects (switchrecomp.reusable_objects)."""
+    import switchrecomp as sw
+    saved = build.read_manifest(game.root / core.MODULE)
+    return bool(saved and sw.reusable_objects(saved, game.root / "Orbitals_build/objects-v1"))
+
+
+def title(game, choice):
+    return PARTIAL if choice == RECOMPILE and partial(game) else choice
 
 
 def recompile_reason(game):
     """The sentence a recompilation offer starts with: the contract change, or the generic one."""
+    if partial(game):
+        return PARTIAL_CHANGE
     saved = build.read_manifest(game.root / core.MODULE)
     recipe = build.functions_hash({"module_cflags", "module_ldflags", "extra_cflags", "compile_all", "link_module", "gen_module"})
     if saved and (saved["inputs"].get("contract") not in (None, build.runtime_contract())
@@ -34,7 +50,7 @@ JOURNAL = ".orbitals-update.json"
 LOCK = ".orbitals-update-lock"
 BUILD_INFO = ".recomplauncher-build.json"
 MANIFEST = build.manifest_path(core.MODULE).name
-PAYLOAD = (core.MODULE, MANIFEST, "SDL3.dll", "Play-Orbitals.ps1", "orbitals-deck.sh",
+PAYLOAD = (core.MODULE, MANIFEST, core.DISCOVERED, "SDL3.dll", "Play-Orbitals.ps1", "orbitals-deck.sh",
            "nxshader", "toolchain", "python", BUILD_INFO, core.EXE)
 
 
@@ -116,7 +132,7 @@ def plan(game, source=None):
         if cross:
             expected["options"]["cross_recipe"] = build.source_hash(("tools/steamdeck/cross/build.py",))
             expected["options"]["compile"] = [flag for flag in expected["options"]["compile"] if flag not in CROSS_DROPPED_FLAGS]
-        if saved["inputs"] != expected or not build.verified_module(module, saved, contract):
+        if not sw.compatible_inputs(saved["inputs"], expected) or not build.verified_module(module, saved, contract):
             return RECOMPILE
     except (AttributeError, OSError, ValueError, KeyError, subprocess.SubprocessError):
         return RECOMPILE
@@ -295,6 +311,7 @@ def apply(game, choice, *, install_dir=None, on_progress=lambda *args: None, man
                     if (root / name).is_file():
                         shutil.copy2(root / name, stage / name)
                 with core.instance_lock(install_dir):
+                    update = cpu_flags is None      # else asked for in Tools: everything with today's entry points
                     if cpu_flags is None:
                         saved_manifest = build.read_manifest(root / core.MODULE)
                         cpu_flags = cpu_level.module_flags(saved_manifest) if saved_manifest and cpu_level.module_runs_here(
@@ -304,7 +321,7 @@ def apply(game, choice, *, install_dir=None, on_progress=lambda *args: None, man
                     if cpu_flags and not cpu_level.supports_v3():
                         raise core.LauncherError("This processor lacks AVX2: choose game code for any processor.")
                     core.install_from_files(data, install_dir, on_progress, game_dir=stage, cflags=cpu_flags, task=task, clang=clang,
-                                            object_cache=root / "Orbitals_build/objects-v1", local=local)
+                                            object_cache=root / "Orbitals_build/objects-v1", local=local, reuse_installed=update)
                 assert_launchable(core.installation(stage), require_identity=True)
                 _check_native_pair(stage)
             else:

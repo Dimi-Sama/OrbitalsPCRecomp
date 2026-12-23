@@ -5,7 +5,7 @@ Co-op space adventure, split screen, controllers, the game's own rendering — r
 
 **Experimental LAN co-op (Windows and Linux / SteamOS)** · [Build, connect two PCs and test the Smooth profile](docs/NATIVE_LAN.md). Each PC runs its own copy. Liftoff's **LAN CO-OP** page links two PCs (host or join, the other PC's IPv4 address, a shared key); lobby discovery, synchronised loading and cutscenes and the Smooth profile are in the command-line LAN launcher. RecompLauncher and Quiver do not offer LAN. Ordinary offline and local play keep LAN disabled.
 
-**[Download v0.2.0](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases/tag/v0.2.0)** · [Getting started](#getting-started) · [Release notes](docs/RELEASE_NOTES_v0.2.0.md) · [RecompLauncher and Quiver](#recomplauncher-and-quiver) · [Public releases](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases)
+**[Download v0.2.1](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases/tag/v0.2.1)** · [Getting started](#getting-started) · [Release notes](docs/RELEASE_NOTES_v0.2.1.md) · [RecompLauncher and Quiver](#recomplauncher-and-quiver) · [Public releases](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases)
 
 [![Get it on RecompLauncher](https://recomplauncher.com/assets/press/launcher/badge-dark.svg)](https://recomplauncher.com/game/orbitalspcrecomp)
 [![Verified developer on RecompStore](https://recompstore.com/assets/press/verified-dark.svg)](https://recompstore.com/dev/dimi-sama)
@@ -15,6 +15,8 @@ Co-op space adventure, split screen, controllers, the game's own rendering — r
 [![Linux setup](https://img.shields.io/badge/Linux-Setup-1A9FFF?style=for-the-badge&logo=linux&logoColor=white)](#linux)
 
 Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
+
+**v0.2.1.** Fixes a freeze where the picture stopped while the sound went on (#83). Faster installation on Windows (the game code builds in about 9 min 30 s on an i7-14650HX with 16 compilers), no more automatic "Optimize now" card, a Quit to desktop action in F10, and fixes for the first v0.2.0 reports. On Windows, an installation of v0.2.0 compiles only the files that changed (a few minutes). [Release notes](docs/RELEASE_NOTES_v0.2.1.md) · [Changelog](CHANGELOG.md#v021--2026-12-23)
 
 **v0.2.0.** Faster co-op on PC and Steam Deck, experimental LAN co-op, automatic controller prompts, and experimental FSR / DLSS upscaling with frame generation. [What's new](#whats-new-in-020) · [Benchmarks](#performance-benchmarks) · [Changelog](CHANGELOG.md#v020--2026-12-18)
 
@@ -335,6 +337,10 @@ game's own recompiled code.
 The launcher's **SETTINGS** set the graphics (preset, frame rate, 3D resolution, display, output size, upscaling, VSync), the controls
 and the launcher. On Windows, the game's own **Settings** screen (main and pause menus) also opens **PC settings** in the game window:
 window mode, 3D resolution, volume, keyboard player, mouse camera and vibration apply during play.
+
+To quit, open **F10** (or **L + R + Plus** on a controller). On Windows click **Quit game** at the top or choose
+**Game → Quit game**. On Linux select **Quit game** at the bottom of the list. Choose **Quit to desktop** to confirm.
+**Cancel** is selected first. Unsaved progress will be lost if you quit.
 
 | Setting | Where | Values |
 |---|---|---|

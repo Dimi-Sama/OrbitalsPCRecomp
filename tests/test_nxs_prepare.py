@@ -46,6 +46,23 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(P.summary(cache, chain, game_keys), (1, 0))
         self.assertTrue(os.path.exists(os.path.join(vk, '0000000000000002.spv')))
 
+    def test_threaded_scan_matches_single_worker_with_partial_cache(self):
+        cache = os.path.join(self.root, 'cache')
+        vk = os.path.join(cache, 'vk')
+        os.makedirs(vk)
+        chain = 'a' * 16
+        with open(os.path.join(vk, 'CHAIN'), 'w') as stream:
+            stream.write(chain)
+        keys = [f'{i:016x}' for i in range(84)]
+        for i, key in enumerate(keys):
+            entry(vk, key, chain if i < 80 else 'b' * 16, 'ok' if i % 2 else 'invalid')
+        os.remove(os.path.join(vk, keys[0] + '.spv'))
+        with open(os.path.join(vk, keys[1] + '.json'), 'w') as stream:
+            stream.write('{')
+        for workers in (1, 4):
+            self.assertEqual(P.current_keys(cache, chain, workers), set(keys[2:80]))
+            self.assertEqual(P.summary(cache, chain, keys, workers), (39, 39))
+
     def test_current_keys_needs_the_chain(self):
         cache = os.path.join(self.root, 'cache'); vk = os.path.join(cache, 'vk'); os.makedirs(vk)
         open(os.path.join(vk, 'CHAIN'), 'w').write('cccccccccccccccc\n')

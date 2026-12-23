@@ -532,7 +532,7 @@ int main(void){
     memcpy(GP(sig[i][0]),&sig[i][1],4);
   }
   g_disp[0]=NULL; ekeys_install(&mod); assert(!g_disp[0]);
-  assert(!g_layout && !g_accept_bottom);
+  assert(g_layout_auto && g_layout==1 && !g_accept_bottom);
   orbitals_buttons_ini("button_layout","playstation"); assert(g_layout==2);
   orbitals_buttons_ini("button_accept_bottom","1"); assert(g_accept_bottom);
   orbitals_buttons_ini("button_layout","nintendo"); assert(!g_layout);

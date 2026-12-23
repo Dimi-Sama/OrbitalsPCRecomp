@@ -37,6 +37,38 @@ class DiscoveryTest(unittest.TestCase):
         words = [PACIASP, ADD, BTI_C, RET]
         self.assertEqual(switchrecomp.discover_entries(program((0x8000000, 0x800000c)), [module(words)]), [])
 
+    def test_linear_scan_matches_last_start_in_unsorted_modules(self):
+        b = 0x8000000
+        first = module([ADD, ADD, NOP, ADD, PACIASP], b)
+        first._words = [ADD, ADD, NOP, ADD, PACIASP]
+        second = module([ADD, RET, BTI_C], b + 0x100)
+        prog = program((b, b + 16), (b + 4, b + 4), (b + 0x100, b + 0x104))
+        self.assertEqual(switchrecomp.discover_entries(prog, [second, first]),
+                         [b + 12, b + 16, b + 0x108])
+
+    def test_cold_restart_matches_fresh_program_hint_order(self):
+        prog = switchrecomp.DiscoveryProgram.__new__(switchrecomp.DiscoveryProgram)
+        prog.funcs = {1: 'old'}
+        prog.extra_entries = {2}
+        prog.hints = set(range(11, 8000, 60))
+        prog.cf = {12: 'decoded'}
+        hints = sorted(prog.hints | set(range(3, 8000, 4)))
+        prog.restart(hints)
+        self.assertEqual(list(prog.hints), list(set(hints)))
+        self.assertFalse(prog.discovering)
+        self.assertFalse(prog.funcs or prog.extra_entries)
+        self.assertEqual(prog.cf, {12: 'decoded'})
+
+    def test_release_keeps_emission_inputs(self):
+        mod = SimpleNamespace(_st=bytearray(3), _words=[ADD, RET])
+        f = SimpleNamespace(aset={0, 4}, addrs=[0, 4], leaders={0})
+        prog = SimpleNamespace(cf={4: RET}, funcs={0: f}, mods=[mod])
+        switchrecomp.release_analysis_tables(prog)
+        self.assertFalse(prog.cf)
+        self.assertIsNone(f.aset)
+        self.assertFalse(hasattr(mod, "_st"))
+        self.assertEqual((mod._words, f.addrs, f.leaders), ([ADD, RET], [0, 4], {0}))
+
     def test_the_cache_belongs_to_one_executable(self):
         mods = [module([RET])]
         with tempfile.TemporaryDirectory() as tmp:

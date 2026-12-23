@@ -50,6 +50,20 @@ class CodeUpdateTest(unittest.TestCase):
         build.write_json(build.manifest_path(self.module), {"schema": 1, "inputs": inputs,
                          "fingerprint": fingerprint, "module_sha256": build.file_hash(self.module)})
 
+    def test_rebuild_publishes_discovery_and_rollback_restores_it(self):
+        old = self.game_dir / core.DISCOVERED
+        old.write_text("# old\n8020000\n", encoding="ascii")
+        self.stamp(hints=[0x8020000])
+        work = build.new_staging_directory(self.game_dir, ".orbitals-payload-")
+        stage = work / "new"
+        for folder in (stage, work / "previous", work / "discard"):
+            folder.mkdir()
+        (stage / core.DISCOVERED).write_text("# fresh\n8021000\n", encoding="ascii")
+        update._publish(self.game_dir, stage, work)
+        self.assertEqual(core.read_hint_file(old), {0x8021000})
+        update.rollback(self.game_dir)
+        self.assertEqual(core.read_hint_file(old), {0x8020000})
+
     def test_quick_update_and_rollback_preserve_the_module_and_user_data(self):
         self.stamp()
         old = self.game.exe.read_bytes()

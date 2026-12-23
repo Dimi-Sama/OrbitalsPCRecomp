@@ -1,6 +1,7 @@
 // The run-time side of nxshader (nxs_rt.h).
 #include "nxs_rt.h"
 #include "dm.h"
+#include "nvn_env_path.h"
 #include <stdatomic.h>
 #include <wchar.h>
 
@@ -52,7 +53,7 @@ static char *slurp(const char *path, size_t *n, int nul) {
 
 static BOOL CALLBACK init_once(PINIT_ONCE o, PVOID a, PVOID *c) {
     (void)o; (void)a; (void)c;
-    const char *e = getenv("NXRT_SHADER_CACHE");
+    NVN_ENV_PATH(e, "NXRT_SHADER_CACHE");
     char repo[1024] = "";
     {   // the executable lives in <repo>/build/<tree>/bin
         wchar_t w[1024]; DWORD n = GetModuleFileNameW(NULL, w, 1024);
@@ -62,10 +63,10 @@ static BOOL CALLBACK init_once(PINIT_ONCE o, PVOID a, PVOID *c) {
     }
     if (e && *e) snprintf(g_cache, sizeof g_cache, "%s", e);
     else if (*repo) snprintf(g_cache, sizeof g_cache, "%s\\_local\\nxshader\\cache", repo);
-    const char *d = getenv("NXRT_SHADER_DUMP"); snprintf(g_dump, sizeof g_dump, "%s", d && *d ? d : "");
+    NVN_ENV_PATH(d, "NXRT_SHADER_DUMP"); snprintf(g_dump, sizeof g_dump, "%s", d && *d ? d : "");
     if (!*g_dump) snprintf(g_dump, sizeof g_dump, "%s\\dumps", g_cache);
-    const char *b = getenv("NXRT_SHADER_BUILD"); snprintf(g_build, sizeof g_build, "%s", b ? b : "");
-    const char *t = getenv("NXRT_SHADER_TOOL");
+    NVN_ENV_PATH(b, "NXRT_SHADER_BUILD"); snprintf(g_build, sizeof g_build, "%s", b ? b : "");
+    NVN_ENV_PATH(t, "NXRT_SHADER_TOOL");
     char tool_py[1100]; snprintf(tool_py, sizeof tool_py, "%s\\src\\nxshader\\nxshader.py", repo);
     if (t && *t) snprintf(g_tool, sizeof g_tool, "%s", strcmp(t, "off") ? t : "");
     else if (*repo && isfile(tool_py)) snprintf(g_tool, sizeof g_tool, "py -3 -I \"%s\" --cache \"%s\"", tool_py, g_cache);

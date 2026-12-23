@@ -89,14 +89,15 @@ class Module:
     def reindex(self):
         self.names, self.decor, self.member_decor, self.defs = {}, {}, {}, {}
         self._uses = None
+        slots = RESULT_SLOT
         for k, x in enumerate(self.ins):
             op = x[0] & 0xffff
             if op == OpName: self.names[x[1]] = string_of(x[2:])
             elif op == OpDecorate: self.decor.setdefault(x[1], []).append((x[2], x[3:]))
             elif op == OpMemberDecorate: self.member_decor.setdefault(x[1], {}).setdefault(x[2], []).append((x[3], x[4:]))
             else:
-                rid = result_id(x, op)
-                if rid: self.defs[rid] = k
+                slot = slots.get(op)
+                if slot and len(x) > slot and x[slot]: self.defs[x[slot]] = k
 
     def op(self, i): return self.ins[i][0] & 0xffff
     def inst(self, rid): return self.ins[self.defs[rid]] if rid in self.defs else None
@@ -122,14 +123,25 @@ class Module:
             skip = {3, 5, 6, 7, 8, 10, 14, 16, 17, 21, 22, 43, 48, 49, 50, 71, 72}
             ID_OPERANDS = {23: (2,), 24: (2,), 25: (2,), 32: (3,)}   # OpTypeVector, OpTypeMatrix, OpTypeImage: component / sampled type; OpTypePointer: pointee
             uses = {}
+            slots = RESULT_SLOT
             for k, x in enumerate(self.ins):
                 op = x[0] & 0xffff
                 if op in skip:
                     continue
-                operands = {x[i] for i in ID_OPERANDS[op] if i < len(x)} if op in ID_OPERANDS else set(x[1:])
-                operands.discard(result_id(x, op))
+                slot = slots.get(op)
+                result = x[slot] if slot and slot < len(x) else 0
+                if op in ID_OPERANDS:
+                    i = ID_OPERANDS[op][0]
+                    if i < len(x) and x[i] != result:
+                        uses.setdefault(x[i], []).append(k)
+                    continue
+                # One use per instruction, including repeated vector components.
+                operands = set(x[1:])
+                operands.discard(result)
                 for operand in operands:
-                    uses.setdefault(operand, []).append(k)
+                    indices = uses.get(operand)
+                    if indices is None: uses[operand] = [k]
+                    else: indices.append(k)
             self._uses = uses
         return list(self._uses.get(rid, ()))
 
@@ -253,6 +265,9 @@ def result_id(x, op=None):
 # instructions with <result type> <result id> (the ones these modules use; the rest of the table only matters for ids we never look up)
 RESULT_TYPED = set(range(41, 53)) | {1, 54, 55, 57, 59, 60, 61, 64, 65, 66, 67, 68, 69, 70, 73, 77, 78, 79, 80, 81, 82, 83, 84} | set(range(86, 106)) | set(range(109, 205)) | \
     set(range(207, 216)) | set(range(227, 243)) | {245, 246, 247, 251, 252} | set(range(262, 316)) | {12} | set(range(333, 367)) | {4421, 4424, 4429, 4430, 4432, 4433, 4434, 5249, 5250, 5251, 5252, 5253, 5296, 5297, 5333, 5334, 5335, 5336, 5337, 5338, 5339, 5340, 5380, 5381, 5383, 6086, 4450, 4453, 4454, 4455, 4456, 5000, 5001}
+
+
+RESULT_SLOT = dict.fromkeys(RESULT_TYPED, 2) | dict.fromkeys(RESULT_UNTYPED, 1)
 
 
 def float_bits(f): return struct.unpack('<I', struct.pack('<f', f))[0]

@@ -25,7 +25,8 @@ This step makes SPIR-V modules, not Vulkan pipelines: the driver still compiles 
 lists know; a pipeline seen for the first time can still take a few milliseconds to a few hundred in its frame.
 
 Nothing in ROMFS is written. WORK holds decoded game data: it stays on this PC (never shared, never published)."""
-import argparse, hashlib, json, os, shutil, subprocess, sys, threading, time
+from concurrent.futures import ThreadPoolExecutor
+import argparse, hashlib, json, os, shutil, subprocess, sys, tempfile, threading, time
 NO_WINDOW = 0x08000000 if os.name == 'nt' else 0   # CREATE_NO_WINDOW: a tool started from the launcher (no console) opens no window
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -111,30 +112,50 @@ def extract_and_decode(romfs, work, decoder):
     return pair_dirs
 
 
-def current_keys(cache, chain):
+def cache_entries(vk, chain, keys, workers, report=False):
+    """Bound the open files and queued work even for a 23k-module cache."""
+    def check(key):
+        try:
+            if not os.path.isfile(os.path.join(vk, key + '.spv')):
+                return None
+            with open(os.path.join(vk, key + '.json'), encoding='utf-8') as stream:
+                meta = json.load(stream)
+            if isinstance(meta, dict) and isinstance(meta.get('cache'), dict) and meta['cache'].get('chain') == chain:
+                return key, meta.get('spirv_val') == 'ok'
+        except (OSError, ValueError):
+            pass
+        return None
+
+    def group(part):
+        return [entry for key in part if (entry := check(key)) is not None]
+
+    keys = list(keys)
+    with ThreadPoolExecutor(max_workers=max(1, min(4, workers))) as pool:
+        for i in range(0, len(keys), 1024):
+            if report:
+                emit('publish', checked=i, total=len(keys))
+            batch = keys[i:i+1024]
+            for entries in pool.map(group, (batch[j:j+32] for j in range(0, len(batch), 32))):
+                yield from entries
+
+
+def current_keys(cache, chain, workers=4):
     vk = os.path.join(cache, 'vk')
     try:
         if C.read_shared_file(os.path.join(vk, 'CHAIN'), 'ascii').strip() != chain: return set()
     except FileNotFoundError:
         return set()
-    out = set()
-    for f in os.listdir(vk):
-        if f.endswith('.json') and len(f) == 21:
-            try:
-                meta = json.load(open(os.path.join(vk, f), encoding='utf-8'))
-                if (meta.get('cache') or {}).get('chain') == chain and os.path.exists(os.path.join(vk, f[:16] + '.spv')): out.add(f[:16])
-            except (OSError, ValueError):
-                pass
-    return out
+    keys = [f[:16] for f in os.listdir(vk) if f.endswith('.json') and len(f) == 21]
+    return {key for key, _ in cache_entries(vk, chain, keys, workers)}
 
 
 def translate(pair_dirs, cache, work, chain, workers, xlate, dotnet):
     """step 3: shard caches with every pair no current cache entry covers"""
     pairs = {}
-    for d in pair_dirs:
-        for f in os.listdir(d):
-            if f.endswith('.ctl'): pairs.setdefault(f[:16], d)
-    cached = current_keys(cache, chain)
+    for slot, folder in enumerate(pair_dirs):
+        for f in os.listdir(folder):
+            if f.endswith('.ctl'): pairs.setdefault(f[:16], slot)
+    cached = current_keys(cache, chain, workers)
     todo = sorted(k for k in pairs if k not in cached)
     counts = {'discovered': len(pairs), 'cached': len(pairs) - len(todo), 'translated': 0, 'failed': 0}
     emit('translate', **counts, todo=len(todo), workers=workers)
@@ -142,36 +163,52 @@ def translate(pair_dirs, cache, work, chain, workers, xlate, dotnet):
     shards = []
     for i in range(workers):
         keys = todo[i::workers]
-        sd, sc = os.path.join(base, f'shard-{i}', 'pairs'), os.path.join(base, f'shard-{i}', 'cache')
-        shutil.rmtree(sd, ignore_errors=True); os.makedirs(sd)
-        for k in keys:
-            for ext in ('.ctl', '.code'):
-                src, dst = os.path.join(pairs[k], k + ext), os.path.join(sd, k + ext)
-                try: os.link(src, dst)
-                except OSError: shutil.copyfile(src, dst)
-        if keys: shards.append((i, sd, sc, len(keys)))
+        if not keys:
+            continue
+        # The decoder already published immutable pairs. Pass a compact list instead of
+        # materializing another two files per shader (often across volumes on Windows).
+        folder = os.path.join(base, f'shard-{i}')
+        os.makedirs(folder, exist_ok=True)
+        index = os.path.join(folder, 'inputs.json')
+        C.atomic_write(index, json.dumps([(k, pairs[k]) for k in keys]))
+        shards.append((i, index, os.path.join(folder, 'cache'), len(keys)))
     done, lock, errors = {}, threading.Lock(), []
 
-    def run(i, sd, sc, n):
-        cmd = [sys.executable, '-B', os.path.join(HERE, 'nxs_live.py'), '--offline', '--dump', sd, '--cache', sc, '--jobs', '1', '--batch', '192', '--xlate', xlate, '--dotnet', dotnet]
-        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                             creationflags=(0x00004000 if os.name == 'nt' else 0) | NO_WINDOW)   # below normal priority: the PC stays usable
-        for line in p.stdout:
-            if not line.startswith('{'): continue
-            ev = json.loads(line)
-            if ev.get('phase') in ('translation', 'finished'):
-                with lock: done[i] = (ev.get('prepared', 0) + ev.get('reused', 0), ev.get('failed', 0))
-            elif ev.get('phase') == 'shader_error':
-                emit('shader_error', key=ev.get('key'), status=ev.get('status'), error=ev.get('error'))
-            elif ev.get('phase') == 'error':
-                errors.append(ev.get('error'))
-        err = p.stderr.read(); p.wait()
-        if p.returncode not in (0, 2): errors.append(f'shard {i}: exit {p.returncode}: ' + (err.strip().splitlines() or [''])[-1][:300])
+    def run(i, index, sc, n):
+        cmd = [sys.executable, '-B', os.path.join(HERE, 'nxs_live.py'), '--offline', '--pair-index', index, '--cache', sc, '--jobs', '1', '--batch', '192', '--xlate', xlate, '--dotnet', dotnet]
+        for folder in pair_dirs:
+            cmd.extend(["--dump", folder])
+        # Keep draining progress even when a worker emits many diagnostics.
+        flags = (0x00004000 if os.name == 'nt' else 0) | NO_WINDOW  # below normal priority
+        with tempfile.TemporaryFile() as diagnostics, subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=diagnostics, text=True, creationflags=flags) as p:
+            for line in p.stdout:
+                if not line.startswith('{'): continue
+                ev = json.loads(line)
+                if ev.get('phase') in ('translation', 'finished'):
+                    with lock: done[i] = (ev.get('prepared', 0) + ev.get('reused', 0), ev.get('failed', 0))
+                elif ev.get('phase') == 'shader_error':
+                    emit('shader_error', key=ev.get('key'), status=ev.get('status'), error=ev.get('error'))
+                elif ev.get('phase') == 'error':
+                    errors.append(ev.get('error'))
+            p.wait()
+            if p.returncode not in (0, 2):
+                diagnostics.seek(max(0, diagnostics.tell() - 4096))
+                err = diagnostics.read().decode('utf-8', errors='replace')
+                errors.append(f'shard {i}: exit {p.returncode}: ' + (err.strip().splitlines() or [''])[-1][:300])
+        if sum(done.get(i, ())) != n:
+            errors.append(f'shard {i}: incomplete translation report')
 
-    threads = [threading.Thread(target=run, args=s, daemon=True) for s in shards]
+    def checked_run(*args):
+        try:
+            run(*args)
+        except Exception as error:
+            errors.append(f'shard {args[0]}: {error}')
+
+    threads = [threading.Thread(target=checked_run, args=s, daemon=True) for s in shards]
     for t in threads: t.start()
-    while any(t.is_alive() for t in threads):
-        time.sleep(1.0)
+    while (active := next((t for t in threads if t.is_alive()), None)) is not None:
+        active.join(1.0)
         with lock: tr = sum(v[0] for v in done.values()); fl = sum(v[1] for v in done.values())
         emit('translate', **dict(counts, translated=tr, failed=fl), todo=len(todo))
     for t in threads: t.join()
@@ -193,7 +230,7 @@ def publish(cache, chain, shard_caches):
         emit('publish', dropped_chain=old)
     os.makedirs(vk, exist_ok=True)
     with C.prewarm_lock(cache):
-        for sc in shard_caches:
+        for number, sc in enumerate(shard_caches, 1):
             for kind in ('xlate', 'final'):
                 top = os.path.join(sc, kind)
                 for sub in os.listdir(top) if os.path.isdir(top) else []:
@@ -204,28 +241,18 @@ def publish(cache, chain, shard_caches):
                 if f.endswith('.spv'): os.replace(os.path.join(svk, f), os.path.join(vk, f))
             for f in sorted(os.listdir(svk)) if os.path.isdir(svk) else []:   # each reflection after its module: a reader takes an entry by its json
                 if f.endswith('.json'): os.replace(os.path.join(svk, f), os.path.join(vk, f))
+            emit('publish', written=number, shards=len(shard_caches))
         C.Cache(cache).set_chain(chain)
     # final/ only remembers edit results (nxs_reedit.py makes them again when they are gone): ~1 GB for the whole game. xlate/ stays, so a new
     # edit version is applied without translating again
     shutil.rmtree(os.path.join(cache, 'final'), ignore_errors=True)
 
 
-def summary(cache, chain, game_keys):
-    ok = bad = 0; vk = os.path.join(cache, 'vk')
-    for key in game_keys:
-        if not os.path.isfile(os.path.join(vk, key + '.spv')):
-            continue
-        try:
-            with open(os.path.join(vk, key + '.json'), encoding='utf-8') as stream:
-                meta = json.load(stream)
-        except (OSError, ValueError):
-            continue
-        if (meta.get('cache') or {}).get('chain') != chain:
-            continue
-        if meta.get('spirv_val') == 'ok':
-            ok += 1
-        else:
-            bad += 1
+def summary(cache, chain, game_keys, workers=4):
+    ok = bad = 0
+    for _, valid in cache_entries(os.path.join(cache, 'vk'), chain, game_keys, workers, report=True):
+        if valid: ok += 1
+        else: bad += 1
     return ok, bad
 
 
@@ -258,8 +285,8 @@ def main(argv=None):
         shutil.rmtree(os.path.join(a.work, chain), ignore_errors=True)
         for other in os.listdir(a.work):   # shards of an older chain: nothing will finish them
             if len(other) == 16 and other != chain: shutil.rmtree(os.path.join(a.work, other), ignore_errors=True)
-        ok, bad = summary(a.cache, chain, game_keys)
-        C.atomic_write(os.path.join(a.cache, 'PREPARED'), json.dumps({'chain': chain, 'translator': xl.id, **counts, 'validated': ok,
+        ok, bad = summary(a.cache, chain, game_keys, a.workers)
+        C.atomic_write(os.path.join(a.cache, 'PREPARED'), json.dumps({'chain': chain, 'translator': xl.id, 'ampere_retry': 1, **counts, 'validated': ok,
                                                                       'invalid': bad, 'seconds': round(time.monotonic() - t0, 1), 'at': time.strftime('%Y-%m-%dT%H:%M:%S')}) + '\n')
         emit('done', **counts, validated=ok, invalid=bad, seconds=round(time.monotonic() - t0, 1))
         return 0 if not counts['failed'] else 2

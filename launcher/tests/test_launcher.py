@@ -113,12 +113,28 @@ class InstallJobsTest(unittest.TestCase):
         with patch.dict(os.environ, {"ORBITALS_COMPILE_JOBS": "0"}):
             self.assertTrue(1 <= core.install_jobs() <= 16)
 
+    def test_shader_workers_respect_cpu_and_available_memory(self):
+        for logical, gib, expected in ((2, 12, 1), (4, 12, 3), (4, 4, 2), (5, 6, 3), (8, 10, 4), (24, 12, 8),
+                                       (24, 5, 4), (8, 4, 2), (8, 1, 1), (8, None, 4)):
+            with self.subTest(cpu=logical, gib=gib), \
+                    patch.object(core, "logical_processors", return_value=logical), \
+                    patch.object(core, "available_memory", return_value=None if gib is None else gib * 2**30):
+                self.assertEqual(core.shader_workers(), expected)
+
     def test_jobs_leave_room_for_the_system_and_the_recompiler(self):
         GB = 2**30
         self.assertEqual(core.memory_jobs(16 * GB), 21)     # a 32 GB PC with a browser open: still capped at 16 by install_jobs
         self.assertEqual(core.memory_jobs(11 * GB), 11)     # a 16 GB PC: 5.5 GB + 11 jobs x 0.5 GB fit in 11 GB
         self.assertEqual(core.memory_jobs(7 * GB), 3)
         self.assertEqual(core.memory_jobs(4 * GB), 1)       # never below one job
+
+    def test_the_progress_line_says_when_memory_limits_the_compilers(self):
+        note = core.jobs_note(2, "1.8 GB")
+        self.assertIn("2 at a time", note)
+        self.assertIn("1.8 GB", note)
+        for logical, jobs in ((4, 4), (16, 16), (32, 16)):
+            with patch.object(core, "logical_processors", return_value=logical):
+                self.assertEqual(core.processor_jobs(), jobs)
 
 
 class LocalStateTest(unittest.TestCase):
@@ -273,6 +289,11 @@ class LocalStateTest(unittest.TestCase):
         config.write_text("[Settings]\nupscale=2\n", encoding="ascii")
         core.import_pc_settings(run, self.profiles)
         self.assertEqual(self.profiles.settings["upscale"], "FSR1")
+        config.write_text("[Settings]\ntemporal=1\n", encoding="ascii")
+        with self.assertLogs(core.LOG, level="INFO") as logs:
+            core.import_pc_settings(run, self.profiles)
+        self.assertIn("spatial=unchanged temporal=fsr", "\n".join(logs.output))
+        self.assertEqual(self.profiles.settings["upscale"], "FSR1")
         config.write_text("[Settings]\nupscale=3\n", encoding="ascii")
         core.import_pc_settings(run, self.profiles)
         _, env = core.launch_options(core.installation(self.native), run, self.root / "cache", self.profiles.settings)
@@ -348,6 +369,7 @@ class LocalStateTest(unittest.TestCase):
         self.fake_shader_tools(
             "import json, os, sys\nargs = sys.argv\ncache = args[args.index('--cache') + 1]\nos.makedirs(cache, exist_ok=True)\n"
             "assert os.path.isfile(args[args.index('--decoder') + 1])\n"
+            "assert 1 <= int(args[args.index('--workers') + 1]) <= 8\n"
             "print(json.dumps({'phase': 'translate', 'discovered': 4, 'cached': 1, 'translated': 2, 'failed': 1}))\n"
             "done = {'phase': 'done', 'discovered': 4, 'cached': 1, 'translated': 2, 'failed': 1, 'validated': 3, 'seconds': 60}\n"
             "open(os.path.join(cache, 'PREPARED'), 'w').write(json.dumps(done))\nprint(json.dumps(done))\n")
@@ -361,6 +383,22 @@ class LocalStateTest(unittest.TestCase):
         self.assertEqual(core.shader_preparation(game, self.profiles)["discovered"], 4)
         decoder = self.profiles.root / "tools" / "kraken"
         self.assertTrue(any(decoder.iterdir()))
+
+    def test_old_archive_gets_one_ampere_retry_when_the_fix_is_available(self):
+        game = core.installation(self.native)
+        cache = core.shader_cache_root(game, self.profiles) / "cache"
+        cache.mkdir(parents=True, exist_ok=True)
+        info = dict(chain="a86c88c82ea89686", discovered=23427, validated=23417, failed=10)
+        marker = cache / "PREPARED"
+        marker.write_text(json.dumps(info))
+        with patch.object(core, "shader_tools", return_value=self.root):
+            self.assertEqual(core.shader_preparation(game, self.profiles), info)
+            (self.root / "fixes").mkdir()
+            (self.root / "fixes" / "Ryujinx.Graphics.Shader.dll").touch()
+            self.assertIsNone(core.shader_preparation(game, self.profiles))
+            for change in (dict(ampere_retry=1), dict(chain="unrelated"), dict(failed=0)):
+                marker.write_text(json.dumps(info | change))
+                self.assertEqual(core.shader_preparation(game, self.profiles), info | change)
 
     def test_shader_preparation_error_is_reported(self):
         self.fake_shader_tools("import json\nprint(json.dumps({'phase': 'error', 'error': 'no Unreal IoStore container'}))\nraise SystemExit(1)\n")

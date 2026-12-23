@@ -32,6 +32,22 @@ def compute_capture():
     return key, ctl, code
 
 
+class InMemoryValidationTests(unittest.TestCase):
+    def test_file_fallback_gets_exact_module(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / 'module.spv'
+            data = b'12345678'
+            with patch.object(N, '_spirv_tools_lib', return_value=None), patch.object(N, 'vk_tool', return_value='spirv-val'), \
+                    patch.object(N.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as run:
+                self.assertEqual(N.spirv_val(str(path), data), 'ok')
+            self.assertEqual(path.read_bytes(), data)
+            self.assertEqual(run.call_args.args[0], ['spirv-val', '--target-env', 'vulkan1.3', str(path)])
+
+    def test_shared_library_does_not_need_a_temporary_file(self):
+        with patch.object(N, '_spirv_tools_lib', return_value=object()):
+            self.assertIn('whole number of words', N.spirv_val(None, b'abc'))
+
+
 class LiveLookupTests(unittest.TestCase):
     def test_only_requested_keys_are_read_and_partial_entries_retry(self):
         from unittest.mock import Mock
@@ -256,6 +272,62 @@ class PrewarmTests(unittest.TestCase):
         (self.dump / f'{key}.ctl').write_bytes(ctl)
         (self.dump / f'{key}.code').write_bytes(code)
         return key
+
+    def test_ampere_retry_is_limited_to_specific_errors_and_keys(self):
+        assembly = TOOLS / 'fixes' / 'Ryujinx.Graphics.Shader.dll'
+        self.assertEqual(hashlib.sha256(assembly.read_bytes()).hexdigest(), F.FIX_SHA)
+        self.assertEqual([len(F.FIX_KEYS[s]) for s in ('ps', 'cs')], [7, 3])
+        pixel = 'Ampere 925 at 0x0: 0x925 form 3 outside a covered pixel'
+        compute = 'Ampere instruction 3a9 at 0x4a0 is not implemented'
+        for stage, message in [('ps', pixel), ('cs', compute)]:
+            for key in F.FIX_KEYS[stage]:
+                job = dict(stage=stage, arch='sm86', key=key)
+                self.assertTrue(F.fix_matches(job, message))
+                self.assertFalse(F.fix_matches(job, None))
+                self.assertFalse(F.fix_matches(job, 'out of memory'))
+                self.assertFalse(F.fix_matches(job, compute if stage == 'ps' else pixel))
+                self.assertFalse(F.fix_matches(dict(job, key='a' * 16), message))
+                self.assertFalse(F.fix_matches(dict(job, arch='other'), message))
+                self.assertFalse(F.fix_matches(dict(job, stage='vs'), message))
+
+    def test_preparation_index_is_a_strict_subset_of_input_folders(self):
+        index = self.dump.parent / 'index.json'
+        key = 'a' * 16
+        index.write_text(json.dumps([[key, 1]]))
+        self.assertEqual(L.indexed_pairs(index, ['a', 'b']), {key: ['b']})
+        for rows in (None, {}, [None], [[key]], [[key, -1]], [[key, True]], [[key, 2]], [[key, 0], [key, 1]], [['../file', 0]]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                index.write_text(json.dumps(rows))
+                L.indexed_pairs(index, ['a', 'b'])
+
+    @unittest.skipUnless(os.environ.get('NXSHADER_TEST_DOTNET'), 'requires .NET 10 and SPIRV-Tools')
+    def test_archive_shard_matches_offline_and_resumes(self):
+        import nxs_prepare as prepare
+        dotnet = os.environ['NXSHADER_TEST_DOTNET']
+        key = self.write_capture()
+        code, report = self.offline(dotnet)
+        self.assertEqual(code, 0, report)
+        expected = C.Cache(self.cache)
+        chain = (self.cache / 'vk' / 'CHAIN').read_text().strip()
+        stage = self.cache.parent / 'stage'
+        cache = self.cache.parent / 'result'
+        args = ([str(self.dump)], str(cache), str(stage), chain, 2, str(TOOLS / 'xlate_bin'), dotnet)
+        counts, shards, keys = prepare.translate(*args)
+        self.assertEqual((counts['translated'], counts['failed']), (1, 0))
+        shard = Path(shards[0])
+        self.assertFalse((shard.parent / 'pairs').exists())
+        self.assertFalse((shard / 'final').exists())
+        self.assertEqual(C.Cache(shard).lookup(key), expected.lookup(key))
+        # An interrupted build can use the completed shard without retranslation.
+        before = (shard / 'vk' / (key + '.spv')).stat().st_mtime_ns
+        counts, shards, keys = prepare.translate(*args)
+        self.assertEqual(counts['failed'], 0)
+        self.assertEqual((shard / 'vk' / (key + '.spv')).stat().st_mtime_ns, before)
+        prepare.publish(str(cache), chain, shards)
+        self.assertEqual(prepare.summary(str(cache), chain, keys), (1, 0))
+        self.assertEqual(C.Cache(cache).lookup(key), expected.lookup(key))
+        counts, shards, keys = prepare.translate(*args)
+        self.assertEqual((counts['cached'], shards), (1, []))
 
     def test_key_ignores_control_size_and_rejects_changed_code(self):
         key, ctl, code = compute_capture()

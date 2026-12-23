@@ -1,6 +1,7 @@
 // Pipelines for the replay (vk_pipe.h). The NVN → Vulkan rules follow nxnative's Metal replay (nvn_mtl.m pso_desc and its helpers) where Metal and
 // Vulkan meet; the enumerant values are the NVN header's and the Vulkan specification's.
 #include "vk_pipe.h"
+#include "../gfx/nvn_env_path.h"
 #include "vk_hmap.h"
 #include "vk_subgroups.h"
 #include <stdatomic.h>
@@ -619,7 +620,8 @@ void vkpl_prewarm_start(void) {
     if (e && *e && !atoi(e)) { VKLOG("pipeline prewarm off (NXRT_VK_PREWARM=0)"); return; }
     wchar_t p[MAX_PATH];
     if (!manifest_path(p, MAX_PATH)) pw_read(p, "pipelines made here before");
-    if ((e = getenv("NXRT_VK_PIPELINE_SEED")) && *e) { MultiByteToWideChar(CP_UTF8, 0, e, -1, p, MAX_PATH); pw_read(p, "the seed list, NXRT_VK_PIPELINE_SEED"); }
+    NVN_ENV_PATH(seed, "NXRT_VK_PIPELINE_SEED");
+    if (seed && *seed && MultiByteToWideChar(CP_UTF8, 0, seed, -1, p, MAX_PATH)) pw_read(p, "the seed list, NXRT_VK_PIPELINE_SEED");
     if (!g_pw.n) return;
     g_pw.t0 = now_ns(); atomic_store(&g_pw.threads, 2);
     for (int i = 0; i < 2; i++) g_pw.th[i] = (HANDLE)_beginthreadex(NULL, 0, pw_main, NULL, 0, NULL);

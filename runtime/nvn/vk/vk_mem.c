@@ -1,4 +1,4 @@
-// GPU memory: pool mirrors, sparse backing, the staging ring, dirty-page uploads, the per-frame budget (vk_mem.h; docs/m5-vulkan.md §3).
+// GPU memory: pool mirrors, sparse backing, the staging ring, dirty-page uploads, the per-frame budget (vk_mem.h; docs/m5-vulkan.md Â§3).
 // nxnative's Metal backend wraps each pool zero-copy (newBufferWithBytesNoCopy, unified memory); a discrete GPU needs copies, and importing guest memory
 // as host memory is what research/01 lesson 10 rules out. Behaviour of pool lookups follows nvn_mtl.m (mtl_pool_add, pool_find); the rest is new.
 #include "vk_mem.h"
@@ -644,6 +644,24 @@ typedef struct { uint64_t page, seq; uint32_t pgen; pool_t_ *p; } pm_ent;
 static _Thread_local pm_ent t_pm[64];
 static uint64_t s_pm_hit;   // page_memo hits (the recording thread's)
 uint64_t vkm_pm_hits(void) { return s_pm_hit; }
+// page_memo=2. A route is a verified pool interval, not a promise that its
+// data is current. Probe it before the exact-range table for small bindings.
+// Never infer ownership from a neighbouring page or a fallback pool.
+static inline int route_clean_binding(const pool_route *route, uint64_t seq, uint32_t pgen,
+                                      uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) {
+    if (!len || len > PAGE || route->seq != seq || !route_matches(route, addr, len, pgen)) return 0;
+    pool_t_ *p = route->pool;
+    uint64_t o = addr - p->base, first = o / PAGE, last = (o + len - 1) / PAGE;
+    if (last >= p->npages) return 0;
+    int k = win_for(p, o, len);
+    if (k < 0) return 0;
+    for (uint64_t pg = first; pg <= last; ++pg) {
+        if (atomic_load(&p->gpu_pending[pg]) || page_needs(p, pg)) return 0;
+    }
+    if (buf) *buf = p->buf[k];
+    if (off) *off = o - p->win_lo[k];
+    return 1;
+}
 static int vkm_use_(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off);
 int vkm_use(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) {
     if (g_use_ph < 0) g_use_ph = vkc_int("phases", 0);
@@ -690,8 +708,14 @@ static int vkm_use_(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *of
     uint64_t seq = vks_recording_seq_here();
     int recording = seq != 0;
     uint32_t pgen = atomic_load_explicit(&g_pool_gen, memory_order_acquire);
+    pool_route *route = recording ? &g_pool_route[(addr >> 16) & 255] : NULL;
+    if (pm_on == 2 && route && g_use_fast == 1 && g_seen_on &&
+        route_clean_binding(route, seq, pgen, addr, len, buf, off)) {
+        s_use_hit++; s_pm_hit++;
+        return 1;
+    }
     uint64_t pm_page = addr & ~(uint64_t)(PAGE - 1); pm_ent *pm = NULL;
-    if (pm_on && recording && g_use_fast == 1 && g_seen_on && len && ((addr + len - 1) & ~(uint64_t)(PAGE - 1)) == pm_page) {
+    if (pm_on == 1 && recording && g_use_fast == 1 && g_seen_on && len && ((addr + len - 1) & ~(uint64_t)(PAGE - 1)) == pm_page) {
         pm = &t_pm[(pm_page / PAGE) & 63];
         if (pm->page == pm_page && pm->seq == seq && pm->pgen == pgen) {
             pool_t_ *p = pm->p; uint64_t o = addr - p->base, pg = o / PAGE; int k = win_for(p, o, len);
@@ -730,7 +754,6 @@ static int vkm_use_(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *of
         }
     }
     VkBuffer b_; VkDeviceSize o_; if (!buf) buf = &b_; if (!off) off = &o_;
-    pool_route *route = recording ? &g_pool_route[(addr >> 16) & 255] : NULL;
     uint64_t span = len ? len : 1;
     pool_t_ *p;
     int ok;
@@ -992,7 +1015,7 @@ static void wb_land(void *arg);
 static int g_wb_dropped_said;
 static _Atomic uint64_t s_wbb_host, s_wbb_dev, s_wbb_fb, s_wbb_forced, s_wbb_drop;
 // Per interval, recording thread only: dispatch ranges by what happened to them, the ring's fullest point, and the ranges seen again in a frame
-static struct { uint64_t ranges, bytes, distinct, distinct_bytes, none, none_bytes, peak, reused, reused_bytes; } g_wbr;
+static struct { uint64_t ranges, bytes, distinct, distinct_bytes, none, none_bytes, peak, reused, reused_bytes, saved_copies, saved_host; } g_wbr;
 static void wbr_note(uint64_t addr, uint64_t len, int planned) {
     enum { N = 4096 };   // a frame has under 1000 ranges
     static struct { uint64_t addr, len, frame; } seen[N];
@@ -1193,15 +1216,39 @@ int vkm_wb_prepare(vkm_writeback *w) {
     return 1;
 }
 // After the shader: exactly the path planned before it
-static void gpu_wrote_base(vkm_writeback *rg, VkCommandBuffer cb) {
+// Return 1 only when a readback was actually recorded here, not queued for close.
+static int gpu_wrote_base(vkm_writeback *rg, VkCommandBuffer cb) {
     wb_t *w = rg->land; rg->land = NULL;
     wblog("rec", w->addr, w->len, 3, 0);
     (void)wb_skip(w->addr, w->len, 1);   // (counts the bytes; the pool's flags were looked at when the plan was made)
     // Posted now either way. Deferred, the record stays valid until the comparison is recorded: its landing runs after this submission completes
-    if (wbc_on() && wbo_add(&g_wbo, w->addr, w->len, vkm_pool_gen(), w)) { wb_post_planned(w); return; }
+    if (wbc_on() && wbo_add(&g_wbo, w->addr, w->len, vkm_pool_gen(), w)) { wb_post_planned(w); return 0; }
     wbo_seal(&g_wbo, w->addr, w->len);
     wb_compare(cb, w);
     wb_post_planned(w);
+    return 1;
+}
+
+// Only plain readbacks from the same buffer into disjoint ring reservations.
+// Flush on a source change, before a GPU comparison or at the region limit.
+// The original landing list and both enclosing barriers stay in place.
+static void wb_close_batch(VkCommandBuffer cb) {
+    copy_batch batch;
+    batch.n = 0;
+    for (int i = 0; i < g_wbo.count; i++) {
+        wb_t *w = g_wbo.e[i].rec;
+        if (w->kind != 3) {
+            batch_flush(&batch, cb);
+            wb_compare(cb, w);
+            continue;
+        }
+        if (batch.n && (batch.src != w->pb || batch.n == 256)) batch_flush(&batch, cb);
+        if (batch.n) g_wbr.saved_copies++;
+        batch.src = w->pb;
+        batch.dst = g_wr;
+        batch.r[batch.n++] = (VkBufferCopy){w->po, w->after_at, w->len};
+    }
+    batch_flush(&batch, cb);
 }
 void vkm_wb_close(void) {
     if (!g_wbo.count) return;
@@ -1209,7 +1256,10 @@ void vkm_wb_close(void) {
     if (cb) {
         vk_mem_barrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
                        VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
-        for (int i = 0; i < g_wbo.count; i++) wb_compare(cb, g_wbo.e[i].rec);
+        static int batch = -1;
+        if (batch < 0) batch = vkc_int("wb_batch_readback", 0);
+        if (batch) wb_close_batch(cb);
+        else for (int i = 0; i < g_wbo.count; i++) wb_compare(cb, g_wbo.e[i].rec);
         wb_to_host(cb);
     } else VKRED("wb_coalesce: %d comparisons with no command buffer", g_wbo.count);
     g_wbo.count = 0;
@@ -1217,16 +1267,22 @@ void vkm_wb_close(void) {
 void vkm_gpu_writebacks(vkm_writeback *ranges, int count) {
     VkCommandBuffer cb = vks_cb();
     if (!cb || !count || wb_off()) { vkm_wb_drop(ranges, count); return; }
+    static int defer_host = -1;
+    if (defer_host < 0) defer_host = vkc_int("wb_defer_host", 0);
+    int immediate = 0;
     // These operations only read game buffers and write to independent staging allocations.
     vk_mem_barrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
                    VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
     for (int i = 0; i < count; i++) {
         wbr_note(ranges[i].a, ranges[i].n, ranges[i].land != NULL || ranges[i].covered);
         if (ranges[i].covered) { ranges[i].covered = 0; g_wbr.reused++; g_wbr.reused_bytes += ranges[i].n; (void)wb_skip(ranges[i].a, ranges[i].n, 1); continue; }
-        if (ranges[i].land) gpu_wrote_base(&ranges[i], cb);
-        else gpu_wrote(ranges[i].a, ranges[i].n, 1);
+        if (ranges[i].land) immediate |= gpu_wrote_base(&ranges[i], cb);
+        else { gpu_wrote(ranges[i].a, ranges[i].n, 1); immediate = 1; }
     }
-    wb_to_host(cb);
+    // Covered and queued ranges are read back only at vkm_wb_close, which
+    // publishes those writes to the host before every split or submission.
+    if (!defer_host || immediate || !g_wbo.count) wb_to_host(cb);
+    else g_wbr.saved_host++;
 }
 void vkm_wb_drop(vkm_writeback *ranges, int count) { for (int i = 0; i < count; i++) if (ranges[i].land) { wb_plan_drop(ranges[i].land); ranges[i].land = NULL; } }
 // Writes whose bytes the CPU knows (inline uniform updates, fills): the GPU writes the mirror in order, guest memory gets the same bytes at completion
@@ -1290,6 +1346,8 @@ void vkm_frame_tick(uint64_t frame) {
     if (g_wbr.ranges) VKLOG("wb_ring per frame: %.1f dispatch ranges (%.1f MB), %.1f distinct (%.1f MB); %.1f without a snapshot (whole range back, %.1f MB); ring %llu MB, at most %.0f MB in use",
         (double)g_wbr.ranges / df, g_wbr.bytes / 1048576.0 / df, (double)g_wbr.distinct / df, g_wbr.distinct_bytes / 1048576.0 / df,
         (double)g_wbr.none / df, g_wbr.none_bytes / 1048576.0 / df, (unsigned long long)(g_ring.size >> 20), g_wbr.peak / 1048576.0);
+    if (g_wbr.saved_host || g_wbr.saved_copies)
+        VKLOG("write-back per frame: %.1f host barriers deferred, %.1f copy commands saved", (double)g_wbr.saved_host / df, (double)g_wbr.saved_copies / df);
     if (g_wbr.reused) VKLOG("wb_coalesce per frame: %.1f ranges (%.1f MB) left to an earlier comparison", (double)g_wbr.reused / df, g_wbr.reused_bytes / 1048576.0 / df);
     memset(&g_wbr, 0, sizeof g_wbr);
     prev = s; prev_frame = frame; t_prev = now;

@@ -13,9 +13,11 @@ fills the shader and pipeline caches.
 Needs a display and a GPU; about 3.5 minutes a run. Close other heavy programs. Results: bench-results/results.json and .csv
 (and the table on screen). Send the two files if you want them compared elsewhere.
 
-Optional: --height 540|720|1080 (internal 3D resolution), --seconds 200 (the window measured is the last 26 s),
+Optional: --height 540|720|1080 (internal 3D resolution), --start 172 --seconds 200 (stop measuring 2 s before exit),
+--start 270 --seconds 322 for the Steam Deck window. Results include the worst interval and share over 1000/35 ms,
 --set NXRT_VK_UPSCALE=fsr (an environment variable for every run; repeat), --ini key=value (Orbitals.ini, repeat),
---only-new-set NAME (apply --set/--ini to one install only).
+--rotate (change which install goes first each round), --label-set NAME:ENV=VAL (override for a single install),
+--only-new-set NAME (apply --set/--ini to one install only), --common-set ENV=VAL for shared cache paths.
 """
 import argparse, base64, csv, io, json, os, platform, re, shutil, statistics, subprocess, sys, tempfile, time, zipfile
 from pathlib import Path
@@ -145,14 +147,51 @@ def metrics(run, start, end):
     draws = samples(r"^\[\s*([\d.]+)\] \[vk\] replay up to frame \d+, per frame: ([\d.]+) draws")
     gpu = samples(r"^\[\s*([\d.]+)\] \[vk\] GPU time up to frame \d+: ([\d.]+) ms per frame")
     tr = samples(r"^\[\s*([\d.]+)\] \[nvn\] translation thread up to frame \d+: [\d.]+ ms a frame translating \(CPU ([\d.]+) ms\)")
+    captured = samples(r"^\[\s*([\d.]+)\] \[vk\] set_capture: ([\d.]+) sampled bindings")
+    deferred = samples(r"^\[\s*([\d.]+)\] \[vk\] write-back per frame: ([\d.]+) host barriers deferred")
+    batched = samples(r"^\[\s*([\d.]+)\] \[vk\] write-back per frame: [\d.]+ host barriers deferred, ([\d.]+) copy commands saved")
+    calls = r"^\[\s*([\d.]+)\] \[vk\] replay calls per frame: .*?memory uses "
+    uses = samples(calls + r"(\d+) ")
+    synced = samples(calls + r"\d+ \(fast \d+, synced (\d+)\)")
+    memo = samples(r"^\[\s*([\d.]+)\] \[vk\] memory uses per frame .*? \(page_memo\): ([\d.]+)")
+    passes = samples(r"^\[\s*([\d.]+)\] \[vk\] replay up to frame \d+, per frame: .*? ([\d.]+) passes,")
+    submissions = samples(r"^\[\s*([\d.]+)\] \[vk\] GPU time up to frame \d+: .*?, ([\d.]+) submissions per frame")
     pc = statistics.quantiles(iv, n=100, method="inclusive")
     med = lambda v: round(statistics.median(v), 2) if v else None
     slow = sorted(iv, reverse=True)
     low = lambda frac: round(1000 / statistics.mean(slow[:max(1, int(len(slow) * frac))]), 2)   # FPS of the mean of the slowest share of intervals
-    return {"fps": round(1000 / statistics.mean(iv), 2), "low1_fps": low(.01), "low01_fps": low(.001),
+    late = sum(x > 1000 / 35 for x in iv)
+    return {"intervals": len(iv), "over_35fps_budget": late,
+            "over_35fps_budget_pct": round(100 * late / len(iv), 2), "max_interval_ms": round(max(iv), 3),
+            "fps": round(1000 / statistics.mean(iv), 2), "low1_fps": low(.01), "low01_fps": low(.001),
             "p95_ms": round(pc[94], 2), "p99_ms": round(pc[98], 2),
             "over_20ms_pct": round(100 * sum(x > 20 for x in iv) / len(iv), 2), "gpu_ms": med(gpu),
-            "translation_cpu_ms": med(tr), "draws": med(draws)}
+            "translation_cpu_ms": med(tr), "draws": med(draws),
+            "captured_bindings": med(captured), "deferred_host_barriers": med(deferred),
+            "saved_copy_commands": med(batched),
+            "memory_uses": med(uses), "memory_synced": med(synced), "page_memo_hits": med(memo),
+            "passes": med(passes), "submissions": med(submissions)}
+
+
+def label_settings(installs, entries):
+    result = {label: {} for label, _ in installs}
+    if len(result) != len(installs):
+        raise ValueError("use a distinct label for each --install")
+    for entry in entries:
+        label, _, spec = entry.partition(":")
+        name, sep, value = spec.partition("=")
+        if label not in result or not name or not sep:
+            raise ValueError("--label-set needs a known LABEL:ENV=VAL")
+        result[label][name] = value
+    return result
+
+
+def run_plan(installs, warmup, rounds, rotate):
+    plan = [(l, p, True, i) for i in range(warmup) for l, p in installs]
+    for i in range(rounds):
+        first = i % len(installs) if rotate else 0
+        plan.extend((l, p, False, i) for l, p in installs[first:] + installs[:first])
+    return plan
 
 
 def main():
@@ -164,12 +203,21 @@ def main():
     ap.add_argument("--warmup", type=int, default=1, help="runs thrown away for each version first")
     ap.add_argument("--height", type=int, default=540)
     ap.add_argument("--seconds", type=int, default=200)
+    ap.add_argument("--start", type=float, default=START, help="first second included in the measured window")
+    ap.add_argument("--common-set", action="append", default=[], metavar="ENV=VAL",
+                    help="environment variables applied to all versions, including with --only-new-set")
     ap.add_argument("--set", action="append", default=[], metavar="ENV=VAL")
     ap.add_argument("--ini", action="append", default=[], metavar="key=value")
     ap.add_argument("--only-new-set", default=None, metavar="LABEL", help="apply --set/--ini to this install only")
+    ap.add_argument("--label-set", action="append", default=[], metavar="LABEL:ENV=VAL",
+                    help="per-install overrides, applied last")
+    ap.add_argument("--rotate", action="store_true", help="rotate the first install between measured rounds")
     ap.add_argument("--out", type=Path, default=Path("bench-results"))
     ap.add_argument("--scratch", type=Path, default=None, help="where the run folders go (default: a temp folder)")
     a = ap.parse_args()
+    if any("=" not in entry or entry.startswith("=") for entry in a.common_set + a.set):
+        ap.error("environment variables must be ENV=VAL")
+    common = dict(s.split("=", 1) for s in a.common_set)
     installs = []
     for spec in a.install:
         label, _, path = spec.partition("=")
@@ -178,6 +226,10 @@ def main():
             if not (p / need).exists():
                 sys.exit(f"{label}: {p / need} not found (--install takes the folder with {MODULE} and Orbitals_data)")
         installs.append((label, p))
+    try:
+        by_label = label_settings(installs, a.label_set)
+    except ValueError as exc:
+        ap.error(str(exc))
     rt = {}
     for spec in a.runtime:
         label, _, f = spec.partition("=")
@@ -186,16 +238,20 @@ def main():
         exe = rt.get(label, p / EXE)
         if not exe.is_file() or exe.stat().st_size < 1_000_000:
             sys.exit(f"{label}: {exe} is not the runtime (too small or missing). Give it with --runtime {label}=<file>")
-    start, end = float(START), float(a.seconds - END_MARGIN)
+    start, end = a.start, float(a.seconds - END_MARGIN)
+    if not 0 <= start < end:
+        ap.error("choose --start between 0 and --seconds minus 2")
     scratch = a.scratch or Path(tempfile.mkdtemp(prefix="liftoff-bench-"))
     a.out.mkdir(exist_ok=True)
     rows = []
-    plan = [(l, p, True, i) for i in range(a.warmup) for l, p in installs] + \
-           [(l, p, False, i) for i in range(a.rounds) for l, p in installs]
+    plan = run_plan(installs, a.warmup, a.rounds, a.rotate)
     print(f"{platform.platform()}; {len(plan)} runs of about {a.seconds // 60 + 1} minutes", flush=True)
     for label, path, warm, i in plan:
         mine = a.only_new_set in (None, label)
-        env = dict(s.split("=", 1) for s in a.set) if mine else {}
+        env = common.copy()
+        if mine:
+            env.update(s.split("=", 1) for s in a.set)
+        env.update(by_label[label])
         ini = dict(s.split("=", 1) for s in a.ini) if mine else {}
         run = scratch / f"{label}-{'warm' if warm else 'r'}{i + 1}"
         safe_rmtree(run)
@@ -213,19 +269,19 @@ def main():
         safe_rmtree(run)
     if not rows:
         sys.exit("no run completed")
-    (a.out / "results.json").write_text(json.dumps({"platform": platform.platform(), "height": a.height, "runs": rows}, indent=1))
+    (a.out / "results.json").write_text(json.dumps({"platform": platform.platform(), "height": a.height, "window_s": [start, end], "runs": rows}, indent=1))
     with (a.out / "results.csv").open("w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader(); w.writerows(rows)
     base = None
-    print("\nversion              FPS  1% low 0.1% low  p95 ms  p99 ms  >20ms %  GPU ms  translate ms")
+    print("\nversion              FPS  1% low 0.1% low  p95 ms  p99 ms  >20ms % >28.57ms %  GPU ms  translate ms")
     for label, _ in installs:
         r = [x for x in rows if x["version"] == label]
         if not r:
             continue
         mm = lambda k: statistics.median(x[k] for x in r if x[k] is not None) if any(x[k] is not None for x in r) else float("nan")
         fps = mm("fps"); base = base or fps
-        print(f"{label:<20} {fps:6.1f} {mm('low1_fps'):7.1f} {mm('low01_fps'):8.1f} {mm('p95_ms'):7.1f} {mm('p99_ms'):7.1f} {mm('over_20ms_pct'):8.1f} {mm('gpu_ms'):7.1f} {mm('translation_cpu_ms'):10.1f}   x{fps / base:.2f}  ({len(r)} runs)")
+        print(f"{label:<20} {fps:6.1f} {mm('low1_fps'):7.1f} {mm('low01_fps'):8.1f} {mm('p95_ms'):7.1f} {mm('p99_ms'):7.1f} {mm('over_20ms_pct'):8.1f} {mm('over_35fps_budget_pct'):10.1f} {mm('gpu_ms'):7.1f} {mm('translation_cpu_ms'):10.1f}   x{fps / base:.2f}  ({len(r)} runs)")
     print(f"\nresults in {a.out.resolve()}")
 
 

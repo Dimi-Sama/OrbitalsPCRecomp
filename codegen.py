@@ -545,6 +545,87 @@ def rl_apply(items, header, pre, footer_d, leaders, n_locals, start, flags=False
     return header + decl + pre + body + [l.replace(SPILL, spill_every) for l in footer_d]
 
 
+# A wait loop: the guest reads a word again and again until another thread changes it (a spin lock's `ldrb; tbnz`). In C that is a plain
+# load in a loop that changes nothing, so the compiler may read the word once and spin for ever on that value: the picture froze while
+# the sound went on (#83, F_83D5B20: `jmp` to itself). A barrier at the loop's head makes every turn read memory again.
+_WAIT_STOP = re.compile(r'c->rt|swr_lse|swr_cas|stx|STLR|LDAR|FENCE|CBAR|DMB|UNDEF|excl|\bWR[QF\d]')
+_WAIT_LOAD = re.compile(r'\bRD[SFQ\d]')
+_WAIT_WRITE = re.compile(r'c->x\[(\d+)\]=(?!=)')
+_WAIT_READ = re.compile(r'c->x\[(\d+)\]')
+_WAIT_SPAN = 64 * 4
+
+
+def _wait_step(prog, a):
+    """(registers written, registers read, loads, next addresses) of a guest instruction, None for one the compiler can't move a load
+    across (a call, an atomic, a store) or that leaves the function."""
+    r = prog.decode(a)[1]
+    if isinstance(r, tuple):
+        if r[0] == 'b': return (), (), False, (r[1],)
+        if r[0] == 'bc': return (), {int(x) for x in _WAIT_READ.findall(r[1])}, False, (r[2],) if r[1] == '1' else (r[2], a + 4)
+        return None
+    if r is None or _WAIT_STOP.search(r): return None
+    written = {int(x) for x in _WAIT_WRITE.findall(r)}
+    read = {int(x) for x in _WAIT_READ.findall(_WAIT_WRITE.sub('=', r))}
+    return written, read, bool(_WAIT_LOAD.search(r)), (a + 4,)
+
+
+def _waits(step, head, tail):
+    """Whether head..tail, closed by the branch at tail, holds a loop that only waits: it loads from an address that stays the same, and
+    no register carries anything of its own from one turn to the next (a loop over a list or a count advances, and ends by itself)."""
+    nodes, work, before = {}, [head], {}
+    while work:
+        a = work.pop()
+        if a in nodes: continue
+        nodes[a] = step(a)
+        if nodes[a]:
+            for n in nodes[a][3]:
+                if head <= n <= tail: before.setdefault(n, []).append(a); work.append(n)
+    if not nodes.get(tail): return False
+    body, work = {tail}, [tail]
+    while work:
+        for a in before.get(work.pop(), ()):
+            if a not in body: body.add(a); work.append(a)
+    if head not in body: return False
+    written = set().union(*(nodes[a][0] for a in body))
+    if not any(nodes[a][2] and not nodes[a][1] & written for a in body): return False
+    live, changed = {a: set() for a in body}, True
+    while changed:
+        changed = False
+        for a in sorted(body, reverse=True):
+            after = set().union(*(live[n] for n in nodes[a][3] if n in body))
+            now = (after - set(nodes[a][0])) | set(nodes[a][1])
+            if now != live[a]: live[a] = now; changed = True
+    sources = {}
+    for a in body:
+        for r in nodes[a][0]: sources.setdefault(r, set()).update(nodes[a][1] & written)
+    for r in live[head] & written:
+        seen, work = set(), [r]
+        while work:
+            for q in sources.get(work.pop(), ()):
+                if q not in seen: seen.add(q); work.append(q)
+        if r in seen: return False
+    return True
+
+
+def wait_heads(prog, s, sset):
+    """first addresses of the loops of a function that wait for another thread to change memory"""
+    heads, steps = set(), {}
+
+    def step(a):
+        if a not in steps: steps[a] = _wait_step(prog, a) if a in sset else None
+        return steps[a]
+
+    for x in s:
+        w = prog.word(x)
+        if (w & 0xff000010) == 0x54000000 or (w & 0x7e000000) == 0x34000000: d = ((w >> 5 & 0x7ffff) ^ 0x40000) - 0x40000
+        elif (w & 0x7e000000) == 0x36000000: d = ((w >> 5 & 0x3fff) ^ 0x2000) - 0x2000
+        elif (w & 0xfc000000) == 0x14000000: d = ((w & 0x3ffffff) ^ 0x2000000) - 0x2000000
+        else: continue
+        t = x + 4 * d
+        if d <= 0 and 4 * -d <= _WAIT_SPAN and t in sset and t not in heads and _waits(step, t, x): heads.add(t)
+    return heads
+
+
 def emit_function(prog, f, funcs):
     s = f.addrs; sset = set(s)
     L = f.leaders
@@ -573,12 +654,14 @@ def emit_function(prog, f, funcs):
         if t in funcs and t not in dyn: return '%s(c,%s);' % (funcs[t].name, lit(t))
         return 'CALLDYN(%s);' % lit(t)
 
+    waits = wait_heads(prog, s, sset)
     items = []   # [C, kind, falls through] (rl_apply)
     add = lambda text, kind='plain', falls=True: items.append((text, kind, falls))
     skip = 0
     for i, x in enumerate(s):
         if i < skip: continue
         if x in L: add('L_%X:' % x, 'label')
+        if x in waits: add(' CBAR();')
         fused = fused_flags(prog, s, i, L, sset, dead_memo)
         if fused:   # its instructions are contiguous and the one after them follows in s (flags_dead found it there)
             add(fused[0]); skip = i + fused[1]; continue

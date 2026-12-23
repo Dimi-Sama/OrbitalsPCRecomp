@@ -21,8 +21,11 @@ Output (next to the executable):
 
 LEGAL: does not include or download games, keys or firmware. Use your own copy.
 """
-import argparse, os, sys, shlex, shutil, subprocess, time, hashlib, filecmp, re, struct, tempfile
-from concurrent.futures import ThreadPoolExecutor
+import argparse, heapq, os, sys, shlex, shutil, subprocess, threading, time, hashlib, filecmp, re, struct, tempfile, functools
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from types import SimpleNamespace
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -120,14 +123,99 @@ def cc_env(cc):
     return env
 
 
+def fast_clang(cc):
+    """Beside zig on Windows: a Clang built with a profile of its own work (tools/linux-cross/fetch_clang.py). It compiles the units, zig
+    links them. None without it, or with SWR_FAST_CLANG=0: zig then does both."""
+    if os.name != 'nt' or not is_zig(cc) or os.environ.get('SWR_FAST_CLANG') == '0':
+        return None
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(shutil.which(cc) or cc))), 'clang-23.1.8', 'bin', 'clang.exe')
+    return path if os.path.isfile(path) and _clang_works(path) else None
+
+
+@functools.lru_cache(maxsize=None)
+def _clang_works(clang):
+    """one that can't start here, or can't find its headers, must not stop the installation: zig compiles the units then"""
+    try:
+        return not subprocess.run([*fast_clang_driver(clang), '-fsyntax-only', '-x', 'c', '-'], input=b'#include <string.h>\n#include <math.h>\n',
+                                  capture_output=True, timeout=60, creationflags=subprocess.CREATE_NO_WINDOW).returncode
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def fast_clang_driver(clang):
+    # Its own headers: with a MinGW GCC on the PATH (the installer puts the kit's there) it would look for them in GCC's folder
+    return [clang, '-target', 'x86_64-w64-mingw32', '--sysroot=' + os.path.dirname(os.path.dirname(clang))]
+
+
+def fast_clang_command(cmd, cc):
+    clang = fast_clang(cc) if '-c' in cmd else None
+    return [*fast_clang_driver(clang), *cmd[1:]] if clang else None
+
+
+# `zig cc -c` starts zig a second time as Clang (-cc1), writes the object to its own cache and copies it out. The commands of a build
+# differ only in the file, so the first one asks for the inner command (-###) and the units run it directly: one process instead of two
+# (each start is a 170 MB program an antivirus may check), byte for byte the same object. Whatever fails goes through zig cc as before.
+_cc1 = {}
+_cc1_lock = threading.Lock()
+
+
+def cc1_command(cmd, cc):
+    """The -cc1 command line of `zig ... -c SOURCE -o OBJECT`, or None."""
+    if os.environ.get('SWR_ZIG_DIRECT') == '0' or not is_zig(cc) or len(cmd) < 5 or cmd[-4] != '-c' or cmd[-2] != '-o':
+        return None
+    source, obj, key = cmd[-3], cmd[-1], tuple(cmd[:-4])
+    name = os.path.basename(source)
+    if not re.fullmatch(r'code_[0-9A-F]+\.c', name):
+        return None
+    with _cc1_lock:
+        if key not in _cc1:
+            _cc1[key] = None
+            r = subprocess.run([*cc_cmd(cmd), '-###'], capture_output=True, text=True, errors='replace', env=cc_env(cc))
+            lines = [line for line in r.stderr.splitlines() if '"-cc1"' in line]
+            try:
+                args = shlex.split(lines[0]) if len(lines) == 1 and not r.returncode else []
+            except ValueError:
+                args = []
+            # exactly the shape zig 0.15.2 prints: ... -main-file-name NAME ... -o TEMPORARY -x c SOURCE
+            if (len(args) > 9 and args[-3:-1] == ['-x', 'c'] and args[-5] == '-o' and os.path.basename(args[-1]) == name
+                    and args.count('-main-file-name') == 1 and '-dependency-file' not in args):
+                _cc1[key] = args
+        args = _cc1[key]
+    if args is None:
+        return None
+    args = list(args)
+    args[args.index('-main-file-name') + 1] = name
+    args[-1], args[-4] = source, obj
+    return [arg for arg in args if not arg.startswith('-object-file-name=')]
+
+
 def run_cc(cmd, cc, **kw):
     # compilers print in the console code page: never let a decode error hide the real message
+    direct = fast_clang_command(cmd, cc) or cc1_command(cmd, cc)
+    if direct:
+        r = subprocess.run(direct, capture_output=True, text=True, errors='replace', env=cc_env(cc), **kw)
+        if not r.returncode:
+            return None
+        MemoryGate.failed()
     r = subprocess.run(cc_cmd(cmd), capture_output=True, text=True, errors='replace', env=cc_env(cc), **kw)
     return (r.stderr or r.stdout or 'exit code %d' % r.returncode) if r.returncode else None
 
 
 # ======================================================================= codegen
+# The generation and module recipes remain independent of scheduling. Only
+# notify the current build, after the file has been completely written.
+_unit_ready = ContextVar('unit_ready', default=None)
+
+
 def write_if_changed(p, text):
+    changed = _write_source(p, text)
+    notify = _unit_ready.get()
+    if notify and re.fullmatch(r'code_[0-9A-F]+\.c', os.path.basename(p)):
+        notify(p)
+    return changed
+
+
+def _write_source(p, text):
     # don't touch unchanged files so make-style reuse of the .o works
     try:
         with open(p, 'r', encoding='utf-8') as fi:
@@ -153,20 +241,81 @@ def split_units(funcs, order, chunk_instrs):
     return chunks
 
 
-def gen_module(prog, mods, npdm, outdir, title, chunk_instrs, say):
+def emission_workers(jobs, units, available):
+    # Reserve room for the parent, dispatch tables and other applications.
+    # A worker has its own instruction words, function names and decoder cache.
+    if available is None or units < 32 or jobs < 2:
+        return 1
+    return max(1, min(6, jobs, (available - 3 * 2**30) // (768 * 2**20)))
+
+
+def _init_emitter(modules, order, dynamic, host):
+    global _worker_program
+    prog = object.__new__(codegen.Program)
+    prog.mods = modules
+    prog._lastm = None
+    prog.dyn_calls = dynamic
+    prog.host_routines = host
+    prog.funcs = {addr: SimpleNamespace(name='F_%X' % addr) for addr in order}
+    _worker_program = prog
+
+
+def _unit_source(prog, chunk):
+    text = '\n'.join(codegen.emit_function(prog, f, prog.funcs) for f in chunk)
+    refs = set(re.findall(r'\bF_[0-9A-F]+\b', text))
+    protos = ''.join('void %s(CPU* RESTRICT c, u64 e);\n' % r for r in sorted(refs))
+    return '#include "cpu.h"\n' + protos + text + '\n'
+
+
+def _worker_source(records):
+    chunk = []
+    for start, addrs, leaders, has_br in records:
+        f = codegen.Func(start, addrs, None)
+        f.leaders, f.has_br = leaders, has_br
+        chunk.append(f)
+    return _unit_source(_worker_program, chunk)
+
+
+def unit_sources(prog, chunks, order, jobs, say):
+    workers = emission_workers(jobs, len(chunks), available_memory())
+    done = 0
+    if workers > 1:
+        import multiprocessing
+        from concurrent.futures.process import BrokenProcessPool
+        from collections import deque
+        # Avoid serializing the multi-GiB analysis graph with each task.
+        modules = [SimpleNamespace(_t0=m._t0, _t1=m._t1, _words=m._words) for m in prog.mods]
+        args = modules, order, prog.dyn_calls, prog.host_routines
+        say('C generation: %d processes' % workers)
+        try:
+            with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context('spawn'),
+                                     initializer=_init_emitter, initargs=args) as pool:
+                pending = deque()
+                while done < len(chunks):
+                    while len(pending) < 2 * workers and done + len(pending) < len(chunks):
+                        ch = chunks[done + len(pending)]
+                        pending.append(pool.submit(_worker_source, [
+                            (f.start, f.addrs, f.leaders, f.has_br) for f in ch]))
+                    source = pending.popleft().result()
+                    done += 1
+                    yield source
+        except (BrokenProcessPool, OSError, MemoryError) as error:
+            say('Continuing C generation in one process: %s' % error)
+    for ch in chunks[done:]:
+        yield _unit_source(prog, ch)
+
+
+def gen_module(prog, mods, npdm, outdir, title, chunk_instrs, say, jobs=1):
     funcs = prog.funcs
     order = sorted(funcs)
     # split by instruction count
     chunks = split_units(funcs, order, chunk_instrs)
     files = []
     t0 = time.time()
-    for ci, ch in enumerate(chunks):
-        text = '\n'.join(codegen.emit_function(prog, f, funcs) for f in ch)
-        # only prototype what this chunk references
-        refs = set(re.findall(r'\bF_[0-9A-F]+\b', text))
-        protos = ''.join('void %s(CPU* RESTRICT c, u64 e);\n' % r for r in sorted(refs))
+    for ci, source in enumerate(unit_sources(prog, chunks, order, jobs, say)):
+        ch = chunks[ci]
         p = os.path.join(outdir, 'code_%08X.c' % ch[0].start)   # named by its first function: a unit keeps its name, and its cached object, when others come and go
-        write_if_changed(p, '#include "cpu.h"\n' + protos + text + '\n')
+        write_if_changed(p, source)
         files.append(p)
         if ci % 20 == 0 or ci == len(chunks) - 1:
             say('  C generated: %d/%d chunks (%.0fs)' % (ci + 1, len(chunks), time.time() - t0))
@@ -229,6 +378,10 @@ def module_cflags(cc, opt, target_win, extra_flags=()):
     # Clang through the kit's zig: caps on LLVM's time in very large functions, the same code out (Longshot's ir_unit_flags, #62).
     # -6 % compile time on the generated code; FPS on the scripted route unchanged
     if is_zig(cc):
+        if target_win:
+            flags.append('-g0')  # omit CodeView records from the generated game objects
+        # The SLP vectorizer took a quarter of the optimizer's time on the generated code, whose vector code is already explicit
+        flags.append('-fno-slp-vectorize')
         flags += ['-mllvm', '-rotation-max-header-size=0', '-mllvm', '-cgpp-huge-func=1000', '-mllvm', '-grow-region-complexity-budget=1000']
     if not target_win:
         flags += ['-fPIC', '-fvisibility=hidden']
@@ -264,6 +417,10 @@ def compiler_identity(cc):
     identity['driver_sha256'] = module_build.file_hash(shutil.which(cc) or cc)
     if is_zig(cc):
         identity['driver'] = 'zig-cc'   # module_compiler_environment: the driver's fingerprint covers its built-in linker
+        clang = fast_clang(cc)
+        if clang:
+            identity['units'] = module_build.digest([module_build.file_hash(Path(clang).with_name(name)) for name in
+                                                     ('clang-23.exe', 'libLLVM-23.dll', 'libclang-cpp.dll')])
     return identity
 
 
@@ -326,46 +483,85 @@ def discovery_key(mods):
 
 def discover_entries(prog, mods):
     """Function starts the analysis did not reach: marks and the starts of uncovered code after padding, outside every known function."""
-    import bisect
-    spans = sorted((f.start, f.addrs[-1]) for f in prog.funcs.values())
-    starts = [x for x, _ in spans]
-
-    def covered(a):
-        i = bisect.bisect_right(starts, a) - 1
-        return i >= 0 and spans[i][0] <= a <= spans[i][1]
+    # Walk the sorted spans once. Like bisect_right, use the *last* start <= pc,
+    # even if a nested function ends sooner than the outer one.
+    spans = iter(sorted((f.start, f.addrs[-1]) for f in prog.funcs.values()))
+    upcoming = next(spans, None)
+    end = -1
     found = set()
-    for m in mods:
-        t0, n = m.text[0], m.text[1] // 4
-        words = struct.unpack_from('<%dI' % n, m.image, t0)
+    for m in sorted(mods, key=lambda mod: mod.base + mod.text[0]):
+        offset, size = m.text
+        start = m.base + offset
+        words = getattr(m, '_words', None)
+        if words is None:  # standalone callers without Program's decoded word array
+            words = (v for v, in struct.iter_unpack('<I', memoryview(m.image)[offset:offset + size // 4 * 4]))
         prev_covered = True
-        for i, w in enumerate(words):
-            a = m.base + t0 + 4 * i
-            if w in DISCOVER_PADDING:
+        for pc, word in zip(range(start, start + size, 4), words):
+            if word in DISCOVER_PADDING:
                 continue
-            cov = covered(a)
-            if not cov and (w in DISCOVER_MARKS or prev_covered) and (w >> 16):
-                found.add(a)
-            prev_covered = cov
+            while upcoming is not None and upcoming[0] <= pc:
+                end = upcoming[1]
+                upcoming = next(spans, None)
+            covered = pc <= end
+            if not covered and (word in DISCOVER_MARKS or prev_covered) and word >> 16:
+                found.add(pc)
+            prev_covered = covered
     return sorted(found)
 
 
-def build_hints(recorded, mods, cache_path, say=lambda s: None):
-    """The hints a build uses: the ones this installation recorded while playing and the functions discovered in its executable
-    (cached in cache_path for this exact executable; the first time costs one more analysis)."""
+class DiscoveryProgram(codegen.Program):
+    """Reuse only instruction decoding. The final function boundaries depend on the new hints."""
+    discovering = True
+
+    def compute_leaders(self):
+        if not self.discovering:  # discover_entries needs only the spans
+            super().compute_leaders()
+
+    def restart(self, hints):
+        self.funcs.clear()
+        self.extra_entries.clear()
+        self._lastm = None
+        # The exploration worklist depends on set iteration order. Construct the set
+        # from scratch, exactly like Program.__init__, never update it in place.
+        self.hints = set(hints)
+        self.discovering = False
+
+
+def prepare_analysis(recorded, mods, cache_path, say):
+    """Return canonical hints and, on a cold discovery, the reusable decode cache."""
+    prog = None
     recorded = sorted(set(recorded) | set(bundled_hints(mods)))
     key = discovery_key(mods)
     found = read_discovered(cache_path, key)
     if found is None:
         t0 = time.time()
         say('Looking for functions the analysis misses...')
-        prog = codegen.Program(mods, recorded)
+        prog = DiscoveryProgram(mods, recorded)
         prog.analyze(say)
         found = discover_entries(prog, mods)
         write_discovered(cache_path, key, found)
         say('Discovered functions: %d (%.0fs)' % (len(found), time.time() - t0))
     else:
         say('Discovered functions: %d (cached)' % len(found))
-    return sorted(set(recorded) | set(found))
+    hints = sorted(set(recorded) | set(found))
+    if prog is not None:
+        prog.restart(hints)
+    return hints, prog
+
+
+def build_hints(recorded, mods, cache_path, say=lambda s: None):
+    return prepare_analysis(recorded, mods, cache_path, say)[0]
+
+
+def release_analysis_tables(prog):
+    """After the final analysis, emission uses addrs, leaders and _words only.
+    Drop the membership sets and decoded branches before constructing the entry table.
+    """
+    for f in prog.funcs.values():
+        f.aset = None
+    prog.cf.clear()
+    for mod in prog.mods:
+        del mod._st
 
 
 def read_discovered(path, key):
@@ -416,11 +612,27 @@ def orbitals_inputs(exefs, romfs, hints, target_win, compiler, extra_flags=(), *
             'compiler_environment': compiler_environment} | generation_environment()
 
 
+_contexts = {}
+
+
 def object_cache_context(cc, flags, compiler):
+    """_object_cache_context, once per compiler and flags: units compiled one by one during the generation share it."""
+    key = repr((cc, list(flags), sorted(compiler.items())))
+    if key not in _contexts:
+        _contexts[key] = _object_cache_context(cc, flags, compiler)
+    return _contexts[key]
+
+
+def _object_cache_context(cc, flags, compiler):
     # All generated units include only these project headers. Hash the effective
     # preprocessing environment, including libc and compiler headers.
-    headers = compiler_output(cc, *flags, '-E', '-P', '-x', 'c', '-',
-                              input=b'#include "module_abi.h"\n#include "cpu_helpers.c"\n')
+    source = b'#include "module_abi.h"\n#include "cpu_helpers.c"\n'
+    query = [*flags, '-E', '-P', '-x', 'c', '-']
+    if compiler.get('units'):
+        headers = subprocess.check_output([*fast_clang_driver(fast_clang(cc)), *query], stderr=subprocess.STDOUT, timeout=30,
+                                          creationflags=subprocess.CREATE_NO_WINDOW, input=source)
+    else:
+        headers = compiler_output(cc, *query, input=source)
     tools = {}
     for name in (() if compiler.get('driver') == 'zig-cc' else ('cc1', 'as')):
         path = os.fsdecode(compiler_output(cc, '-print-prog-name=' + name).strip())
@@ -445,6 +657,53 @@ def module_compiler_environment(cc, opt, target_win, flags, compiler):
     return module_build.digest([objects, inputs])
 
 
+def compatible_inputs(saved, expected):
+    """Whether a module built from `saved` still serves where `expected` would be built now: equal inputs, or the same ones with or without
+    the faster Clang (fast_clang), whose key can't be made again once it is absent or changed. The module was verified with it."""
+    if saved == expected:
+        return True
+    was, now = saved.get('compiler'), expected['compiler']
+    if not isinstance(was, dict) or not isinstance(now, dict) or now.get('driver') != 'zig-cc' or was.get('units') == now.get('units'):
+        return False
+    return saved == expected | {'compiler': {k: v for k, v in now.items() if k != 'units'} | ({'units': was['units']} if 'units' in was else {}),
+                                'compiler_environment': saved.get('compiler_environment')}
+
+
+# Modules whose objects still serve in the module built now, by contract: the hash of the headers they were compiled with and their build
+# recipe. v0.2.0: since then only the C of the functions with a wait loop changed (codegen.wait_heads, #83), and how the units are compiled.
+REUSABLE_OBJECTS = {'0a685050a0cb6c5b65cbc37833636496fd60e224dd9b2901ed0f3f43c06a42cb': (
+    '6fb1f4f13ef003cd9c7d3638b730eb8ba2946ec04103d0a09981375262f8c6c5', '4a892e95c919ef60454e6536271579c3e915bbc6e336f87a523b6b82550ec6cf')}
+OBJECT_HEADERS = ('runtime/cpu.h', 'runtime/cpu_helpers.c', 'runtime/cpu_fpinl.h', 'runtime/module_abi.h')
+
+
+def reusable_objects(saved, cache):
+    """The object cache key of an installed module of an older contract whose objects can be linked into the new one, None otherwise.
+    An object is still taken by the hash of its C file only: a unit that changed is compiled."""
+    try:
+        inputs = saved['inputs']
+        headers, recipe = REUSABLE_OBJECTS[inputs['contract']]
+        if (inputs['options']['recipe'] == recipe and inputs['compiler']['driver'] == 'zig-cc' and inputs['chunk'] == DEFAULT_CHUNK
+                and inputs['contract'] != module_build.runtime_contract() and module_build.source_hash(OBJECT_HEADERS) == headers
+                and sum(1 for _ in Path(cache).glob('*.o')) >= 500):
+            return inputs['compiler_environment']
+    except (KeyError, TypeError, OSError):
+        pass
+    return None
+
+
+def installed_objects(cache, target_win, game, compiler):
+    """(key, entry points) of the installed module next to `cache` (<install>/Orbitals_build/objects-v1) when its objects can be reused
+    for this game and compiler. Its own entry points: other ones move the units' limits and change nearly all of them."""
+    if not cache:
+        return None, None
+    saved = module_build.read_manifest(Path(cache).parent.parent / ('Orbitals_code.dll' if target_win else 'Orbitals_code.so'))
+    key = reusable_objects(saved, cache) if saved else None
+    if (not key or saved['inputs'].get('game') != game or saved['inputs']['options'].get('target') != ('win64' if target_win else 'linux')
+            or saved['inputs']['compiler'].get('driver_sha256') != compiler.get('driver_sha256')):
+        return None, None
+    return key, saved['inputs']['hints']
+
+
 def available_memory():
     """bytes of RAM the system can give without paging (Windows: ullAvailPhys, Linux: MemAvailable), None when unknown"""
     try:
@@ -466,34 +725,133 @@ def available_memory():
 
 
 class MemoryGate:
-    """Starts a compiler only while the system still has `floor` bytes of RAM available, or when none is running (so the
-    build always moves on). The job count is chosen once, from the RAM free at the start (launcher/core.install_jobs);
-    this covers what changes later: a browser or the game's own shader preparation taking RAM during a long build.
-    A Clang job holds about 0.5 GB resident, 1-1.5 GB committed (i7-14650HX, 16 jobs, game 1.0.5).
+    """How many compilers run at once: as many as there are jobs while the system keeps `floor` bytes of RAM available, one at least (so
+    the build always moves on). Read again before every start, so the count follows the RAM both ways: a browser closed during a long
+    build gives its room to more compilers (#84: the count used to be fixed from the RAM free when the installation started).
+    A Clang job holds about 0.4-0.5 GB resident (i7-14650HX, 16 jobs, game 1.0.5) and takes a few seconds to get there: a job that
+    just started counts for JOB bytes it has not taken yet. The state is shared by every gate of the process.
     SWR_COMPILE_MEM_FLOOR_MB=0 turns it off."""
+    JOB = 512 * 2**20
+    RAMP = 3.0
+    cond = threading.Condition()
+    running = 0
+    limit = None        # after a compiler failed and its unit was compiled again: half as many as were running
+    starts = []
+    told = 0.0
+
     def __init__(self, say, floor=None):
-        import threading
         mb = os.environ.get('SWR_COMPILE_MEM_FLOOR_MB', '')
-        self.floor = (int(mb) if mb.isdigit() else 1536) * 2**20 if floor is None else floor
-        self.cond = threading.Condition(); self.running = 0; self.waits = 0; self.say = say
+        self.floor = (int(mb) if mb.isdigit() else 2048) * 2**20 if floor is None else floor
+        self.waits = 0; self.say = say
+
+    @classmethod
+    def failed(cls):
+        """A compiler ended badly where the same command through zig may pass: most likely out of memory."""
+        with cls.cond:
+            cls.limit = max(1, min(cls.limit or cls.running, cls.running) // 2)
 
     def __enter__(self):
-        with self.cond:
-            while self.floor and self.running:
+        cls = MemoryGate
+        with cls.cond:
+            while self.floor and cls.running:
+                now = time.monotonic()
+                cls.starts[:] = [t for t in cls.starts if now - t < self.RAMP]
                 avail = available_memory()
-                if avail is None or avail >= self.floor: break
-                if not self.waits:
-                    self.say('  low memory (%.1f GB available): fewer compilers at once until it frees up' % (avail / 2**30))
+                if (avail is None or avail - len(cls.starts) * self.JOB >= self.floor) and (cls.limit is None or cls.running < cls.limit):
+                    break
+                # Starts that wait only for the last ones to take their memory are not worth a word
+                if avail is not None and avail < self.floor + self.JOB and now - cls.told > 15:
+                    cls.told = now
+                    self.say('  low memory (%.1f GB available): %d compilers at once' % (avail / 2**30, cls.running))
                 self.waits += 1
-                self.cond.wait(timeout=1.0)
-            self.running += 1
+                cls.cond.wait(timeout=0.5)
+            cls.running += 1
+            cls.starts.append(time.monotonic())
 
     def __exit__(self, *exc):
-        with self.cond:
-            self.running -= 1; self.cond.notify_all()
+        cls = MemoryGate
+        with cls.cond:
+            cls.running -= 1; cls.cond.notify_all()
 
 
-def compile_all(files, cc, opt, outdir, target_win, jobs, say, extra_flags=(), *, object_cache=None, compiler=None):
+def compile_jobs(jobs):
+    """--jobs, or the launcher's SWR_COMPILE_JOBS: the processor's count, for the game's units alone (MemoryGate follows the RAM)."""
+    value = os.environ.get('SWR_COMPILE_JOBS', '')
+    return max(jobs, min(64, int(value))) if value.isdigit() else jobs
+
+
+def overlap_jobs(jobs, available):
+    """Compilers to run while the C is generated: the processors the generator's own processes leave. 0: too few or too little RAM."""
+    if available is None or jobs < 4 or available < 6 * 2**30:
+        return 0
+    return max(1, jobs - emission_workers(jobs, 1000, available))
+
+
+@contextmanager
+def overlap_codegen(cc, opt, build, target_win, jobs, say, object_cache, enabled, installed=None):
+    """Compile each unit as soon as it is written, the largest waiting first, into the content-addressed object cache. compile_all then
+    checks every key again and determines the exact link order; a unit that failed here is compiled, and reported, by it."""
+    count = overlap_jobs(jobs, available_memory()) if enabled else 0
+    if not count:
+        yield
+        return
+    compiler = compiler_identity(cc)
+    cond = threading.Condition()
+    waiting = []
+    state = SimpleNamespace(allowed=count, active=0, done=0, seen=0, closed=False)
+    started = time.time()
+
+    def ready(path):
+        with cond:
+            heapq.heappush(waiting, (-os.path.getsize(path), str(path)))
+            state.seen += 1
+            cond.notify()
+
+    def work():
+        while True:
+            with cond:
+                while not (waiting and state.active < state.allowed):
+                    if state.closed and not waiting:
+                        return
+                    cond.wait()
+                path = heapq.heappop(waiting)[1]
+                state.active += 1
+            try:
+                compile_all([path], cc, opt, build, target_win, 1, lambda text: say(text) if 'low memory' in text else None,
+                            object_cache=object_cache, compiler=compiler, installed=installed)
+            except (SystemExit, OSError, subprocess.SubprocessError):
+                pass
+            with cond:
+                state.active -= 1
+                state.done += 1
+                if state.closed and state.done % 10 == 0:
+                    say('  compiled %d/%d (%.0fs, 0 reused)' % (state.done, state.seen, time.time() - started))
+                cond.notify_all()
+
+    threads = [threading.Thread(target=work, daemon=True) for _ in range(jobs)]
+    for thread in threads:
+        thread.start()
+    token = _unit_ready.set(ready)
+    try:
+        yield
+    except BaseException:
+        waiting.clear()
+        raise
+    finally:
+        _unit_ready.reset(token)
+        with cond:
+            state.closed = True
+            state.allowed = jobs     # the generator's processes are gone
+            early = state.done
+            cond.notify_all()
+        for thread in threads:
+            thread.join()
+    say('Early object cache: %d units compiled during C generation, %d in all (%.0fs)' % (early, state.done, time.time() - started))
+
+
+def compile_all(files, cc, opt, outdir, target_win, jobs, say, extra_flags=(), *, object_cache=None, compiler=None,
+                installed=None):
+    # installed: the key of an installed module whose objects also serve (reusable_objects)
     flags = module_cflags(cc, opt, target_win, extra_flags)
     # Custom switches can inject inputs outside the standard header set (e.g.
     # response files or plugins), and -march=native depends on the current CPU.
@@ -508,10 +866,12 @@ def compile_all(files, cc, opt, outdir, target_win, jobs, say, extra_flags=(), *
     def one(src):
         path = Path(src).resolve()
         if cache:
-            key = module_build.digest([context, path.name, module_build.file_hash(path)])
-            obj = cache / (key + '.o')
-            if obj.is_file() and obj.stat().st_size:
-                return obj, None, True
+            source = module_build.file_hash(path)
+            for known in (installed, context):
+                if known:
+                    obj = cache / (module_build.digest([known, path.name, source]) + '.o')
+                    if obj.is_file() and obj.stat().st_size:
+                        return obj, None, True
         else:
             obj = path.with_suffix('.o')
         fd, tmp = tempfile.mkstemp(suffix='.o', dir=obj.parent)
@@ -819,6 +1179,7 @@ def main():
     ap.add_argument('--no-copy-data', action='store_true', help='leave the installation data and INI untouched')
     ap.add_argument('-q', '--quiet', action='store_true')
     a = ap.parse_args()
+    a.jobs = compile_jobs(a.jobs)
     say = (lambda m: None) if a.quiet else (lambda m: print(m, flush=True))
     target_win = a.target == 'win64' or (a.target == 'auto' and sys.platform.startswith('win'))
     backend = a.backend if a.backend != 'auto' else ('win32' if target_win else 'x11')
@@ -862,7 +1223,7 @@ def main():
         inputs = orbitals_inputs(source / 'exefs', source / 'romfs', hints,
                                  target_win, compiler, flags,
                                  compiler_environment=module_compiler_environment(cc, a.O, target_win, flags, compiler), cc=cc)
-        return 0 if saved['inputs'] == inputs and module_build.verified_module(module, saved, inputs['contract']) else 1
+        return 0 if compatible_inputs(saved['inputs'], inputs) and module_build.verified_module(module, saved, inputs['contract']) else 1
     say('SwitchRecomp - use your own copy of the game. No games or keys included.')
     try:
         mods, npdm, romfs = nxloader.load_program(a.input)
@@ -886,19 +1247,33 @@ def main():
     hints = read_hints(base + '.hints')
     if hints:
         say('Previous execution hints: %d' % len(hints))
-    if not a.no_discover and not a.interp_only:
-        hints = build_hints(hints, mods, base + '.discovered', say)
+    prog = installed = None
+    # SWR_REUSE_INSTALLED=0: Tools > Optimize compiled game, which is there to compile the new entry points
+    if (os.environ.get('SWR_REUSE_INSTALLED') != '0' and cc and is_zig(cc) and title == 'Orbitals' and a.chunk == DEFAULT_CHUNK
+            and not a.interp_only and not extra_cflags(cc, a.native)):
+        installed, entries = installed_objects(a.object_cache, target_win, module_build.game_inputs(
+            Path(nxloader.find_exefs(a.input)), Path(romfs) if romfs else None), compiler_identity(cc))
+    if installed:
+        hints = entries
+        say('Reusing the installed game code: only what changed is compiled')
+    elif not a.no_discover and not a.interp_only:
+        hints, prog = prepare_analysis(hints, mods, base + '.discovered', say)
     inputs = generation_inputs(a.input, title, a.chunk, a.interp_only, hints, romfs)
-    prog = codegen.Program(mods, hints)
+    if prog is None:
+        prog = codegen.Program(mods, hints)
     if a.interp_only:
         prog.funcs = {}; prog.extra_entries = set()
     else:
         say('Analyzing the code...')
         prog.analyze(say)
+        release_analysis_tables(prog)
     build = base + '_build'
     os.makedirs(build, exist_ok=True)
     say('Translating ARM64 to C...')
-    files = gen_module(prog, mods, npdm, build, title, a.chunk, say)
+    overlap = (os.environ.get('SWR_PIPELINE_COMPILE') != '0' and not a.no_build
+               and is_zig(cc) and not extra_cflags(cc, a.native))
+    with overlap_codegen(cc, a.O, build, target_win, a.jobs, say, a.object_cache, overlap, installed):
+        files = gen_module(prog, mods, npdm, build, title, a.chunk, say, a.jobs)
     module_build.write_json(Path(build) / 'generation.json', inputs | {'units': [Path(file).name for file in files]})
     datadir = base + '_data'
     if not a.no_copy_data:
@@ -916,7 +1291,7 @@ def main():
                   compiler_environment=module_compiler_environment(cc, a.O, target_win, extra, compiler))
     files.append(module_identity_file(build, inputs))
     objs = compile_all(files, cc, a.O, build, target_win, a.jobs, say, extra,
-                       object_cache=a.object_cache, compiler=compiler)
+                       object_cache=a.object_cache, compiler=compiler, installed=installed)
     say('Linking %s ...' % os.path.basename(modout))
     with module_build.staging_directory(outdir, '.recompile-') as work:
         pending_module = Path(work) / Path(modout).name

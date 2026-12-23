@@ -1181,7 +1181,7 @@ static uint32_t g_dyn_off[6][16];
 // Sets made in this recording, by what is written into them: another draw that would write the same reuses the set and only moves the offsets
 enum { SC_N = 4096 };
 static struct { uint64_t key, seq; uint32_t sub; VkDescriptorSet ds; } g_sc[SC_N];
-static uint64_t g_n_set_cached;
+static uint64_t g_n_set_cached, g_n_set_captured;
 static inline uint64_t sc_mix(uint64_t h, uint64_t v) { h = (h ^ v) * 0x9E3779B97F4A7C15ull; return h ^ h >> 29; }
 static int set_reusable(const vks_shader *sh) {
     if (!sh->ds_reuse) {
@@ -1298,18 +1298,34 @@ static VkDescriptorSet write_set_(const vks_shader *sh, int st, int *swrites) {
     g_cur_sh = sh; g_cur_sh_pub = sh;
     if (sh->nb > MAXB) { RED_ONCE(42, "shader %s has %d bindings (more than %d)", sh->key, sh->nb, MAXB); return VK_NULL_HANDLE; }
     VkWriteDescriptorSet w[MAXB]; VkDescriptorBufferInfo bi[MAXB]; VkDescriptorImageInfo ii[MAXB]; VkBufferView bv[MAXB];
-    int nw = 0;
+    // On a cache miss build the sampled descriptors from the exact handles used
+    // for the lookup. No guest addresses or views survive this call.
+    static int capture = -1;
+    if (capture < 0) capture = vkc_int("set_capture", 0);
+    int save = cached && capture;
+    struct sampled { uint64_t handle; uint32_t sampler; int index; } images[MAXB];
+    int nw = 0, nimages = 0;
     for (int pass = 0; pass < (cached ? 2 : 1); pass++) {
-    for (int i = 0; i < sh->nb; i++) {
+    int replay = pass && save;
+    for (int slot = 0; slot < (replay ? nimages : sh->nb); slot++) {
+        int i = replay ? images[slot].index : slot;
         const vks_bind *b = &sh->b[i];
-        if (cached) {
+        if (cached && !replay) {
             int image = b->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER || b->type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
             if (image != (pass == 1)) {
                 if (image) {
-                    if (b->kind == VKB_TEX) key = sc_mix(key, tex_slot_h(st, (unsigned)b->reg));
-                    else if (b->kind == VKB_TEX_UBO) key = sc_mix(key, ubo_handle_word(st, b->reg, b->ubo_off));
-                    if (b->samp_kind == VKB_SAMP_UBO) key = sc_mix(key, ubo_handle_word(st, b->samp_reg, b->samp_off));
-                    else if (b->samp_kind == VKB_SAMP_SLOT && b->samp_reg >= 0 && b->samp_reg < 128) key = sc_mix(key, S->samp[st][b->samp_reg]);
+                    uint64_t handle = 0;
+                    uint32_t sampler = 0;
+                    if (b->kind == VKB_TEX || b->kind == VKB_TEX_UBO) {
+                        handle = b->kind == VKB_TEX ? tex_slot_h(st, (unsigned)b->reg) : ubo_handle_word(st, b->reg, b->ubo_off);
+                        key = sc_mix(key, handle);
+                    }
+                    if (b->samp_kind == VKB_SAMP_UBO) {
+                        sampler = ubo_handle_word(st, b->samp_reg, b->samp_off);
+                        key = sc_mix(key, sampler);
+                    } else if (b->samp_kind == VKB_SAMP_SLOT && b->samp_reg >= 0 && b->samp_reg < 128)
+                        key = sc_mix(key, S->samp[st][b->samp_reg]);
+                    if (save) images[nimages++] = (struct sampled){handle, sampler, i};
                 }
                 continue;
             }
@@ -1382,14 +1398,14 @@ static VkDescriptorSet write_set_(const vks_shader *sh, int st, int *swrites) {
         case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE: {
             VkDescriptorImageInfo *o = &ii[nw]; *o = (VkDescriptorImageInfo){R0.samp, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             if (b->kind == VKB_TEX || b->kind == VKB_TEX_UBO) {
-                uint64_t h = b->kind == VKB_TEX_UBO ? ubo_handle_word(st, b->reg, b->ubo_off) : tex_slot_h(st, (unsigned)b->reg);
+                uint64_t h = replay ? images[slot].handle : b->kind == VKB_TEX_UBO ? ubo_handle_word(st, b->reg, b->ubo_off) : tex_slot_h(st, (unsigned)b->reg);
                 int tid = (int)(h & 0xfffff), sid = (int)((h >> 20) & 0xfff);
                 if (b->samp_kind == VKB_SAMP_SLOT)
                     sid = b->samp_reg >= 0 && b->samp_reg < 128 ? (int)((S->samp[st][b->samp_reg] >> 20) & 0xfff) : 0;
                 else if (b->samp_kind == VKB_SAMP_ID)
                     sid = b->samp_reg;
                 else if (b->samp_kind == VKB_SAMP_UBO) {
-                    uint32_t sampler_word = ubo_handle_word(st, b->samp_reg, b->samp_off);
+                    uint32_t sampler_word = replay ? images[slot].sampler : ubo_handle_word(st, b->samp_reg, b->samp_off);
                     sid = (int)((sampler_word >> 20) & 0xfff);
                     // The two operands of a split handle can be enumerated in either order.
                     // Separate texture handles use the low 20 bits and sampler handles the high 12.
@@ -1471,6 +1487,7 @@ static VkDescriptorSet write_set_(const vks_shader *sh, int st, int *swrites) {
         if (g_sc[at].key == key && g_sc[at].seq == seq && g_sc[at].sub == g_memo_sub) { g_n_set_cached++; return g_sc[at].ds; }
     }
     }
+    if (save) g_n_set_captured += (uint64_t)nimages;
     if (!sh->push) {
         PH0(); ds = dset_alloc(sh->dsl); PH1(PH_WS_ALLOC);
         if (!ds) return VK_NULL_HANDLE;
@@ -2964,6 +2981,7 @@ void vkr_frame(uint64_t frame) {
       void vkm_use_counts(uint64_t *, uint64_t *, uint64_t *); uint64_t uc_, uh_, us_; vkm_use_counts(&uc_, &uh_, &us_);
       VKLOG("replay calls per frame: dynamic state groups set %.1f, already set %.1f (dyn_dedupe); buffer views made %.1f; descriptor sets reused %.1f (set_reuse); write-backs into CPU_NO_ACCESS pools %.0f KB; memory uses %.0f (fast %.0f, synced %.0f); redundant descriptor binds skipped %.1f",
           (double)(g_n_ds_set - pset) / df, (double)(g_n_ds_skip - pskip) / df, (double)(g_n_bview - pv) / df, (double)(g_n_set_reused - preu) / df, (double)(na - pna) / 1024.0 / df, (double)(uc_ - puc) / df, (double)(uh_ - puh) / df, (double)(us_ - pus) / df, (double)(g_n_dup_set_binds - pbind) / df); puc = uc_; puh = uh_; pus = us_; pv = g_n_bview; pset = g_n_ds_set; pskip = g_n_ds_skip; preu = g_n_set_reused; pna = na; pbind = g_n_dup_set_binds; }
+    if (g_n_set_captured) { VKLOG("set_capture: %.1f sampled bindings reused per frame", (double)g_n_set_captured / df); g_n_set_captured = 0; }
     { static uint64_t pc_; VKLOG("descriptor sets served again with other offsets per frame: %.1f (set_cache)", (double)(g_n_set_cached - pc_) / df); pc_ = g_n_set_cached; }
     { extern uint64_t g_pk_n[4], g_pk_cyc; static uint64_t q[4], qc; if (vkc_int("pk_stats", 0)) { uint64_t tot = g_pk_n[0] + g_pk_n[1] + g_pk_n[2] - q[0] - q[1] - q[2];
         VKLOG("pipeline lookups per frame (pk_stats): %.0f same as the last, %.0f recent, %.0f from the map; %.1f Mcycles in vkp_graphics", (double)(g_pk_n[0] - q[0]) / df, (double)(g_pk_n[1] - q[1]) / df, (double)(g_pk_n[2] - q[2]) / df, (double)(g_pk_cyc - qc) / df / 1e6); (void)tot;

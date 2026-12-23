@@ -105,19 +105,32 @@ def upscaler_files(game_dir):
 
 def shaders(game, profiles):
     if shader_preparation(game, profiles):
+        LOG.info("event=shader_preparation_reused")
         return
     progress(0.8, "Preparing the shaders")
 
     def step(event):
-        if event.get("phase") == "translate" and event.get("discovered"):
+        phase = event.get("phase")
+        if phase in ("extract", "decode"):
+            progress(0.8, "Reading and decoding shader archives")
+        elif phase == "translate" and event.get("discovered"):
             done = event.get("cached", 0) + event.get("translated", 0) + event.get("failed", 0)
             fraction = done / event["discovered"]
-            progress(0.8 + 0.2 * fraction, f"Preparing shaders ({done} of {event['discovered']})")
+            progress(0.8 + 0.16 * fraction, f"Preparing shaders ({done} of {event['discovered']})")
+        elif phase == "publish" and event.get("total"):
+            checked, total = event["checked"], event["total"]
+            progress(0.98 + 0.01 * checked / total, f"Checking shader cache ({checked} of {total})")
+        elif phase in ("publish_wait", "publish"):
+            fraction = event.get("written", 0) / (event.get("shards") or 1)
+            progress(0.96 + 0.02 * fraction, "Writing shader cache")
+        elif phase == "done":
+            progress(0.99, f"Shader cache ready ({event.get('validated', 0)} validated)")
 
     prepare_shaders(game, profiles, step)
 
 
 def prepare(args, game_dir, profiles):
+    LOG.info("event=managed_prepare shaders_requested=%s", bool(args.shaders))
     games = game_dir.parent
     clang = args.compiler != "gcc"   # Clang unless --compiler=gcc (#62)
     info = build_info(game_dir)

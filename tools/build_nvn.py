@@ -5,6 +5,7 @@
 Stops at the first failure with the compiler's output. See docs/PLAN_NATIVE_GPU.md M3 and M5."""
 import argparse, concurrent.futures as cf, glob, os, subprocess, sys
 
+NVN_PROFILE = None  # set by the clean Linux cross build only
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import s2r_paths as P
@@ -73,7 +74,15 @@ def compile1(src):
     if os.path.sep + 'vk' + os.path.sep in src and not tp and not cpp: pass
     cmd = cmd + os.environ.get('RT_EXTRA', '').split()
     if not tp and not cpp: cmd = cmd + os.environ.get('NVN_EXTRA', '').split()   # NVN_EXTRA: flags for our own C of libnvn only (PGO of the translation)
+    profiled = NVN_PROFILE and not tp and not cpp
+    if profiled:
+        cmd = [flag for flag in cmd if flag != '-w']
+        cmd += ['-fprofile-instr-use=' + NVN_PROFILE, '-Wprofile-instr-out-of-date', '-Wprofile-instr-unprofiled']
     r = subprocess.run(cmd + ['-MMD', '-MF', deps, '-c', src, '-o', obj], capture_output=True, text=True)
+    if profiled and not r.returncode:
+        for line in r.stderr.splitlines():
+            if 'profile' in line and 'warning:' in line:
+                print(f'{src}: {line}', file=sys.stderr, flush=True)
     return obj, (src + ':\n' + (r.stdout + r.stderr)[-3000:]) if r.returncode else None
 
 

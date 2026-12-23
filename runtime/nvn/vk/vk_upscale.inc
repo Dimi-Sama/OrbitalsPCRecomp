@@ -73,14 +73,17 @@ typedef struct {
 } up_camera;
 static up_camera g_up_cam[2];
 static uint64_t g_up_frame;
+#include "vk_up_view.h"
+static up_view_state g_up_view[2];
 
 // The sub-pixel jitter (FSR and DLSS reconstruct detail from it): Halton (2, 3), 32 phases, in render pixels, y down. The scene's draws of
 // each view are moved by it through their viewport (upscale_jitter_viewport), so the game's matrices stay as they are.
 static float g_up_jitter[2];
 static float up_halton(uint32_t i, uint32_t base) { float f = 1, r = 0; while (i) { f /= (float)base; r += f * (float)(i % base); i /= base; } return r; }
-static int up_jitter_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("NXRT_VK_UPSCALE_JITTER"); on = upscale_mode() >= UPSCALE_FSR && !(e && *e == '0'); } return on; }
+static int up_jitter_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("NXRT_VK_UPSCALE_JITTER"); on = !(e && *e == '0'); } return on; }
 static void upscale_frame(uint64_t frame) {
     g_up_frame = frame;
+    g_upscale_source = NULL; // never pair enlargement passes across frames
     uint32_t i = (uint32_t)(frame % 32) + 1;
     g_up_jitter[0] = up_jitter_on() ? up_halton(i, 2) - 0.5f : 0;
     g_up_jitter[1] = up_jitter_on() ? up_halton(i, 3) - 0.5f : 0;
@@ -89,7 +92,9 @@ static void upscale_frame(uint64_t frame) {
 static void upscale_jitter_viewport(VkViewport *vp, vkt_image *depth) {
     if (!up_jitter_on() || !depth) return;
     const up_camera *c = &g_up_cam[vp->x > 0.5f];
-    if (!c->have || c->depth != depth) return;
+    const up_view_state *prev = &g_up_view[vp->x > 0.5f];
+    if (!c->have || c->frame != g_up_frame || c->depth != depth || !prev->rendered ||
+        prev->frame + 1 != g_up_frame) return;
     float w = vp->width, h = vp->height < 0 ? -vp->height : vp->height;
     if (w * 2 > (float)depth->w + 0.5f || w < (float)depth->w / 4 || h < (float)depth->h / 4) return;
     vp->x += g_up_jitter[0]; vp->y += g_up_jitter[1];
@@ -176,7 +181,6 @@ static int up_reprojection(const up_camera *c, float *out) {
 typedef struct {
     uint32_t w, h, ow, oh;   // render and output sizes the images and the context were made for
     VkImage img[4]; vk_alloc mem[4]; VkImageView view[4];   // colour, depth, motion (inputs); output
-    VkImageView src_depth; VkImage src_depth_img;            // the depth aspect of the game's depth buffer
     ffxContext ctx; int made;
     uint64_t last_ns;
 } up_fsr_view;
@@ -332,53 +336,48 @@ static up_fsr_view *fsr_view(int v, uint32_t w, uint32_t h, uint32_t ow, uint32_
     return u;
 }
 
-static VkImageView fsr_depth_view(up_fsr_view *u, vkt_image *d) {
-    if (u->src_depth && u->src_depth_img == d->img) return u->src_depth;
-    VkImageViewCreateInfo vci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, d->img, VK_IMAGE_VIEW_TYPE_2D, d->fi->vk, {0}, {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1}};
-    VkImageView view;
-    if (vkCreateImageView(g_vk.dev, &vci, NULL, &view) != VK_SUCCESS) return VK_NULL_HANDLE;
-    u->src_depth = view; u->src_depth_img = d->img;   // (the previous one is left: a depth buffer is replaced rarely)
-    return view;
+// The depth aspect of the game's depth buffer. The view belongs to the image and goes with it: a view kept here and recognised by its VkImage
+// handle outlived the image when a split screen started or ended, and the driver gives a new image the handle of a freed one.
+static VkImageView fsr_depth_view(vkt_image *d) {
+    return vkt_view_raw_(d, d->fi->vk, VK_IMAGE_VIEW_TYPE_2D, 0, 1, 0, 1, VK_IMAGE_ASPECT_DEPTH_BIT, NULL);
 }
 
 // One view through FSR or DLSS: source (sx0, sy0, sw, sh) of the source colour into (x0, y0, w, h) of the pass's target. 1: done
 static int fsr_view_upscale(int v, vkt_image *source, int32_t sx0, int32_t sy0, uint32_t sw, uint32_t sh, vkt_image *target, int32_t x0, int32_t y0, uint32_t w, uint32_t h, int dlss) {
     up_camera *c = &g_up_cam[v];
+    up_view_state *view = &g_up_view[v];
+    const int32_t rect[9] = {sx0, sy0, (int32_t)sw, (int32_t)sh, x0, y0, (int32_t)w, (int32_t)h, dlss};
+    int ready = up_view_ready(view, g_up_frame, rect);
+    int previous = view->rendered;
+    view->rendered = 0; // only a successful dispatch can seed the next frame
+    const float *jitter = previous ? g_up_jitter : (const float[2]){0, 0};
+    vkt_image *current_depth = c->have && c->frame == g_up_frame ? c->depth : NULL;
     {   // why a view is not upscaled is said once per reason (a player's log shows it)
         const char *why = !(dlss ? up_prep_init() && vk_dlss_ready() : fsr_load()) ? (dlss ? "the DLSS module or the depth/motion pass is not ready" : "the FSR library is not loaded")
-                        : (sw < 128 || sh < 128) ? "the view is too small yet (a split screen opening): the game's own enlargement is used"
-                        : !c->have ? "no camera for this view yet" : !c->depth ? "no depth image for this view"
+                        : (sw < 128 || sh < 128) ? "the view is too small yet (a split screen opening): linear scaling"
+                        : (!c->have || c->frame != g_up_frame) ? "no current camera for this view" : !c->depth ? "no depth image for this view"
                         : source->fi->vk != VK_FORMAT_R16G16B16A16_SFLOAT ? "the game's colour is not RGBA16F"
                         : (c->depth->w < source->w || c->depth->h < source->h) ? "the depth is smaller than the colour"
                         : ((c->depth->w != source->w || c->depth->h != source->h) && (c->vx < 0 || c->vy < 0 || c->vx + (int32_t)sw > (int32_t)c->depth->w || c->vy + (int32_t)sh > (int32_t)c->depth->h)) ? "the view lies outside the larger depth buffer" : NULL;
         static const char *last[2]; static int count[2];
-        if (why) { if (last[v & 1] != why && count[v & 1]++ < 6) VKLOG("upscale %s: view %d not upscaled: %s (colour %ux%u, depth %ux%u)", dlss ? "dlss" : "fsr", v, why, source->w, source->h, c->depth ? c->depth->w : 0, c->depth ? c->depth->h : 0); last[v & 1] = why; return 0; }
+        if (why) { if (last[v & 1] != why && count[v & 1]++ < 6) VKLOG("upscale %s: view %d not upscaled: %s (colour %ux%u, depth %ux%u)", dlss ? "dlss" : "fsr", v, why, source->w, source->h, current_depth ? current_depth->w : 0, current_depth ? current_depth->h : 0); last[v & 1] = why; return 0; }
     }
     {   // A view whose size changes from one picture to the next (the split screen's divider sliding open: 128, 133, 140, 149 ... pixels wide)
-        // is left to the game's own enlargement until its size has stayed the same for UP_SETTLE pictures. The upscaler is made for one size:
+        // uses linear scaling until its rectangle has stayed the same for ten consecutive intervals. The upscaler is made for one size:
         // DLSS through NGX waits for the device to be idle, releases its feature and makes it again at each new size, and doing that every
         // picture while the game's other threads submit work ended in a submission that never completed (bug report d7448f58, RTX 5080, Linux).
-        enum { UP_SETTLE = 10 };
-        static uint32_t seen[2][4]; static int stable[2]; static int said[2];
-        uint32_t now4[4] = {sw, sh, w, h};
+        static int said[2];
         int k2 = v & 1;
-        if (memcmp(seen[k2], now4, sizeof now4)) { memcpy(seen[k2], now4, sizeof now4); stable[k2] = 0; }
-        else if (stable[k2] < 1000000) stable[k2]++;
-        if (stable[k2] < UP_SETTLE) {
-            if (said[k2]++ < 3) VKLOG("upscale %s: view %d not upscaled: its size is still changing (%ux%u -> %ux%u): the game's own enlargement is used until it settles", dlss ? "dlss" : "fsr", v, sw, sh, w, h);
+        if (!ready) {
+            if (said[k2]++ < 3) VKLOG("upscale %s: view %d not upscaled: waiting for a stable view (%ux%u -> %ux%u): linear scaling", dlss ? "dlss" : "fsr", v, sw, sh, w, h);
             return 0;
         }
     }
     up_fsr_view *u = fsr_view(v, source->w, source->h, target->w, target->h, !dlss);
     if (!u) return 0;
-    VkImageView dview = fsr_depth_view(u, c->depth);
+    VkImageView dview = fsr_depth_view(c->depth);
     if (!dview) return 0;
-    float k[16]; int history = up_reprojection(c, k);
-    {   // the view changed size or place (split screen starting or ending, a new camera's resolution): start the history again
-        static uint32_t last[2][5];
-        uint32_t now[5] = {sw, sh, w, h, (uint32_t)x0};
-        if (memcmp(last[v & 1], now, sizeof now)) { memcpy(last[v & 1], now, sizeof now); history = 0; }
-    }
+    float k[16]; int history = previous && up_reprojection(c, k);
     if (!history) { static const float id[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}; memcpy(k, id, sizeof k); }
     VkCommandBuffer cb = vks_cb();
     barrier_all(cb);
@@ -408,9 +407,11 @@ static int fsr_view_upscale(int v, vkt_image *source, int32_t sx0, int32_t sy0, 
                                                                     i ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &ii[i], NULL, NULL};
     vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_fsr.layout, 0, 3, wr);
     int same_depth = d->w == source->w && d->h == source->h;   // else the depth buffer is shared and larger: the view's place in it is where its scene was drawn
-    struct { float k[16]; int32_t origin[2], extent[2]; float jitter[4]; } pc = {{0}, {same_depth ? sx0 : c->vx, same_depth ? sy0 : c->vy}, {(int32_t)sw, (int32_t)sh}, {g_up_jitter[0], g_up_jitter[1], 0, 0}};
+    struct { float k[16]; int32_t origin[2], extent[2]; float jitter[4]; } pc = {{0}, {same_depth ? sx0 : c->vx, same_depth ? sy0 : c->vy}, {(int32_t)sw, (int32_t)sh}, {jitter[0], jitter[1], 0, 0}};
     memcpy(pc.k, k, sizeof pc.k);
     vkCmdPushConstants(cb, g_fsr.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+    // (checkpoints: a lost device's report names these passes instead of the game's last dispatch before them)
+    vk_checkpoint(cb, 'c', "upscale: depth and motion", (sw + 7) / 8, (sh + 7) / 8, 1, 0);
     vkCmdDispatch(cb, (sw + 7) / 8, (sh + 7) / 8, 1);
     if (dread != VK_IMAGE_LAYOUT_GENERAL)
         vk_image_barrier(cb, d->img, d->aspect, dread, d->rest, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT,
@@ -419,7 +420,8 @@ static int fsr_view_upscale(int v, vkt_image *source, int32_t sx0, int32_t sy0, 
         vk_image_barrier(cb, u->img[i], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT);
     // frame generation: this view's depth and motion into the texture of the picture in the making (vk_fsrfg.c)
-    if (vkfg_active()) vkfg_frame_part(cb, v, u->img[UP_DEPTH], u->img[UP_MOTION], sw, sh, g_up_jitter, 2.0f * atanf(1.0f / c->y_scale), !history);
+    if (vkfg_active()) vkfg_frame_part(cb, v, u->img[UP_DEPTH], u->img[UP_MOTION], sw, sh, jitter, 2.0f * atanf(1.0f / c->y_scale), !history);
+    vk_checkpoint(cb, 'c', dlss ? "upscale: DLSS" : "upscale: FSR", sw, sh, 1, 0);
     // FSR and DLSS record with the driver's own entry points: what the deferral ring holds goes into cb first
     vkd_drain();
     uint64_t now = now_ns();
@@ -439,7 +441,7 @@ static int fsr_view_upscale(int v, vkt_image *source, int32_t sx0, int32_t sy0, 
             {u->img[UP_DEPTH], u->view[UP_DEPTH], u->mem[UP_DEPTH].mem, VK_FORMAT_R32_SFLOAT, u->w, u->h, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT},
             {u->img[UP_MOTION], u->view[UP_MOTION], u->mem[UP_MOTION].mem, VK_FORMAT_R16G16_SFLOAT, u->w, u->h, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT},
             {u->img[UP_OUT], u->view[UP_OUT], u->mem[UP_OUT].mem, VK_FORMAT_R8G8B8A8_UNORM, u->ow, u->oh, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT},
-            sw, sh, dw, dh, g_up_jitter[0], g_up_jitter[1], 1, 1, !history, 1, 10.0f, 1e8f, 2.0f * atanf(1.0f / c->y_scale), 0};
+            sw, sh, dw, dh, jitter[0], jitter[1], 1, 1, !history, 1, 10.0f, 1e8f, 2.0f * atanf(1.0f / c->y_scale), 0};
         int r = vk_dlss_upscale(&f);
         if (r) { static int said; if (said++ < 4) VKRED("upscale dlss: view %d failed (%d)", v, r); return 0; }
         u->last_ns = now;
@@ -450,14 +452,14 @@ static int fsr_view_upscale(int v, vkt_image *source, int32_t sx0, int32_t sy0, 
     dd.depth = up_res(u->img[UP_DEPTH], VK_FORMAT_R32_SFLOAT, u->w, u->h, FFX_API_RESOURCE_STATE_COMPUTE_READ, FFX_API_RESOURCE_USAGE_READ_ONLY);
     dd.motionVectors = up_res(u->img[UP_MOTION], VK_FORMAT_R16G16_SFLOAT, u->w, u->h, FFX_API_RESOURCE_STATE_COMPUTE_READ, FFX_API_RESOURCE_USAGE_READ_ONLY);
     dd.output = up_res(u->img[UP_OUT], VK_FORMAT_R8G8B8A8_UNORM, u->ow, u->oh, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS, FFX_API_RESOURCE_USAGE_UAV);
-    dd.jitterOffset = (struct FfxApiFloatCoords2D){g_up_jitter[0], g_up_jitter[1]};
+    dd.jitterOffset = (struct FfxApiFloatCoords2D){jitter[0], jitter[1]};
     dd.motionVectorScale = (struct FfxApiFloatCoords2D){1, 1};
     dd.renderSize = (struct FfxApiDimensions2D){sw, sh};
     dd.upscaleSize = (struct FfxApiDimensions2D){w, h};
     // FSR's sharpening (0.3) flattened the picture against the game's own (contrast -9 %, a little less red: measured on the co-op route), so it is off;
     // NXRT_VK_FSR_SHARP=<0..100> gives it back at that percentage
     { const char *sh = getenv("NXRT_VK_FSR_SHARP"); dd.enableSharpening = sh && atoi(sh) > 0; dd.sharpness = sh ? (float)atoi(sh) / 100.0f : 0.0f; }
-    dd.frameTimeDelta = u->last_ns ? (float)((now - u->last_ns) / 1e6) : 16.7f;
+    dd.frameTimeDelta = history && u->last_ns ? (float)((now - u->last_ns) / 1e6) : 16.7f;
     if (dd.frameTimeDelta <= 0 || dd.frameTimeDelta > 200) dd.frameTimeDelta = 16.7f;
     dd.preExposure = 1.0f;
     dd.reset = !history;
@@ -469,6 +471,14 @@ static int fsr_view_upscale(int v, vkt_image *source, int32_t sx0, int32_t sy0, 
     ffxReturnCode_t r = g_fsr.dispatch(&u->ctx, &dd.header);
     if (r != FFX_API_RETURN_OK) { VKRED("upscale fsr: dispatch failed (%d): the game's own enlargement from now on", (int)r); g_fsr.state = -1; return 0; }
     }
+    if (!previous) {
+        static unsigned resumed[2];
+        if (resumed[v]++ < 12)
+            VKLOG("upscale %s: view %d started with fresh history at frame %llu (%ux%u -> %ux%u)",
+                  dlss ? "dlss" : "fsr", v, (unsigned long long)g_up_frame, sw, sh, w, h);
+    }
+    view->rendered = 1;
+    vk_checkpoint(cb, 'c', "upscale: result", w, h, 1, 0);
     // the result into the view's viewport
     vk_image_barrier(cb, u->img[UP_OUT], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                      VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);

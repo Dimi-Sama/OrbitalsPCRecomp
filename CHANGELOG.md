@@ -2,6 +2,31 @@
 
 The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
+## v0.2.1 — 2026-12-23
+
+A maintenance update for v0.2.0: a fix for a freeze of the picture, a faster installation, and fixes for the first reports after the release. **An installation of v0.2.0 compiles only the files that changed** (81 of 1,030; 3 min 25 s on an i7-14650HX with the tools already downloaded); one from v0.1.7.x still recompiles once.
+
+**Faster installation.** On an i7-14650HX laptop with 32 GB (Clang, no shaders, one run per scenario), the game code of 1.0.5 now builds in **9 min 32 s** with 16 compilers. v0.2.0 took 28 min 23 s with 8 compilers and was not measured with 16; an earlier build of v0.2.1 took 21 min 22 s with 8 and 14 min 03 s with 16. What changed:
+- On Windows, setup downloads a faster Clang (23.1.8, from llvm-mingw, about 90 MB of its archive, checked against a pinned SHA-256) that compiles the game's files; Zig still links them, and compiles them as before if the download fails.
+- The translation of the game to C is spread over several processes, and the files are compiled while the others are still being written (`SWR_PIPELINE_COMPILE=0` turns that off).
+- LLVM's SLP vectorizer and the debugging records are off for the game code.
+- The number of compilers follows the free RAM during the whole build.
+
+The same two-player scene runs at 63.8 FPS with the new game code and 63.7 FPS with the previous one (three runs each, RTX 5070 Laptop, 540p, unlimited). On Linux and the Steam Deck the faster Clang is not used, and the other changes were not measured there. Shader preparation reads the archives through an index and keeps its translators alive; their number follows your free RAM and the processors the process may use. Earlier measurements: [docs/GENERATION_PARALLELE_021.md](docs/GENERATION_PARALLELE_021.md), [docs/BENCH_INSTALLATION_021.md](docs/BENCH_INSTALLATION_021.md), [docs/MIGRATION_0175_021.md](docs/MIGRATION_0175_021.md).
+
+**Fixes.**
+- **The picture froze while the sound went on** ([#83](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/83)). The game waits for a lock by reading a word of memory again and again. The compilers read it once and then spun for ever on that value, so a lock released a moment later was never seen. It depended on timing, on every platform and with every compiler. The report's log and a freeze reproduced here have a thread stuck in the same function. Every loop of the game that only waits on memory now reads it again on each turn.
+- The title screen no longer offers **Optimize now** by itself ([#79](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/79)): it proposed a full recompilation again and again. Optimizing stays available in Tools. The discovery data is also kept when a compatible module is published or restored.
+- **Black screen at start with accents or non-Latin characters in the path of the caches** ([#80](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/80)): the runtime read the cache paths in the Windows code page instead of UTF-16, so shaders went missing. Not yet confirmed on the reporter's RX 6750 XT.
+- **Quit to desktop** in the F10 panel, with a confirmation, on Windows and Linux ([#78](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/78)).
+- **Python setup failing with "access denied"** while moving the runtime into place, when an antivirus still holds the folder ([#81](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/81)): the move is retried.
+- Ten shaders that failed on NVIDIA Ampere are retried with two isolated fixes, once.
+- FSR temporal and DLSS restart their history per view after an interruption and when the split-screen boundary moves.
+- FSR temporal and DLSS could read the depth buffer of a split screen that had just ended, after its memory was freed. This is a possible cause of the GPU crash of [#82](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/82); **that crash is not confirmed fixed.** A crash report now also names the upscaling passes.
+- **Very slow recompilation when little RAM is free at the start** ([#84](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/84)): the number of compilers was fixed once, from the RAM free when the installation began. It now follows the free RAM during the whole build, and the installation screen says when low memory is the limit. This is the likely cause of that report, not a confirmed one.
+
+[Known issues](KNOWN_ISSUES.md)
+
 ## v0.2.0 — 2026-12-18
 
 The big update after v0.1.7: LAN co-op, a faster translation of the game's graphics, recompiled game code that builds quicker, controllers that follow the pad you hold, and experimental temporal upscaling and frame generation. **The game code has to be recompiled once** (Liftoff offers it; saves, settings and shader caches are kept). It supports game update 1.0.5 only. The release candidates that led here are listed below it.
