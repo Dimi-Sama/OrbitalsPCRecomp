@@ -10,6 +10,7 @@
 #include "../host/nvn_present_history.h"
 #include "present_vert.h"
 #include "vk_fsrfg.h"
+#include "vk_pace.h"
 #include "vk_fgn.h"
 #include "present_frag.h"
 #include "fps_glyphs.h"
@@ -45,7 +46,7 @@ static struct {
     const void *native;
     uint64_t frame_number, native_start;
     struct { uint64_t n; double t; const void *native; NvnFrameInfo frame; } tring[TRING];
-    double st_iv[STAT_N]; int st_n; uint64_t st_t0, last_t, acq_ns, src_frames, pattern_frames;
+    double st_iv[STAT_N], st_delay[STAT_N]; int st_nd; uint64_t held_ns; int st_n; uint64_t st_t0, last_t, acq_ns, src_frames, pattern_frames;
     // capture
     _Atomic int cap_want; int cap_ok, cap_w, cap_h; VkBuffer cap_buf; vk_alloc cap_mem; size_t cap_size; HANDLE cap_ev; uint32_t *cap_px;
     int upscale; float sharpness;
@@ -361,7 +362,12 @@ static void stats(uint64_t now) {
           "%llu game frames, %llu test pattern", (unsigned long long)atomic_load(&g_p.count), (unsigned long long)atomic_load(&g_p.dropped), STAT_N / secs,
           v[STAT_N / 2], v[STAT_N * 95 / 100], v[STAT_N * 99 / 100], v[STAT_N - 1], g_p.acq_ns / 1e6 / STAT_N, g_p.ext.width, g_p.ext.height,
           (unsigned long long)g_p.src_frames, (unsigned long long)g_p.pattern_frames);
-    g_p.st_n = 0; g_p.acq_ns = 0;
+    if (g_p.st_nd) {
+        double *d = g_p.st_delay; int k = g_p.st_nd; qsort(d, k, sizeof *d, dcmp);
+        VKLOG("present delay: from the game's present to the display p50 %.1f / p95 %.1f / max %.1f ms; of it %.1f ms a frame waiting for its slot",
+              d[k / 2], d[k * 95 / 100], d[k - 1], g_p.held_ns / 1e6 / STAT_N);
+    }
+    g_p.st_n = 0; g_p.acq_ns = 0; g_p.st_nd = 0; g_p.held_ns = 0;
 }
 
 static uint64_t guest_tick(void) {
@@ -870,7 +876,9 @@ static unsigned __stdcall present_main(void *arg) {
             VKLOG("startup screen shown for %.1f s (%d presents, first after %.2f s)", first ? (double)(now_ns() - first) / 1e9 : 0.0, n, first ? (double)(first - t0) / 1e9 : -1.0);
         } else VKRED("the startup screen could not be made");
     }
-    uint64_t last_present = 0;   // the next present slot (period pacing)
+    vk_pace pace = {0};
+    const char *pe = getenv("NXRT_VK_PACE_TRIM"); const int pace_trim = !pe || atoi(pe);   // 0: a delay left by a hitch stays (before v0.2.2)
+    if (!pace_trim) VKLOG("present: the delay a hitch leaves is kept (NXRT_VK_PACE_TRIM=0)");
     for (;;) {
         AcquireSRWLockExclusive(&g_p.lk);
         while (g_p.read == g_p.in && !atomic_load(&g_p.stop)) SleepConditionVariableSRW(&g_p.cv, &g_p.lk, 100, 0);
@@ -890,9 +898,13 @@ static unsigned __stdcall present_main(void *arg) {
         // ahead is held to the period on any display rate (FIFO then shows it at the next vsync); late frames go at once and the cadence restarts from them
         if (it.period > 0) {
             uint64_t per = (uint64_t)(it.period * 1e9), now = now_ns();
-            if (!last_present || now > last_present + 2 * per) last_present = now;
-            else { sleep_until(last_present - 500000); }
-            last_present += per;
+            uint64_t slot = pace_slot(&pace, per, now), ready = now;
+            if (slot) {
+                if (slot > now && it.wait_value && !vks_wait(it.wait_value, 0)) { vks_wait(it.wait_value, slot - now); ready = now_ns(); }
+                sleep_until(slot - 500000);
+                uint64_t t = now_ns(); if (t > ready) g_p.held_ns += t - ready;
+            }
+            pace_done(&pace, per, ready, pace_trim);
         }
         // Wait outside both the present queue lock and the Vulkan queue lock.
         // The LAN front end can release this even when guest threads are parked.
@@ -904,6 +916,7 @@ static unsigned __stdcall present_main(void *arg) {
         uint64_t now = now_ns();
         atomic_fetch_add(&g_p.count, 1); atomic_fetch_add(&g_vk.presents, 1);
         if (story_load) lan_after_present(story_load);
+        if (it.submitted_tick && g_p.st_nd < STAT_N) g_p.st_delay[g_p.st_nd++] = (double)(guest_tick() - it.submitted_tick) * 32e-6;   // 31.25 MHz
         stats(now);
         finish_item(n, &it, 0);
     }

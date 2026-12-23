@@ -4,6 +4,7 @@ The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
 ## Unreleased
 
+- **Less delay between the controller and the picture after a hitch.** When a frame came late, the next ones could keep waiting for their turn on screen until the next hitch. On an RTX 5070 Laptop at 30 FPS this wait stayed at about 29 ms for over a minute; it now goes away in about a second. Scenes without this leftover wait are unchanged, and the game's own delay at 30 FPS remains. The log now has a `present delay` line; `NXRT_VK_PACE_TRIM=0` brings the old behaviour back.
 - **Setup checks the game's memory addresses before compiling** ([#85](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/85)): on a PC where Windows cannot reserve them, the installation stops at the start and names what is in the way, instead of failing at the first Play. The game's own error gives the same details. This does not make the game start on such a PC. No recompilation is needed for the new runtime.
 - A NUP refused because its update does not match the base game now says which title IDs it holds, and whether the update is marked standalone ([#86](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/86)). The rule itself has not changed.
 
