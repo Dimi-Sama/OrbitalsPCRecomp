@@ -16,7 +16,7 @@ Co-op space adventure, split screen, controllers, the game's own rendering — r
 
 Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
 
-**v0.2.1.** Faster installation (the game code builds in about 21 minutes instead of 28 on an i7-14650HX with 8 compiler jobs, 14 minutes with 16), no more automatic "Optimize now" card, a Quit to desktop action in F10, and fixes for the first v0.2.0 reports. A game built by v0.2.0 is reused. [Release notes](docs/RELEASE_NOTES_v0.2.1.md) · [Changelog](CHANGELOG.md#v021--2026-12-22)
+**v0.2.1.** Fixes a freeze where the picture stopped while the sound went on (#83). Faster installation on Windows (the game code builds in about 9 min 30 s on an i7-14650HX with 16 compilers), no more automatic "Optimize now" card, a Quit to desktop action in F10, and fixes for the first v0.2.0 reports. On Windows, an installation of v0.2.0 compiles only the files that changed (a few minutes). [Release notes](docs/RELEASE_NOTES_v0.2.1.md) · [Changelog](CHANGELOG.md#v021--2026-12-23)
 
 **v0.2.0.** Faster co-op on PC and Steam Deck, experimental LAN co-op, automatic controller prompts, and experimental FSR / DLSS upscaling with frame generation. [What's new](#whats-new-in-020) · [Benchmarks](#performance-benchmarks) · [Changelog](CHANGELOG.md#v020--2026-12-18)
 
