@@ -15,6 +15,8 @@ A maintenance update for v0.2.0: a faster installation, and fixes for the first 
 - **Python setup failing with "access denied"** while moving the runtime into place, when an antivirus still holds the folder ([#81](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/81)): the move is retried.
 - Ten shaders that failed on NVIDIA Ampere are retried with two isolated fixes, once.
 - FSR temporal and DLSS restart their history per view after an interruption and when the split-screen boundary moves.
+- FSR temporal and DLSS could read the depth buffer of a split screen that had just ended, after its memory was freed. This is a possible cause of the GPU crash of [#82](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/82); **neither that crash nor the hangs of [#83](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/83) are confirmed fixed.** A crash report now also names the upscaling passes.
+- The installation screen says when low free memory, and not the processor, limits the number of compilers running at once ([#84](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/84)). The slow build of that report is not explained yet.
 
 [Known issues](KNOWN_ISSUES.md)
 
