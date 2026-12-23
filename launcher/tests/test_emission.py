@@ -94,6 +94,20 @@ class EmissionTests(unittest.TestCase):
                              (cache, True, 'g', {'driver_sha256': 'y'}), (None, True, 'g', {'driver_sha256': 'z'})):
                     self.assertEqual(sw.installed_objects(*args), (None, None))
 
+    @unittest.skipUnless(sw.os.name == 'nt', 'Windows only')
+    def test_the_faster_clang_uses_its_own_headers_or_is_left_out(self):
+        with tempfile.TemporaryDirectory() as temp:
+            clang = Path(temp) / 'clang-23.1.8/bin/clang.exe'
+            clang.parent.mkdir(parents=True)
+            zig = Path(temp) / 'zig-0/zig.exe'
+            zig.parent.mkdir()
+            zig.touch()
+            clang.touch()                                       # damaged: it can't start
+            self.assertIsNone(sw.fast_clang(str(zig)))
+            with patch.object(sw, '_clang_works', return_value=True):
+                command = sw.fast_clang_command([str(zig), '-O2', '-c', 'a.c'], str(zig))
+            self.assertIn('--sysroot=' + str(clang.parent.parent), command)
+
     def wait_heads(self, *words):
         start = 0x8000000
         prog = SimpleNamespace(word=lambda a: words[(a - start) // 4],

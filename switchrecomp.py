@@ -21,7 +21,7 @@ Output (next to the executable):
 
 LEGAL: does not include or download games, keys or firmware. Use your own copy.
 """
-import argparse, heapq, os, sys, shlex, shutil, subprocess, threading, time, hashlib, filecmp, re, struct, tempfile
+import argparse, heapq, os, sys, shlex, shutil, subprocess, threading, time, hashlib, filecmp, re, struct, tempfile, functools
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from types import SimpleNamespace
 from contextlib import contextmanager
@@ -129,12 +129,27 @@ def fast_clang(cc):
     if os.name != 'nt' or not is_zig(cc) or os.environ.get('SWR_FAST_CLANG') == '0':
         return None
     path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(shutil.which(cc) or cc))), 'clang-23.1.8', 'bin', 'clang.exe')
-    return path if os.path.isfile(path) else None
+    return path if os.path.isfile(path) and _clang_works(path) else None
+
+
+@functools.lru_cache(maxsize=None)
+def _clang_works(clang):
+    """one that can't start here, or can't find its headers, must not stop the installation: zig compiles the units then"""
+    try:
+        return not subprocess.run([*fast_clang_driver(clang), '-fsyntax-only', '-x', 'c', '-'], input=b'#include <string.h>\n#include <math.h>\n',
+                                  capture_output=True, timeout=60, creationflags=subprocess.CREATE_NO_WINDOW).returncode
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def fast_clang_driver(clang):
+    # Its own headers: with a MinGW GCC on the PATH (the installer puts the kit's there) it would look for them in GCC's folder
+    return [clang, '-target', 'x86_64-w64-mingw32', '--sysroot=' + os.path.dirname(os.path.dirname(clang))]
 
 
 def fast_clang_command(cmd, cc):
     clang = fast_clang(cc) if '-c' in cmd else None
-    return [clang, '-target', 'x86_64-w64-mingw32', *cmd[1:]] if clang else None
+    return [*fast_clang_driver(clang), *cmd[1:]] if clang else None
 
 
 # `zig cc -c` starts zig a second time as Clang (-cc1), writes the object to its own cache and copies it out. The commands of a build
@@ -614,7 +629,7 @@ def _object_cache_context(cc, flags, compiler):
     source = b'#include "module_abi.h"\n#include "cpu_helpers.c"\n'
     query = [*flags, '-E', '-P', '-x', 'c', '-']
     if compiler.get('units'):
-        headers = subprocess.check_output([fast_clang(cc), '-target', 'x86_64-w64-mingw32', *query], stderr=subprocess.STDOUT, timeout=30,
+        headers = subprocess.check_output([*fast_clang_driver(fast_clang(cc)), *query], stderr=subprocess.STDOUT, timeout=30,
                                           creationflags=subprocess.CREATE_NO_WINDOW, input=source)
     else:
         headers = compiler_output(cc, *query, input=source)
