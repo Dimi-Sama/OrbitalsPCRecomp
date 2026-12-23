@@ -59,7 +59,12 @@ class EmissionTests(unittest.TestCase):
                         compiler={'driver': 'zig-cc'}, compiler_environment='current', hints=[1])
         legacy = expected | dict(options=opts | dict(recipe=old, compile=[
             f for f in opts['compile'] if f != '-g0']), compiler_environment='old')
-        with patch.object(sw, 'object_cache_context', return_value='old') as context:
+        # a kit just unpacked: no zig.exe, so the caller hands over the module's own key and nothing may be run
+        with patch.object(sw, 'object_cache_context', side_effect=FileNotFoundError):
+            fresh = expected | dict(compiler_environment='old')
+            self.assertTrue(sw.compatible_inputs(legacy, fresh, 'missing/zig.exe'))
+            self.assertFalse(sw.compatible_inputs(legacy | dict(hints=[2]), fresh, 'missing/zig.exe'))
+        with patch.object(sw, 'object_cache_context', return_value='old') as context, patch.object(sw.os.path, 'isfile', return_value=True):
             self.assertTrue(sw.compatible_inputs(legacy, expected, 'zig.exe'))
             self.assertNotIn('-g0', context.call_args.args[1])
             self.assertIn('-g0', expected['options']['compile'])

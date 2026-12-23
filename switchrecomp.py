@@ -581,7 +581,8 @@ def compatible_inputs(saved, expected, cc):
         flags = list(options['compile'])
         flags.remove('-g0')
         previous['options']['compile'] = flags
-        if expected['compiler_environment'] is not None:
+        # A kit just unpacked has no compiler yet: the caller then passes the module's own key, made with the old options already.
+        if expected['compiler_environment'] is not None and os.path.isfile(str(cc)):
             # Recompute the old header/toolchain key with the old options.
             previous['compiler_environment'] = object_cache_context(
                 str(cc), [RT if f == '<runtime>' else f for f in flags], expected['compiler'])
