@@ -304,9 +304,13 @@ def recover(root):
         except (OSError, ValueError) as error:
             raise KitUpdateError(f"{root / WORK / 'plan.json'} cannot be read.") from error
         if plan is None:
-            if (root / WORK / "aside").is_dir() and not (root / WORK / "new").exists():
-                forget(root)     # a finished update left a program that was still in use
-            return False         # else downloaded, not installed yet
+            for folder in ("old", "aside"):     # a finished update left a program that was still in use
+                shutil.rmtree(root / WORK / folder, ignore_errors=True)
+            try:
+                (root / WORK).rmdir()
+            except OSError:
+                pass                            # downloaded, not installed yet
+            return False
         undo = plan.get("state") == "applying"
         if undo:
             roll_back(root, plan)
