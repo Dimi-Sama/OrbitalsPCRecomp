@@ -202,7 +202,8 @@ int plat_identity_early(void){
   DWORD error=GetLastError(); int high=identity_reserve_high();
   if(high && identity_module_high()){ g_as_base=AS_HIGH; g_identity_mem=1; return 1; }
   char tries[16]; DWORD n=GetEnvironmentVariableA("SWR_IDMEM_TRY",tries,sizeof tries); int t= n? atoi(tries) : 0;
-  if(t>=16){ char used[1200]; identity_blockers(used,sizeof used);
+  if(t>=16){ char used[1200]; if(high) VirtualFree((void*)0x7FFF0000ull,0,MEM_RELEASE);   /* ours is not in the way */
+    identity_blockers(used,sizeof used);
     fatal("Could not reserve the game's addresses (below %llu GB) after %d tries (Windows error %lu).\n%s%s",(unsigned long long)(AS_SIZE>>30),t,error,
       high? "The game code has to be compiled for other addresses on this PC: start Liftoff again and choose Update and play.\n" : "",used); }
   snprintf(tries,sizeof tries,"%d",t+1); SetEnvironmentVariableA("SWR_IDMEM_TRY",tries);
