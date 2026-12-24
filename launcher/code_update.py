@@ -22,6 +22,8 @@ CONTRACT_CHANGE = ("This version fixes the game code that could freeze the pictu
 PARTIAL = "Game code update (a few minutes)"
 PARTIAL_CHANGE = ("This version fixes the game code that could freeze the picture while the sound went on. Only the parts that changed "
                   "are compiled again.")
+LAYOUT_CHANGE = ("Windows does not give the game its usual memory addresses on this PC, so it could not start. The game code has to be "
+                 "compiled for other addresses, once.")
 KEPT = "Saves, settings and shader caches are kept, and the current game code stays until the new one passes its checks."
 
 
@@ -29,7 +31,12 @@ def partial(game):
     """Whether a recompilation can keep most of the installed module's objects (switchrecomp.reusable_objects)."""
     import switchrecomp as sw
     saved = build.read_manifest(game.root / core.MODULE)
-    return bool(saved and sw.reusable_objects(saved, game.root / "Orbitals_build/objects-v1"))
+    return bool(saved and not needs_other_layout(saved) and sw.reusable_objects(saved, game.root / "Orbitals_build/objects-v1"))
+
+
+def needs_other_layout(saved):
+    """Whether the module was compiled for addresses this PC does not give the game (#85)."""
+    return bool(saved) and "code_base" not in saved["inputs"] and core.needs_high_layout()
 
 
 def title(game, choice):
@@ -41,6 +48,8 @@ def recompile_reason(game):
     if partial(game):
         return PARTIAL_CHANGE
     saved = build.read_manifest(game.root / core.MODULE)
+    if saved and needs_other_layout(saved):
+        return LAYOUT_CHANGE
     recipe = build.functions_hash({"module_cflags", "module_ldflags", "extra_cflags", "compile_all", "link_module", "gen_module"})
     if saved and (saved["inputs"].get("contract") not in (None, build.runtime_contract())
                   or saved["inputs"].get("options", {}).get("recipe") not in (None, recipe)):
@@ -72,7 +81,7 @@ def kit_differs(game):
     if release and core.version_tuple(release) > core.version_tuple(core.VERSION):
         return False
     runtime = available_runtime()
-    return (core.outdated_release(game) or (runtime.is_file() and
+    return (core.outdated_release(game) or needs_other_layout(build.read_manifest(game.root / core.MODULE)) or (runtime.is_file() and
             build.marker_value(runtime, build.RUNTIME_MARKER) is not None
             and (release is not None or build.marker_value(game.exe, build.RUNTIME_MARKER) is not None)
             and (build.file_hash(runtime) != build.file_hash(game.exe) or tools_differ(game))))
@@ -94,7 +103,7 @@ def plan(game, source=None):
         return READY
     module = game.root / core.MODULE
     saved = build.read_manifest(module)
-    if not saved:
+    if not saved or needs_other_layout(saved):
         return RECOMPILE
     contract = build.runtime_contract()
     runtime = available_runtime()

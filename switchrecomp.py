@@ -469,6 +469,20 @@ def bundled_hints_path(main_build_id_hex):
     return os.path.join(BUNDLED_HINTS, 'main-%s.hints' % main_build_id_hex)
 
 
+# ---- The high layout (#85): some PCs (Windows 11 26H2) give a program nothing below 2 GB, where the game is usually compiled to run ----
+# SWR_CODE_LAYOUT=high compiles it for 0x80000000. Everything kept in files (hints, discovered functions, a module's inputs) holds the
+# addresses of the usual layout, so that they serve both. nxloader.py itself is part of the module contract and stays as it is.
+LOW_CODE, HIGH_CODE = nxloader.CODE_BASE, 0x80000000
+
+
+def code_shift():
+    return nxloader.CODE_BASE - LOW_CODE
+
+
+def shifted(entries):
+    return [entry + code_shift() for entry in entries]
+
+
 def bundled_hints(mods):
     """The kit's list for the executable in mods (nothing when the kit has none for that build)."""
     for m in mods:
@@ -536,16 +550,16 @@ def prepare_analysis(recorded, mods, cache_path, say):
     if found is None:
         t0 = time.time()
         say('Looking for functions the analysis misses...')
-        prog = DiscoveryProgram(mods, recorded)
+        prog = DiscoveryProgram(mods, shifted(recorded))
         prog.analyze(say)
-        found = discover_entries(prog, mods)
+        found = [entry - code_shift() for entry in discover_entries(prog, mods)]
         write_discovered(cache_path, key, found)
         say('Discovered functions: %d (%.0fs)' % (len(found), time.time() - t0))
     else:
         say('Discovered functions: %d (cached)' % len(found))
     hints = sorted(set(recorded) | set(found))
     if prog is not None:
-        prog.restart(hints)
+        prog.restart(shifted(hints))
     return hints, prog
 
 
@@ -580,7 +594,7 @@ def write_discovered(path, key, entries):
 
 def generation_environment():
     flags = [name for name in ('SWR_A64_NO_INLINE_SIMD', 'SWR_NO_BUILTIN_PATCHES', 'SWR_NO_HOST_ROUTINES', 'SWR_NO_FUSED_FLAGS') if os.environ.get(name)]
-    return {'generation_flags': flags} if flags else {}
+    return ({'generation_flags': flags} if flags else {}) | ({'code_base': nxloader.CODE_BASE} if code_shift() else {})
 
 
 def generation_inputs(source, title, chunk, interp_only, hints, romfs=None):
@@ -660,6 +674,8 @@ def module_compiler_environment(cc, opt, target_win, flags, compiler):
 def compatible_inputs(saved, expected):
     """Whether a module built from `saved` still serves where `expected` would be built now: equal inputs, or the same ones with or without
     the faster Clang (fast_clang), whose key can't be made again once it is absent or changed. The module was verified with it."""
+    if 'code_base' not in expected:   # a module of the high layout runs on every PC, the usual one only where Windows gives its addresses
+        saved = {name: value for name, value in saved.items() if name != 'code_base'}
     if saved == expected:
         return True
     was, now = saved.get('compiler'), expected['compiler']
@@ -698,7 +714,8 @@ def installed_objects(cache, target_win, game, compiler):
         return None, None
     saved = module_build.read_manifest(Path(cache).parent.parent / ('Orbitals_code.dll' if target_win else 'Orbitals_code.so'))
     key = reusable_objects(saved, cache) if saved else None
-    if (not key or saved['inputs'].get('game') != game or saved['inputs']['options'].get('target') != ('win64' if target_win else 'linux')
+    if (not key or saved['inputs'].get('code_base', LOW_CODE) != nxloader.CODE_BASE
+            or saved['inputs'].get('game') != game or saved['inputs']['options'].get('target') != ('win64' if target_win else 'linux')
             or saved['inputs']['compiler'].get('driver_sha256') != compiler.get('driver_sha256')):
         return None, None
     return key, saved['inputs']['hints']
@@ -1180,6 +1197,8 @@ def main():
     ap.add_argument('-q', '--quiet', action='store_true')
     a = ap.parse_args()
     a.jobs = compile_jobs(a.jobs)
+    if os.environ.get('SWR_CODE_LAYOUT') == 'high':
+        nxloader.CODE_BASE = HIGH_CODE
     say = (lambda m: None) if a.quiet else (lambda m: print(m, flush=True))
     target_win = a.target == 'win64' or (a.target == 'auto' and sys.platform.startswith('win'))
     backend = a.backend if a.backend != 'auto' else ('win32' if target_win else 'x11')
@@ -1260,7 +1279,7 @@ def main():
         hints, prog = prepare_analysis(hints, mods, base + '.discovered', say)
     inputs = generation_inputs(a.input, title, a.chunk, a.interp_only, hints, romfs)
     if prog is None:
-        prog = codegen.Program(mods, hints)
+        prog = codegen.Program(mods, shifted(hints))
     if a.interp_only:
         prog.funcs = {}; prog.extra_entries = set()
     else:

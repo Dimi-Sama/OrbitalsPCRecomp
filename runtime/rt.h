@@ -102,7 +102,12 @@ void fatal(const char* fmt, ...);
 
 /* ======================================================= address space */
 #define AS_SIZE        0x2000000000ull
-#define AS_BASE        0x08000000ull
+/* The game's first address. A module compiled for the high layout (nxloader.CODE_BASE 0x80000000, #85) also runs where Windows
+   gives nothing below 2 GB: g_as_base is then AS_HIGH. The usual module starts at AS_LOW. */
+#define AS_LOW         0x08000000ull
+#define AS_HIGH        0x80000000ull
+extern u64 g_as_base;
+#define AS_BASE        g_as_base
 #define HEAP_BASE      0x100000000ull
 /* Switch 2 games get a 12 GB heap region (they ask for ~9 GB at boot); the alias region then starts 4 GB higher and
    ends where it did, so the stack and TLS don't move */

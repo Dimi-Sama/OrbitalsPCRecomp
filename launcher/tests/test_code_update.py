@@ -183,6 +183,21 @@ class CodeUpdateTest(unittest.TestCase):
         with patch.dict(os.environ, {"SWR_A64_NO_INLINE_SIMD": "1"}):
             self.assertEqual(update.plan(self.game), update.RECOMPILE)
 
+    def test_a_pc_without_the_usual_addresses_compiles_once_for_the_others(self):
+        self.stamp()
+        update.apply(self.game, update.FAST)
+        with patch.object(core, "outdated_release", return_value=None):
+            self.assertFalse(update.kit_differs(self.game))
+            with patch.object(core, "needs_high_layout", return_value=True):
+                self.assertTrue(update.kit_differs(self.game))
+        with patch.object(core, "needs_high_layout", return_value=True):
+            self.assertEqual(update.plan(self.game), update.RECOMPILE)
+            self.assertEqual(update.recompile_reason(self.game), update.LAYOUT_CHANGE)
+            self.stamp(code_base=sw.HIGH_CODE)
+            self.assertFalse(update.needs_other_layout(build.read_manifest(self.module)))
+            self.assertNotEqual(update.plan(self.game), update.RECOMPILE)
+        self.assertNotEqual(update.plan(self.game), update.RECOMPILE)     # and it stays when the addresses are back
+
     def test_changed_module_is_refused_before_any_file_is_replaced(self):
         self.stamp()
         old = self.game.exe.read_bytes()

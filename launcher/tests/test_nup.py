@@ -689,7 +689,7 @@ class StagedInstallTest(unittest.TestCase):
         answers = [core.subprocess.CompletedProcess([], code, core.MEMORY_CHECK + "\n" + text, "") for code, text in results]
         with patch.object(core.subprocess, "run", side_effect=answers) as run:
             try:
-                core.windows_memory_preflight(runtime)
+                return core.windows_memory_preflight(runtime)
             finally:
                 self.tries = run.call_count
 
@@ -701,6 +701,13 @@ class StagedInstallTest(unittest.TestCase):
         self.assertEqual(self.tries, core.MEMORY_CHECK_TRIES)
         self.memory_check([blocked, (0, "ok\n")])     # a later process gets the range, as when the game starts
         self.assertEqual(self.tries, 2)
+
+    @unittest.skipUnless(core.WINDOWS, "Windows installation preflight")
+    def test_the_other_addresses_are_chosen_only_when_the_usual_ones_never_come(self):
+        high = (1, "blocked 487\nhigh ok\n")
+        self.assertEqual(self.memory_check([high] * core.MEMORY_CHECK_TRIES), "high")
+        self.assertEqual(self.memory_check([(1, "blocked 487\n"), high] + [(1, "blocked 487\n")] * (core.MEMORY_CHECK_TRIES - 2)), "high")
+        self.assertEqual(self.memory_check([high, (0, "ok\n")]), "low")
 
     @unittest.skipUnless(core.WINDOWS, "Windows installation preflight")
     def test_memory_check_never_judges_an_older_or_failing_runtime(self):

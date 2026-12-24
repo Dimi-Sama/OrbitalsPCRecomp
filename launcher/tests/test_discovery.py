@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import switchrecomp  # noqa: E402
@@ -68,6 +69,43 @@ class DiscoveryTest(unittest.TestCase):
         self.assertIsNone(f.aset)
         self.assertFalse(hasattr(mod, "_st"))
         self.assertEqual((mod._words, f.addrs, f.leaders), ([ADD, RET], [0, 4], {0}))
+
+    def test_the_high_layout_keeps_the_usual_addresses_in_files(self):
+        low, high = switchrecomp.LOW_CODE, switchrecomp.HIGH_CODE
+        words = [ADD, RET, NOP, ADD, RET, PACIASP, RET]
+        seen = []
+
+        class Program:
+            def __init__(self, mods, hints):
+                seen.append(sorted(hints))
+                self.funcs = {}
+
+            def analyze(self, say):
+                base = switchrecomp.nxloader.CODE_BASE
+                self.funcs = program((base, base + 4)).funcs
+
+            def restart(self, hints):
+                seen.append(sorted(hints))
+
+        results = []
+        for base in (low, high):
+            with (tempfile.TemporaryDirectory() as tmp, patch.object(switchrecomp.nxloader, "CODE_BASE", base),
+                  patch.object(switchrecomp, "DiscoveryProgram", Program), patch.object(switchrecomp, "bundled_hints", return_value=[])):
+                path = Path(tmp) / "Orbitals.discovered"
+                hints, _ = switchrecomp.prepare_analysis([low + 4], [module(words, base)], str(path), lambda text: None)
+                results.append((hints, path.read_text()))
+                self.assertEqual(seen[-2:], [[base + 4], [h - low + base for h in hints]])
+                self.assertEqual(switchrecomp.generation_environment(), {} if base == low else {"code_base": high})
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(results[0][0], [low + 4, low + 12, low + 20])
+
+    def test_a_module_of_the_high_layout_serves_every_pc(self):
+        usual = {"compiler": {"driver": "gcc"}, "hints": [1]}
+        high = usual | {"code_base": switchrecomp.HIGH_CODE}
+        self.assertTrue(switchrecomp.compatible_inputs(high, usual))
+        self.assertTrue(switchrecomp.compatible_inputs(high, high))
+        self.assertFalse(switchrecomp.compatible_inputs(usual, high))
+        self.assertFalse(switchrecomp.compatible_inputs(high | {"hints": []}, usual))
 
     def test_the_cache_belongs_to_one_executable(self):
         mods = [module([RET])]

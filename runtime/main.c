@@ -80,9 +80,12 @@ static void rt_note_hint(u64 pc){
 done:
   pm_unlock(&g_hint_lock); }
 
+/* the files hold the addresses of the usual layout, whatever layout this module was compiled for */
+static u64 hints_shift(void){ return g_mod && g_mod->nmods? g_mod->mods[0].base-AS_LOW : 0; }
+
 void save_hints(void){
   if(!g_hints_dirty) return; FILE* f=fopen(g_hints_path,"w"); if(!f) return;
-  pm_lock(&g_hint_lock); for(int i=0;i<g_nhints;i++) fprintf(f,"%llx\n",(unsigned long long)g_hints[i]); g_hints_dirty=0; pm_unlock(&g_hint_lock); fclose(f); }
+  pm_lock(&g_hint_lock); for(int i=0;i<g_nhints;i++) fprintf(f,"%llx\n",(unsigned long long)(g_hints[i]-hints_shift())); g_hints_dirty=0; pm_unlock(&g_hint_lock); fclose(f); }
 
 static void load_hints(void){
   if(g_code_hi>g_code_lo) g_hint_bitmap=calloc((size_t)((g_code_hi-g_code_lo+31)/32),sizeof *g_hint_bitmap);
@@ -92,6 +95,7 @@ static void load_hints(void){
   while(fgets(line,sizeof line,f)){
     u64 pc=strtoull(line,NULL,16);
     if(!pc) continue;
+    pc+=hints_shift();
     if(!append_hint(pc)) break;
     u8 bit=0;
     _Atomic u8* slot=hint_slot(pc,&bit);
