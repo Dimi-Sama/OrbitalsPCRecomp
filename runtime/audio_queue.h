@@ -21,11 +21,13 @@ typedef struct {
   unsigned reserve,prime;   /* adaptive reserve and start threshold, frames (4800/2400 by default) */
   uint64_t skipped;         /* digital silence dropped above twice the reserve */
   uint64_t underrun_frames, producer_waits;
+  double floor;             /* the slowest playback while the producer is late */
+  int rebuffer;             /* once empty and faded out, wait for the start threshold again instead of playing crumbs */
 } SwrAudioQueue;
 
 static int swr_aq_init(SwrAudioQueue* q,unsigned capacity){
   memset(q,0,sizeof *q); q->pcm=calloc((size_t)capacity*2,sizeof(float));
-  q->capacity=q->pcm?capacity:0; q->rate=1; q->reserve=4800; q->prime=2400; return q->pcm!=NULL;
+  q->capacity=q->pcm?capacity:0; q->rate=1; q->reserve=4800; q->prime=2400; q->floor=.02; return q->pcm!=NULL;
 }
 static void swr_aq_free(SwrAudioQueue* q){ free(q->pcm); memset(q,0,sizeof *q); }
 static unsigned swr_aq_push(SwrAudioQueue* q,const float* pcm,unsigned frames){
@@ -49,7 +51,7 @@ static void swr_aq_render(SwrAudioQueue* q,float* out,unsigned frames,int smooth
      opened): it goes without being heard, real samples are never dropped */
   while(q->count>2*q->reserve && q->pcm[q->head*2]==0 && q->pcm[q->head*2+1]==0){ swr_aq_pop(q); q->skipped++; }
   double target=smooth?(double)q->count/(double)q->reserve:1.0;
-  if(target>1) target=1; if(target<.02) target=.02;
+  if(target>1) target=1; if(target<q->floor) target=q->floor;
   if(smooth && q->count>3*q->reserve){
     double excess=(double)(q->count-3*q->reserve)/(6.0*q->reserve); if(excess>1) excess=1;
     target=1+SWR_AQ_CATCH_UP*excess;
@@ -57,9 +59,10 @@ static void swr_aq_render(SwrAudioQueue* q,float* out,unsigned frames,int smooth
   if(!smooth) q->rate=1;
   for(unsigned i=0;i<frames;i++){
     if(!q->primed){
-      q->waiting++;
+      q->waiting++; if(q->rebuffer && !q->count) q->waiting=0;
       if(q->count && (q->count>=q->prime || q->waiting>=q->prime)){
-        swr_aq_pop(q); q->primed=1; q->envelope=1; q->rate=target;
+        int again=q->rebuffer && q->underrun_frames;   /* after a hole: fade in */
+        swr_aq_pop(q); q->primed=1; q->envelope=again?0:1; q->rate=target; q->phase=0;
       } else { out[i*2]=out[i*2+1]=0; continue; }
     }
     if(!q->count){
@@ -68,7 +71,9 @@ static void swr_aq_render(SwrAudioQueue* q,float* out,unsigned frames,int smooth
          and pick that cursor back up after */
       out[i*2]=q->previous[0]*q->envelope;
       out[i*2+1]=q->previous[1]*q->envelope;
-      q->envelope-=1.f/240.f; if(q->envelope<0) q->envelope=0; continue;
+      q->envelope-=1.f/240.f;
+      if(q->envelope<=0){ q->envelope=0; if(q->rebuffer){ q->primed=0; q->waiting=0; } }
+      continue;
     }
     if(q->envelope<1){
       q->envelope+=1.f/240.f; if(q->envelope>1) q->envelope=1;

@@ -830,7 +830,7 @@ static void smx_tick(void){
   extern u64 guest_ns(void); u64 now=guest_ns();
   for(int round=0; round<8; round++){
     float mix[SWR_AUDIO_FRAMES*2];
-    int active=0;
+    int active=0; u32 valid=0;
     pm_lock(&g_smx_lk);
     for(SmxStream* s=g_smx;s;s=s->next) if(s->opened) active=1;
     if(!active){ g_smx_deadline=0; pm_unlock(&g_smx_lk); return; }
@@ -839,7 +839,7 @@ static void smx_tick(void){
     memset(mix,0,sizeof mix);
     for(SmxStream* s=g_smx;s;s=s->next){
       if(!s->opened) continue;
-      smx_pull(s,mix,SWR_AUDIO_FRAMES);
+      u32 got=smx_pull(s,mix,SWR_AUDIO_FRAMES); if(got>valid) valid=got;
       /* the SDK writes when its data event says there is room */
       if(s->data_ev) kevent_signal(s->data_ev);
       if(!s->stat_time || now-s->stat_time>=5000000000ull){
@@ -852,7 +852,8 @@ static void smx_tick(void){
     u64 end=g_smx_deadline+5000000ull;
     g_smx_deadline=end;
     pm_unlock(&g_smx_lk);
-    swr_audio_submit_at(mix,SWR_AUDIO_FRAMES,end);
+    static int old=-1; if(old<0){ const char* v=getenv("SWR_AUDIO_GAP_FILL"); old= v && *v=='0'; }   /* 0: silence in the gaps, as before */
+    swr_audio_submit_part(mix,SWR_AUDIO_FRAMES,old? SWR_AUDIO_FRAMES : valid,end);
   }
 }
 

@@ -248,13 +248,17 @@ void swr_audio_init(void){
 void swr_audio_set_low_latency(int on){
   pm_lock(&queue_lock);
   output_queue.reserve= on? 1440 : 4800; output_queue.prime= on? 960 : 2400;
+  output_queue.floor= on? .9 : .02; output_queue.rebuffer=on;
   pm_unlock(&queue_lock);
 #if defined(_WIN32)
   __atomic_store_n(&host_inflight,on? 8u : (unsigned)HOST_N,__ATOMIC_RELAXED);
 #endif
 }
-void swr_audio_submit_at(const float* samples,unsigned frames,u64 sample_end){
-  if(!frames || frames>SWR_AUDIO_FRAMES || audio_stopping()) return;
+void swr_audio_submit_at(const float* samples,unsigned frames,u64 sample_end){ swr_audio_submit_part(samples,frames,frames,sample_end); }
+/* Only the first `valid` frames hold sound, the producer was late for the others. They are not queued as silence, which cut
+   the sound twice (a crackle): the queue plays its reserve a little slower meanwhile, and fades when that is not enough. */
+void swr_audio_submit_part(const float* samples,unsigned frames,unsigned valid,u64 sample_end){
+  if(!frames || valid>frames || frames>SWR_AUDIO_FRAMES || audio_stopping()) return;
 #if defined(SWR_RECORD_AUDIO)
   /* the recording keeps the original samples on the game/video timeline. only what you hear live gets stretched,
      F7 never encodes the slowed down audio */
@@ -262,11 +266,11 @@ void swr_audio_submit_at(const float* samples,unsigned frames,u64 sample_end){
 #endif
   if(!__atomic_load_n(&worker_running,__ATOMIC_ACQUIRE)){ host_write(samples,frames); return; }
   unsigned done=0;
-  while(done<frames && !audio_stopping()){
+  while(done<valid && !audio_stopping()){
     pm_lock(&queue_lock);
     if(audio_stopping()){ pm_unlock(&queue_lock); break; }
-    unsigned accepted=swr_aq_push(&output_queue,samples+done*2,frames-done); pm_unlock(&queue_lock);
-    done+=accepted; if(done<frames) plat_sleep_ns(1000000);
+    unsigned accepted=swr_aq_push(&output_queue,samples+done*2,valid-done); pm_unlock(&queue_lock);
+    done+=accepted; if(done<valid) plat_sleep_ns(1000000);
   }
 }
 #define NV 4096
