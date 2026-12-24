@@ -102,8 +102,9 @@ Keep the source folder in place for folder-based setups. A NUP setup keeps its
 extracted game data in the installation. Play uses Liftoff's profiles in the frontend's data directory. Button layout, TV resolution,
 and ultrawide overrides apply to the current session. RecompLauncher handles updates. [RecompLauncher setup guide](https://github.com/elripalda/RecompLauncher/blob/main/docs/DEVELOPERS.md#prepare-your-own-setup-step)
 
-**Quiver.** When Quiver applies the kit's play manifest, the first Play opens Liftoff. Set up game update 1.0.5 in Liftoff. Subsequent Play
-starts the selected installation with the session settings from Quiver. If Quiver asks for the
+**Quiver.** When Quiver applies the kit's play manifest, the first Play opens Liftoff. Set up game update 1.0.5 in Liftoff. After that, Quiver's
+**When you press Play** setting decides. **Open the app's own launcher first** (Quiver's default since 4.2.1) opens Liftoff with its own profile settings.
+**Go straight into the app** starts the selected installation with the session settings from Quiver. If Quiver asks for the
 executable, choose `Orbitals-Launcher.bat` on Windows, `Orbitals-Launcher.sh` in the Linux archive or the Linux AppImage. On versions
 of Quiver that launch the entry point directly, such as Quiver 4.0 beta.9, add the launcher as a local program and press Play inside
 Liftoff. [Quiver launch options](https://github.com/tgeorgiadis/quiver-launcher/releases)
