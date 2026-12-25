@@ -23,6 +23,10 @@ settings, unchanged.
   The runtime adjusts the game's `r.SetRes` parser on supported builds. The internal 3D resolution control still applies independently.
   Recompile an older game module with this kit if it still shows 1920×1080 with a higher TV resolution selected. The recompiler
   routes calls to the validated parser through the runtime so the option can take effect.
+- **Handheld resolution** (Low, or Custom with the handheld 3D resolution) sets the same final picture in handheld mode: the game's own
+  1920×1080, or 1280×800 for the Steam Deck's screen. The 3D stays at the handheld profile's 83 % of it, so it goes from 1600×900 to about
+  1068×668 and looks softer. Menus and videos keep their 16:9 framing, with bars above and below. TV resolution is not used in handheld mode.
+  For direct launches: `docked=0` and `handheld_resolution=1280x800`.
 - **Window output size** sets the window's client area in physical pixels. Borderless uses the monitor's
   desktop resolution. The runtime fits the composite to the output and can use bilinear, sharp or FSR 1 EASU when enlarging it.
 - **Ultrawide stretch** is an experimental presentation option. It fills an output wider than the game picture by stretching the picture

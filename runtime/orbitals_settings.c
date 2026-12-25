@@ -115,9 +115,16 @@ void orbitals_movie_tick(void){
   }
 }
 
+/* handheld_resolution: the final picture's size in handheld mode, where the game composes at 1920x1080 too. 1280x800 is a Steam Deck's own
+   screen; the 3D follows at the handheld profile's 83 % (about 1068x668). display_resolution stays TV mode's */
+static int handheld_w, handheld_h;
+void orbitals_handheld_ini(const char* v){
+  int deck=!strcmp(v,"1280x800");
+  handheld_w= deck? 1280 : 0; handheld_h= deck? 800 : 0;
+}
 /* research/extreme-performance: SWR_DISPLAY_HANDHELD=1 applies display_resolution in handheld mode too (the Deck composes at
    its own 1280x800 instead of 1080p) */
-static int orbitals_display_mode_ok(void){ const char* e=getenv("SWR_DISPLAY_HANDHELD"); return g_opt_docked || (e && *e=='1'); }
+static int orbitals_display_mode_ok(void){ const char* e=getenv("SWR_DISPLAY_HANDHELD"); return g_opt_docked || handheld_h || (e && *e=='1'); }
 
 /* SWR_MODULE_INTERFACE_BEGIN */
 static void orbitals_parse_res_install(const SwrModInfo* mod){
@@ -228,6 +235,7 @@ static u64 orbitals_scene_slot(const SwrModInfo* mod, const OrbitalsSceneLayout*
 
 void orbitals_scene_init(void){
   int base_build=0;
+  if(!g_opt_docked && handheld_h){ g_opt_display_w=handheld_w; g_opt_display_h=handheld_h; }
   for(u32 i=0;i<g_mod->nmods;i++){
     const SwrModInfo* mod=&g_mod->mods[i];
     if(strcmp(mod->name,"main")) continue;
@@ -253,7 +261,7 @@ void orbitals_scene_init(void){
     break;
   }
   /* research/xperf-phase5: the 1.0.5 sink path followed g_opt_docked only, so SWR_DISPLAY_HANDHELD=1 never reached it; orbitals_display_mode_ok() is
-     docked, or handheld with SWR_DISPLAY_HANDHELD=1 (the Deck composing at its own 1280x800). Unchanged without the variable */
+     docked, or handheld with handheld_resolution or SWR_DISPLAY_HANDHELD=1 (the Deck composing at its own 1280x800). Unchanged without them */
   if(orbitals_display_mode_ok() && !base_build){
     for(u32 i=0;i<g_mod->nmods;i++) if(!strcmp(g_mod->mods[i].name,"main")) orbitals_setres_install(&g_mod->mods[i]);
     if(setres_sink_orig && g_opt_display_h){ g_display_w=g_opt_display_w; g_display_h=g_opt_display_h; }

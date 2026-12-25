@@ -527,9 +527,17 @@ class LauncherWindowTest(LauncherWindow):
         aspect.take("32:9")
         self.assertEqual(resolution.get(), "3840×1080 (32:9)")
 
+        handheld = self.row(app, "Handheld resolution")
+        self.assertFalse(handheld.on)
         self.row(app, "Preset").take("Low")
         self.assertFalse(aspect.on)
         self.assertFalse(resolution.on)
+        self.assertTrue(handheld.on)
+        self.assertEqual(handheld.get(), "1080p (console)")
+        handheld.take("1280×800 (Steam Deck)")
+        app.flush()
+        self.assertEqual(app.profiles.settings["handheld_resolution"], "1280×800 (Steam Deck)")
+        self.assertEqual(app.profiles.settings["tv_resolution"], "3840×1080 (32:9)")
 
     def test_a_preset_and_the_rows_under_it(self):
         app = self.window()

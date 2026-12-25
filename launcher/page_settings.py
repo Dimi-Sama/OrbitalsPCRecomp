@@ -12,7 +12,7 @@ from .rows import Rows
 
 PRESET_OF_MODE_LABELS = {"TV": "1920×1080 (TV)", "Portable": "1600×900 (handheld)"}
 REMOVED = object()   # a setting taken out of the profile: its default again
-DISPLAY_KEYS = ("fps", "mode", "display", "size", "upscale", "upscale_quality", "frame_generation", "vsync", "tv_resolution", "stretch_wide", "fps_counter",
+DISPLAY_KEYS = ("fps", "mode", "display", "size", "upscale", "upscale_quality", "frame_generation", "vsync", "tv_resolution", "handheld_resolution", "stretch_wide", "fps_counter",
                 "fps_counter_corner", "fov")
 
 
@@ -92,6 +92,11 @@ class GraphicsPage(SettingsPage):
                     describe="Resolution of the final picture in TV mode. Ultrawide is experimental. "
                              "Some menus and videos retain their original framing. Internal 3D resolution is set separately.",
                     enabled=tv_enabled, **setting("tv_resolution"))
+        rows.choice("Handheld resolution", tuple(graphics.HANDHELD_RESOLUTIONS),
+                    describe="Resolution of the final picture in handheld mode (the Low preset). 1080p is the game's own. 1280×800 is the Steam Deck's "
+                             "screen: faster, and softer because the 3D follows, from 1600×900 to about 1068×668. Menus and videos keep their 16:9 "
+                             "framing, with bars above and below.",
+                    enabled=lambda: free() and self.mode() == "Portable", **setting("handheld_resolution"))
         rows.choice("Field of view", FOV_CHOICES, show=lambda n: "100% (game)" if n == 100 else f"{n}%",
                     describe="Widens or narrows the camera in percent of the game's own. F10 in the game changes it while you play. "
                              "With an ultrawide TV resolution the sides widen and the top and bottom stay.",

@@ -22,7 +22,8 @@ The TV resolution options include console 1080p, 1440p, 1620p, 1800p, 2160p and
 the 2560×1080 and 3440×1440 ultrawide modes. The runtime applies the chosen
 width and height to the FParse hook and the AM and VI display services.
 This is the game's TV output/HUD resolution, separate from internal 3D resolution
-and window size. Portable mode ignores it. Low forces Portable regardless of the
+and window size. Portable mode ignores it and has its own **Handheld resolution**
+(`handheld_resolution`: 1080p or 1280×800). Low forces Portable regardless of the
 previous mode selection, so its TV output setting has no effect. Use a preset
 whose effective mode is TV, or Custom with a TV rendering mode.
 

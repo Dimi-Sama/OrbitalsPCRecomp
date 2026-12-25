@@ -105,6 +105,15 @@
       ]
     },
     {
+      "id": "handheld_resolution", "label": "Handheld resolution", "in": "args",
+      "help": "The size of the final picture in handheld mode (Graphics: Low). 1280×800 is the Steam Deck's screen: faster, with a softer picture.",
+      "choices": [
+        { "label": "Liftoff profile", "args": [] },
+        { "label": "1080p (console)", "args": ["--set=handheld_resolution=1080p (console)"] },
+        { "label": "1280×800 (Steam Deck)", "args": ["--set=handheld_resolution=1280×800 (Steam Deck)"] }
+      ]
+    },
+    {
       "id": "stretch_wide", "label": "Ultrawide stretch", "in": "args",
       "help": "Experimental horizontal stretch to fill a wider window.",
       "choices": [

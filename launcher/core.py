@@ -48,7 +48,7 @@ DEFAULT_SETTINGS = {
     "mode": "Portable", "display": "Windowed", "size": "1280x720",
     "upscale": "Standard", "upscale_quality": "Quality", "frame_generation": False, "stretch_wide": False, "vsync": True, "volume": 100, "keyboard": 1, "wb_gpu": None,
     "mouse_camera": None, "mouse_sensitivity": None, "vibration": True, "fps_counter": False, "fps_counter_corner": "Top left",
-    "fps": "30 (reference)", "gfx_preset": "High", "tv_resolution": "1080p (console)", "fov": 100,
+    "fps": "30 (reference)", "gfx_preset": "High", "tv_resolution": "1080p (console)", "handheld_resolution": "1080p (console)", "fov": 100,
     "button_layout": "Automatic", "gyro": "Off", "gyro_sensitivity_x": 1.5, "gyro_sensitivity_y": 1.5,
     "gyro_button": "Touchpad click", "gyro_button_mode": "Hold to pause", "gyro_calibrate": False,
     "sync_target_fence": False, "completion_wake": False, "fps_unlocked": False,
@@ -1294,6 +1294,7 @@ def validate_settings(settings):
             or settings["mouse_sensitivity"] is not None and (
                 type(settings["mouse_sensitivity"]) is not int or not 10 <= settings["mouse_sensitivity"] <= 500)
             or settings["tv_resolution"] not in graphics.TV_RESOLUTIONS
+            or settings["handheld_resolution"] not in graphics.HANDHELD_RESOLUTIONS
             or type(settings["fov"]) is not int or settings["fov"] not in FOV_CHOICES
             or settings["fps"] not in graphics.FPS_MODES
             or settings["button_layout"] not in BUTTON_LAYOUTS or settings["gyro"] not in GYRO_MODES
@@ -2129,10 +2130,13 @@ def apply_graphics(run, text, settings):
     for key, value in ini.items():
         text = re.sub(rf"(?m)^\s*{re.escape(key)}\s*=.*$", "", text)
         text = text.rstrip() + f"\n{key}={value}\n"
-    text = re.sub(r"(?m)^[ \t]*display_resolution[ \t]*=.*(?:\n|$)", "", text)
-    resolution = graphics.TV_RESOLUTIONS[settings["tv_resolution"]]
-    if resolution and graphics.effective_mode(options["preset"], options["mode"]) != "Portable":
-        text = text.rstrip() + f"\ndisplay_resolution={resolution}\n"
+    text = re.sub(r"(?m)^[ \t]*(?:display|handheld)_resolution[ \t]*=.*(?:\n|$)", "", text)
+    if graphics.effective_mode(options["preset"], options["mode"]) == "Portable":
+        key, resolution = "handheld_resolution", graphics.HANDHELD_RESOLUTIONS[settings["handheld_resolution"]]
+    else:
+        key, resolution = "display_resolution", graphics.TV_RESOLUTIONS[settings["tv_resolution"]]
+    if resolution:
+        text = text.rstrip() + f"\n{key}={resolution}\n"
     return text
 
 
