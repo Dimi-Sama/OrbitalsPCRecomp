@@ -43,11 +43,25 @@ SAVE_KINDS = {"user", "system", "device", "bcat", "cache", "temp"}
 SAVE_NAMES = {"AutoSave", "OrbInputUserSettings", "ProfileSave", "SharedGameSettings"}
 ISSUES_URL = "https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues"
 FOV_CHOICES = tuple(range(70, 151, 5))   # camera field of view in percent of the game's own (runtime key fov)
+
+
+def steam_deck():
+    try:
+        return Path("/sys/devices/virtual/dmi/id/product_name").read_text().strip() in ("Jupiter", "Galileo")
+    except OSError:
+        return False
+
+
+def default_fps():
+    """On the Steam Deck, co-op misses the second vblank when the game's render thread also translates NVN: 20 FPS instead of 25."""
+    return "30 (async replay)" if steam_deck() else "30 (reference)"
+
+
 DEFAULT_SETTINGS = {
     "mode": "Portable", "display": "Windowed", "size": "1280x720",
     "upscale": "Standard", "upscale_quality": "Quality", "frame_generation": False, "stretch_wide": False, "vsync": True, "volume": 100, "keyboard": 1, "wb_gpu": None,
     "mouse_camera": None, "mouse_sensitivity": None, "vibration": True, "fps_counter": False, "fps_counter_corner": "Top left",
-    "fps": "30 (reference)", "gfx_preset": "High", "tv_resolution": "1080p (console)", "fov": 100,
+    "fps": default_fps(), "gfx_preset": "High", "tv_resolution": "1080p (console)", "fov": 100,
     "button_layout": "Automatic", "gyro": "Off", "gyro_sensitivity_x": 1.5, "gyro_sensitivity_y": 1.5,
     "gyro_button": "Touchpad click", "gyro_button_mode": "Hold to pause", "gyro_calibrate": False,
     "sync_target_fence": False, "completion_wake": False, "fps_unlocked": False,

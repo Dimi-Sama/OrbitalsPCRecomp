@@ -5,21 +5,14 @@ and no game runs, so a button never reaches both."""
 import os
 import time
 import tkinter as tk
-from pathlib import Path
 
 from . import dialogs
+from .core import steam_deck
 
 POLL_MS, REST_MS = 40, 250
 REPEAT_AFTER, REPEAT_EVERY = 0.40, 0.11   # seconds a direction is held before it repeats, and between repeats
 KEYS = {"up": "<Up>", "down": "<Down>", "left": "<Left>", "right": "<Right>", "south": "<Return>", "east": "<Escape>"}
 MODES = {"auto": "Automatic", "on": "On", "off": "Off"}
-
-
-def steam_deck():
-    try:
-        return Path("/sys/devices/virtual/dmi/id/product_name").read_text().strip() in ("Jupiter", "Galileo")
-    except OSError:
-        return False
 
 
 def gaming_mode():

@@ -140,6 +140,12 @@ class GraphicsTest(unittest.TestCase):
         for preset in ("High", "Low"):
             self.assertEqual(graphics.launch_changes({"preset": preset, "mode": "960x540"})[2], {})
 
+    def test_the_steam_deck_starts_with_async_replay(self):
+        for deck, fps in ((True, "30 (async replay)"), (False, "30 (reference)")):
+            with patch.object(core, "steam_deck", return_value=deck):
+                self.assertEqual(core.default_fps(), fps)
+        self.assertIn(core.DEFAULT_SETTINGS["fps"], graphics.FPS_MODES)
+
     def test_async_30_fps_writes_the_existing_runtime_mode(self):
         native = self.root / "game"
         build_fixture(native)

@@ -151,10 +151,14 @@ class GraphicsPage(SettingsPage):
         return {f"gfx_{name}": value for name, value in graphics.resolve(self.options()).items()}
 
     def fps_text(self):
-        fps = self.app.settings()["fps"]
-        if fps == graphics.FPS_CHOICES[0]:
-            return graphics.FPS_WARNINGS[fps]
-        return graphics.FPS_WARNINGS[graphics.FPS_CHOICES[0]], "Experimental. " + graphics.FPS_WARNINGS[fps]
+        fps, default, notes = self.app.settings()["fps"], DEFAULT_SETTINGS["fps"], dict(graphics.FPS_WARNINGS)
+        if default == "30 (async replay)":
+            notes |= {"30 (reference)": "30 FPS: the game's own pace, with Vulkan replay on the game's render thread. Co-op is slower on the Steam Deck.",
+                      default: "30 FPS with Vulkan replay on a separate thread. The default on the Steam Deck, where it makes co-op faster. "
+                               "Timing is experimental."}
+        if fps in (graphics.FPS_CHOICES[0], default):
+            return notes[fps]
+        return notes[default], "Experimental. " + notes[fps]
 
     def size_text(self):
         text = "The size of the game's window. The final picture is scaled to fit it."
