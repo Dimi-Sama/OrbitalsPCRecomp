@@ -300,7 +300,8 @@ a compatible module. The **Performance** preset uses 720p internal 3D, and **3D 
 **Prepare the shaders**. Easy Setup reuses an installed module when it is compatible. [RecompLauncher setup](launcher/README.md#external-launchers)
 
 **Quiver.** With a version that reads the kit's play manifest, **Play** opens Liftoff when setup is needed. Pick your compiler there.
-After setup, **Play** starts the selected installation. Both frontends can pass a controller layout, the upscaler and a few graphics settings for that session.
+After setup, Quiver's **When you press Play** setting decides: **Open the app's own launcher first** opens Liftoff, **Go straight into the app** starts the
+selected installation. Both frontends can pass a controller layout, the upscaler and a few graphics settings for a game they start directly.
 
 **LAN co-op is not available from RecompLauncher or Quiver.** Their manifest has no LAN setting and they start the game without a LAN session. Use Liftoff's **LAN CO-OP** page on both PCs ([guide](docs/NATIVE_LAN.md)).
 [Quiver setup](launcher/README.md#external-launchers)

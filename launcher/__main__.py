@@ -69,15 +69,16 @@ def main():
 
         return issue11_preview(argv[1:])
     managed_mode = "--prepare" in argv or "--play" in argv
-    quiver_compat = not managed_mode and any(arg == "--data" or arg.startswith("--data=") for arg in argv)
-    if managed_mode or quiver_compat:
+    # Quiver's "Open the app's own launcher first" (its default since 4.2.1) keeps --data and the settings and leaves out --play
+    liftoff_first = not managed_mode and any(arg == "--data" or arg.startswith("--data=") for arg in argv)
+    if managed_mode or liftoff_first:
         from .recomplauncher import main as managed
 
-        if quiver_compat:
+        if liftoff_first:
             argv.insert(0, "--play")
         if hasattr(sys.stdout, "reconfigure"):
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        return managed(argv, open_liftoff=liftoff, quiver_compat=quiver_compat)
+        return managed(argv, open_liftoff=liftoff, liftoff_first=liftoff_first)
     return liftoff()
 
 

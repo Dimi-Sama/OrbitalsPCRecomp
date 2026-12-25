@@ -310,7 +310,7 @@ def find_quiver_game(game_dir, profiles):
     return detect_installation()
 
 
-def main(argv, *, open_liftoff=None, quiver_compat=False):
+def main(argv, *, open_liftoff=None, liftoff_first=False):
     parser = argparse.ArgumentParser(prog="launcher", description="Set up or play Orbitals without opening Liftoff.")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--prepare", action="store_true", help="install from your own copy")
@@ -329,8 +329,8 @@ def main(argv, *, open_liftoff=None, quiver_compat=False):
     data = args.data.resolve()
     local = data / "launcher"
     game_dir = data / "games" / "Orbitals"
-    # Quiver can omit the play flag and the variables from the managed launch protocol.
-    quiver = args.play and (quiver_compat or (
+    # Quiver's Play sends --play. liftoff_first: it left that out, because the player wants Liftoff before the game.
+    quiver = args.play and (liftoff_first or (
         os.environ.get("RECOMPLAUNCHER") == "1" and not os.environ.get("RECOMPLAUNCHER_VERSION")
     ))
     try:
@@ -343,7 +343,7 @@ def main(argv, *, open_liftoff=None, quiver_compat=False):
                 return prepare(args, game_dir, profiles)
             if quiver:
                 game = find_quiver_game(game_dir, profiles)
-                if game:
+                if game and not liftoff_first:
                     declined = profiles.data.get("recompile_declined")
                     if not code_update.kit_differs(game) or declined == code_update.kit_revision():
                         return play(args, game, profiles)

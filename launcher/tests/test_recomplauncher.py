@@ -279,7 +279,7 @@ class RecompLauncherTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("already open", out)
 
-    def test_quiver_can_play_with_data_and_settings_alone(self):
+    def test_quiver_chooses_between_liftoff_and_the_game_with_the_play_flag(self):
         os.environ.pop("RECOMPLAUNCHER")
         os.environ.pop("RECOMPLAUNCHER_VERSION")
         game_dir = self.root / "Liftoff installation"
@@ -292,12 +292,24 @@ class RecompLauncherTest(unittest.TestCase):
         (run / "Orbitals.log").write_text("Fixture", encoding="utf-8")
         process = SimpleNamespace(wait=lambda: 0)
 
-        for data_args in (["--data", str(self.data)], [f"--data={self.data}"]):
-            with (self.subTest(data_args=data_args),
-                  patch.object(sys, "argv", ["launcher", *data_args, "--set=gfx_preset=High"]),
+        def start(*args, **variables):
+            with (patch.object(sys, "argv", ["launcher", *args, "--set=gfx_preset=High"]),
+                  patch.dict(os.environ, variables),
                   patch.object(managed.code_update, "kit_differs", return_value=False),
-                  patch.object(managed, "launch", return_value=(process, run)) as launch):
+                  patch("launcher.__main__.liftoff", return_value=0) as liftoff,
+                  patch.object(managed, "launch", return_value=(process, run)) as launch,
+                  contextlib.redirect_stdout(io.StringIO())):
                 self.assertEqual(launcher_main(), 0)
+            return liftoff, launch
+
+        for data_args in (["--data", str(self.data)], [f"--data={self.data}"]):
+            with self.subTest("Open the app's own launcher first", data_args=data_args):
+                liftoff, launch = start(*data_args)
+                launch.assert_not_called()
+                liftoff.assert_called_once_with(["--data-dir", str(self.local), "--game-dir", str(game_dir)])
+            with self.subTest("Go straight into the app", data_args=data_args):
+                liftoff, launch = start("--play", *data_args, RECOMPLAUNCHER="1")
+                liftoff.assert_not_called()
                 launch.assert_called_once()
                 self.assertEqual(launch.call_args.args[0].root, game_dir)
                 self.assertEqual(launch.call_args.kwargs["overrides"], {"gfx_preset": "High"})

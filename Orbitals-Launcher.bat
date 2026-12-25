@@ -7,7 +7,6 @@ cd /d "%~dp0"
 if /i "%~1"=="--play" if "%RECOMPLAUNCHER%"=="1" if not defined RECOMPLAUNCHER_VERSION goto liftoff
 if /i "%~1"=="--prepare" goto windowless
 if /i "%~1"=="--play" goto windowless
-if /i "%~1"=="--data" goto windowless
 :liftoff
 set "PYL="
 for %%C in ("py -3.14" "py -3.13" "py -3.12" "python") do (
@@ -20,6 +19,7 @@ if not defined PYL goto nopython
 set "PYW=pythonw"
 if /i "%PYL:~0,3%"=="py " set "PYW=pyw %PYL:~3%"
 if /i "%~1"=="--play" goto trackedplay
+if /i "%~1"=="--data" goto trackedplay
 start "" %PYW% -B -m launcher %*
 exit /b 0
 :trackedplay
