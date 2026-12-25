@@ -802,6 +802,12 @@ static float smx_sample(const u8* p, u32 f){
   }
   return 0; }
 
+/* call with g_smx_lk held: frames waiting in the ring */
+static u32 smx_filled(SmxStream* s){
+  if(!s->cap || !s->stride) return 0;
+  u32 r=gr32(s->buf+64+4), w=gr32(s->buf+4096+4);
+  return r>=s->cap || w>=s->cap? 0 : w>=r? w-r : w+s->cap-r; }
+
 /* call with g_smx_lk held: take up to `frames` frames from the ring into the stereo mix */
 static u32 smx_pull(SmxStream* s, float* mix, u32 frames){
   if(!s->opened || !s->cap || !s->stride) return 0;
@@ -855,6 +861,30 @@ static void smx_tick(void){
     static int old=-1; if(old<0){ const char* v=getenv("SWR_AUDIO_GAP_FILL"); old= v && *v=='0'; }   /* 0: silence in the gaps, as before */
     swr_audio_submit_part(mix,SWR_AUDIO_FRAMES,old? SWR_AUDIO_FRAMES : valid,end);
   }
+}
+
+/* The game fills its ring once per game frame, and the ring holds 43 ms. Taking only what is due, a longer frame leaves a hole
+   although the frames after it had sound to spare. So the output queue's reserve is filled from the ring as soon as there is
+   sound in it, at the normal speed and pitch. Returns 1 while the reserve is not full. */
+static int smx_ahead(void){
+  static int off=-1; if(off<0){ const char* v=getenv("SWR_AUDIO_AHEAD"); off= v && *v=='0'; }
+  extern volatile int g_rec_active;
+  if(off || g_rec_active) return 0;   /* a recording keeps the sound where it is due */
+  unsigned want=swr_audio_wanted();
+  while(want){
+    float mix[SWR_AUDIO_FRAMES*2]; u32 n=want<SWR_AUDIO_FRAMES? want : SWR_AUDIO_FRAMES; int active=0;
+    pm_lock(&g_smx_lk);
+    for(SmxStream* s=g_smx;s;s=s->next) if(s->opened){ u32 have=smx_filled(s); active=1; if(have<n) n=have; }
+    if(!active){ pm_unlock(&g_smx_lk); return 0; }
+    if(!n){ for(SmxStream* s=g_smx;s;s=s->next) if(s->opened && s->data_ev) kevent_signal(s->data_ev); pm_unlock(&g_smx_lk); return 1; }
+    memset(mix,0,sizeof mix);
+    for(SmxStream* s=g_smx;s;s=s->next) if(s->opened){ smx_pull(s,mix,n); if(s->data_ev) kevent_signal(s->data_ev); }
+    u64 end=g_smx_deadline;
+    pm_unlock(&g_smx_lk);
+    swr_audio_submit_part(mix,n,n,end);
+    want-=n;
+  }
+  return 0;
 }
 
 static void smx_stream_destroy(SvcObj* o){
@@ -1040,7 +1070,7 @@ static void aout_tick(void){
 /* PCM output can't depend on audren's renderer event or who waits on it. service polling and the frontend share
    the same locked playback deadlines */
 void swr_audout_tick(void){ aout_tick(); }
-static void aout_clock(void* arg){ (void)arg; for(;;){ aout_tick(); smx_tick(); plat_sleep_ns(2500000); } }
+static void aout_clock(void* arg){ (void)arg; for(;;){ aout_tick(); smx_tick(); plat_sleep_ns(smx_ahead()? 1000000 : 2500000); } }
 
 static void aout_destroy(SvcObj* o){
   AudOut* a=o->data;

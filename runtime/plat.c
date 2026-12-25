@@ -92,6 +92,19 @@ void plat_yield(void){ SwitchToThread(); }
 void plat_thread_low_priority(void){ extern int plat_ncpu(void); SetThreadPriority(GetCurrentThread(), plat_ncpu()<=2? THREAD_PRIORITY_LOWEST : THREAD_PRIORITY_BELOW_NORMAL); }
 
 void plat_thread_high_priority(void){ SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_ABOVE_NORMAL); }
+/* A thread with a deadline (its plat_thread_self handle): first in line for a CPU while on, and never held on the slow cores to save power
+   (Windows 10 1709 and later; the call is looked up because older systems do not have it) */
+void plat_thread_urgent(void* thread,int on){
+  if(!thread) return;
+  if(on){
+    typedef BOOL (WINAPI *SetInfo)(HANDLE,int,void*,DWORD);
+    static SetInfo set; static int looked;
+    if(!looked){ set=(SetInfo)(void*)GetProcAddress(GetModuleHandleA("kernel32.dll"),"SetThreadInformation"); looked=1; }
+    static __thread int full; struct { ULONG version, control, state; } speed={1,1,0};   /* THREAD_POWER_THROTTLING_STATE: never throttled */
+    if(set && !full && GetThreadId((HANDLE)thread)==GetCurrentThreadId()){ full=1; set((HANDLE)thread,3,&speed,sizeof speed); }   /* ThreadPowerThrottling */
+  }
+  SetThreadPriority((HANDLE)thread,on? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_NORMAL);
+}
 
 u64 plat_thread_cpu_of(void* h){ FILETIME c,e,k,u; if(!h || !GetThreadTimes((HANDLE)h,&c,&e,&k,&u)) return 0; return ((((u64)k.dwHighDateTime<<32)|k.dwLowDateTime)+(((u64)u.dwHighDateTime<<32)|u.dwLowDateTime))*100; }
 u64 plat_thread_cpu_ns(void){ FILETIME c,e,k,u; if(!GetThreadTimes(GetCurrentThread(),&c,&e,&k,&u)) return 0; return ((((u64)k.dwHighDateTime<<32)|k.dwLowDateTime)+(((u64)u.dwHighDateTime<<32)|u.dwLowDateTime))*100; }
@@ -565,7 +578,7 @@ void plat_prof_start(int boot){
 
 /* stall dump: where a game thread that runs without SVCs really is. a handle to the calling thread, closed on exit */
 void* plat_thread_self(void){ HANDLE d=NULL;
-  if(!DuplicateHandle(GetCurrentProcess(),GetCurrentThread(),GetCurrentProcess(),&d,THREAD_SUSPEND_RESUME|THREAD_GET_CONTEXT|THREAD_QUERY_INFORMATION,FALSE,0)) return NULL;
+  if(!DuplicateHandle(GetCurrentProcess(),GetCurrentThread(),GetCurrentProcess(),&d,THREAD_SUSPEND_RESUME|THREAD_GET_CONTEXT|THREAD_QUERY_INFORMATION|THREAD_SET_INFORMATION,FALSE,0)) return NULL;
   return d; }
 
 void plat_thread_forget(void* h){ if(h) CloseHandle((HANDLE)h); }
@@ -721,6 +734,7 @@ void plat_yield(void){ sched_yield(); }
 void plat_thread_low_priority(void){ }
 
 void plat_thread_high_priority(void){ }
+void plat_thread_urgent(void* thread,int on){ (void)thread; (void)on; }
 
 u64 plat_thread_cpu_ns(void){ struct timespec ts; clock_gettime(CLOCK_THREAD_CPUTIME_ID,&ts); return (u64)ts.tv_sec*1000000000ull+ts.tv_nsec; }
 

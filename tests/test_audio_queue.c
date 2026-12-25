@@ -13,19 +13,24 @@ static void push_block(SwrAudioQueue* q, float value){
 
 /* The Switch 2 stream: the game fills a 2048 frame ring once per game frame, the mixer takes 240 frames every 5 ms. `late` is one
    game frame of that length in the middle, `every` the length of the others. fill=1 queues silence for what is missing (until
-   v0.2.1). Reports the largest step between two samples (a click), the silent frames and the slowest playback. */
+   v0.2.1), fill=0 is what the runtime does: the reserve is fetched early and a hole is bridged. Reports the largest step between two
+   samples (a click), the silent frames and the slowest playback. */
 typedef struct { float step; int silent; double slowest; unsigned left; } Gap;
 static Gap stream(double every,double late,int fill){
   static float in[240*2],out[240*2];
   SwrAudioQueue q; assert(swr_aq_init(&q,48000));
-  q.reserve=1440; q.prime=960; if(!fill){ q.floor=.9; q.rebuffer=1; }
+  q.reserve=1440; q.prime=960; if(!fill){ q.floor=1; q.rebuffer=1; q.conceal=1; q.ahead=2400; q.ahead_max=4800; }
   Gap g={0,0,1,0}; float last=0; int filled=2048, quiet=0; double next=every, phase=0; int was_late=0;
   for(int tick=0;tick<2000;tick++){
     double now=tick*5.0;
     while(now>=next){ filled=2048; double len=every; if(!was_late && now>4000){ len=late; was_late=1; } next+=len; }
-    int take=filled<240?filled:240; filled-=take;
-    for(int i=0;i<240;i++){ float v=0; if(i<take){ v=.5f*sinf((float)phase); phase+=2*3.14159265358979*220/48000; if(phase>6.283185307)phase-=6.283185307; } in[i*2]=in[i*2+1]=v; }
-    assert(swr_aq_push(&q,in,fill?240:take)==(unsigned)(fill?240:take));
+    int want=240; if(!fill && (int)swr_aq_wanted(&q)>want) want=(int)swr_aq_wanted(&q);
+    while(want>0){
+      int ask=want<240?want:240, take=filled<ask?filled:ask; filled-=take; want-=ask;
+      for(int i=0;i<240;i++){ float v=0; if(i<take){ v=.5f*sinf((float)phase); phase+=2*3.14159265358979*220/48000; if(phase>6.283185307)phase-=6.283185307; } in[i*2]=in[i*2+1]=v; }
+      assert(swr_aq_push(&q,in,fill?240:take)==(unsigned)(fill?240:take));
+      if(take<ask) break;
+    }
     swr_aq_render(&q,out,240,1);
     if(tick<100) { last=out[239*2]; continue; }
     for(int i=0;i<240;i++){
@@ -33,7 +38,7 @@ static Gap stream(double every,double late,int fill){
       quiet=fabsf(last)<1e-6f?quiet+1:0; if(quiet>4) g.silent++; }
     if(q.rate<g.slowest) g.slowest=q.rate;
   }
-  g.left=q.count; swr_aq_free(&q); return g;
+  assert(q.accepted+q.replayed-q.consumed==q.count); g.left=q.count; swr_aq_free(&q); return g;
 }
 
 int main(void){
@@ -100,10 +105,11 @@ int main(void){
       Gap a=stream(every[k],late[k],1), b=stream(every[k],late[k],0);
       printf("game frame %.0f ms, one of %.0f: before step %.3f, silent %d | now step %.3f, silent %d, slowest %.3f, queue %u\n",
              every[k],late[k],a.step,a.silent,b.step,b.silent,b.slowest,b.left);
-      assert(b.step<.03f && b.slowest>=.899);
+      assert(b.step<.03f && b.slowest>=.999   /* never a lower pitch */);
       if(k==0) assert(b.slowest>.999 && !b.silent);         /* nothing missing: nothing changes */
       if(k==4) assert(a.silent && !b.silent);
-      if(k==1) assert(a.silent && a.step>.03f && !b.silent); if(k==2 || k==3) assert(b.silent<a.silent);   /* a short hole is not heard as one */
+      if(k==1 || k==2) assert(a.silent && a.step>.03f && !b.silent); if(k==3) assert(b.silent<a.silent);
+      if(k==5) assert(a.silent && !b.silent);              /* 15 % too slow for good: bridged, not cut */
     } }
 
   puts("audio queue: ok");

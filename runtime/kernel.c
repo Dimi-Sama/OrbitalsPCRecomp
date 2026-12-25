@@ -822,10 +822,44 @@ static u64 gsym_find(const char* name){
 /* the address of an SDK export (the Orbitals camera hook wraps tan) */
 u64 hle_symbol(const char* name){ return gsym_find(name); }
 
+/* The Switch 2 game mixes its sound 512 frames at a time in one of its worker threads: it looks for room in the output stream, mixes and
+   writes. Mixing takes a large part of the 10.7 ms the 512 frames last, so a busy or slow core is enough to be late, and that is a hole in
+   the sound. The thread goes first from the moment there is room until the write. SWR_AUDIO_URGENT=0 turns it off. */
+#define MIX_BLOCK 512
+static GuestFn mix_room_orig, mix_write_orig;
+/* one thread mixes at a time, but the work moves from one worker to another: the one that saw the room is not always the one that mixes */
+static KThread* mix_owner; static PMutex mix_lk;
+static u64 mix_t0, mix_blocks, mix_wall, mix_worst, mix_said;
+static void mix_owner_set(KThread* t){   /* call with mix_lk held */
+  if(mix_owner==t) return;
+  host_lock(); if(mix_owner) plat_thread_urgent(mix_owner->host,0); if(t) plat_thread_urgent(t->host,1); host_unlock();
+  mix_owner=t; }
+static void mix_room(CPU* RESTRICT c, u64 entry){ mix_room_orig(c,entry);
+  if((i32)c->x[0]<MIX_BLOCK) return;
+  pm_lock(&mix_lk); mix_owner_set(c->thread); if(!mix_t0) mix_t0=plat_ns(); pm_unlock(&mix_lk); }
+static void mix_write(CPU* RESTRICT c, u64 entry){ mix_write_orig(c,entry);
+  u64 now=plat_ns(); pm_lock(&mix_lk); mix_owner_set(NULL);
+  if(mix_t0){ u64 d=now-mix_t0; mix_wall+=d; if(d>mix_worst) mix_worst=d; mix_blocks++; mix_t0=0; }
+  if(now-mix_said>=10000000000ull && mix_blocks){   /* above 10.7 ms on average the sound cannot keep up */
+    if(mix_said) LOG("audio: mixing 10.7 ms of sound takes the game %.1f ms on average, %.1f ms at worst, %llu blocks\n",mix_wall/1e6/mix_blocks,mix_worst/1e6,(unsigned long long)mix_blocks);
+    mix_said=now; mix_blocks=mix_wall=mix_worst=0; }
+  pm_unlock(&mix_lk); }
+static void mix_hook(const char* name, GuestFn hook, GuestFn* orig){
+  extern GuestFn* g_disp; extern u64 g_code_lo, g_code_hi; u64 a=gsym_find(name);
+  if(!a || a<g_code_lo || a>=g_code_hi || (a&3)) return;
+  GuestFn* d=&g_disp[(a-g_code_lo)/4]; if(*d){ *orig=*d; *d=hook; } }
+static void mix_install(void){
+  const char* v=getenv("SWR_AUDIO_URGENT"); if(v && *v=='0') return;
+  pm_init(&mix_lk);
+  mix_hook("_ZN2nn5audio17WriteOutputStreamEPNS0_16OutputStreamTypeEPKvi",mix_write,&mix_write_orig);
+  if(mix_write_orig) mix_hook("_ZN2nn5audio29GetOutputStreamFreeFrameCountEPKNS0_16OutputStreamTypeE",mix_room,&mix_room_orig);
+  if(mix_room_orig) LOG("audio: the game's mixing thread goes first while it has sound to make\n"); }
+
 void hle_install(void){
   if(getenv("SWR_NO_HLE")) return;
   extern GuestFn* g_disp; extern u64 g_code_lo, g_code_hi;
   gsym_load(); int n=0;
+  mix_install();
   { extern void nvn_hook_install(u64 (*)(const char*)); nvn_hook_install(gsym_find); }
   const char* trace_window=getenv("SWR_TRACE_FN_WINDOW");
   if(trace_window){

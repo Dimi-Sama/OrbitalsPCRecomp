@@ -8,6 +8,7 @@ void swr_audio_init(void);
 int swr_audio_volume(void);
 void swr_audio_volume_set(int percent);
 void swr_audio_set_low_latency(int on);
+unsigned swr_audio_wanted(void);
 void swr_audio_submit_at(const float* stereo, unsigned frames, u64 sample_end);
 void swr_audio_submit_part(const float* stereo, unsigned frames, unsigned valid, u64 sample_end);
 int swr_audio_read_pcm16(u64 address,unsigned frames,unsigned channels,float volume,float* stereo);

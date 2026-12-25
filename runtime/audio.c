@@ -189,7 +189,7 @@ static void audio_output_worker(void* unused){
     if(lan_guest_held()) memset(pcm,0,sizeof pcm);
     else swr_aq_render(&output_queue,pcm,SWR_AUDIO_FRAMES,g_opt_audio_slowdown);
     unsigned queued=output_queue.count; double rate=output_queue.rate;
-    u64 skipped=output_queue.skipped, underruns=output_queue.underrun_frames, waits=output_queue.producer_waits;
+    u64 replayed=output_queue.replayed, skipped=output_queue.skipped, underruns=output_queue.underrun_frames, waits=output_queue.producer_waits;
     pm_unlock(&queue_lock);
     host_write(pcm,SWR_AUDIO_FRAMES);
     /* diagnostics: what the device gets (SWR_AUDIO_DUMP=file, raw float32 stereo 48 kHz) and the queue depth */
@@ -197,9 +197,9 @@ static void audio_output_worker(void* unused){
       if(!tried){ tried=1; const char* p=getenv("SWR_AUDIO_DUMP"); if(p && *p) dump=fopen(p,"wb"); }
       if(dump) fwrite(pcm,sizeof(float)*2,SWR_AUDIO_FRAMES,dump);
       ticks++; depth_sum+=queued; if(queued>depth_max) depth_max=queued; if(rate<rate_min) rate_min=rate;
-      if(ticks%1000==0){ LOG("audio: output queue %.1f ms average, %.1f ms max, rate min %.4f, %.1f ms of silence skipped, %llu underrun frames, %llu producer waits\n",
+      if(ticks%1000==0){ LOG("audio: output queue %.1f ms average, %.1f ms max, rate min %.4f, %.1f ms of silence skipped, %llu underrun frames, %llu producer waits, %.1f ms bridged\n",
                              depth_sum/1000.0/48.0,depth_max/48.0,rate_min,skipped/48.0,
-                             (unsigned long long)underruns,(unsigned long long)waits); depth_sum=0; depth_max=0; rate_min=1;
+                             (unsigned long long)underruns,(unsigned long long)waits,replayed/48.0); depth_sum=0; depth_max=0; rate_min=1;
 #if defined(_WIN32)
         device_clock_log();
 #endif
@@ -248,15 +248,18 @@ void swr_audio_init(void){
 void swr_audio_set_low_latency(int on){
   pm_lock(&queue_lock);
   output_queue.reserve= on? 1440 : 4800; output_queue.prime= on? 960 : 2400;
-  output_queue.floor= on? .9 : .02; output_queue.rebuffer=on;
+  output_queue.floor= on? 1 : .02; output_queue.rebuffer=on;
+  output_queue.conceal=on;
+  output_queue.ahead= on? 2400 : 0; output_queue.ahead_max= on? 4800 : 0;
   pm_unlock(&queue_lock);
 #if defined(_WIN32)
   __atomic_store_n(&host_inflight,on? 8u : (unsigned)HOST_N,__ATOMIC_RELAXED);
 #endif
 }
+unsigned swr_audio_wanted(void){ pm_lock(&queue_lock); unsigned n=swr_aq_wanted(&output_queue); pm_unlock(&queue_lock); return n; }
 void swr_audio_submit_at(const float* samples,unsigned frames,u64 sample_end){ swr_audio_submit_part(samples,frames,frames,sample_end); }
 /* Only the first `valid` frames hold sound, the producer was late for the others. They are not queued as silence, which cut
-   the sound twice (a crackle): the queue plays its reserve a little slower meanwhile, and fades when that is not enough. */
+   the sound twice (a crackle): the queue plays its reserve meanwhile, and bridges or fades when that is not enough. */
 void swr_audio_submit_part(const float* samples,unsigned frames,unsigned valid,u64 sample_end){
   if(!frames || valid>frames || frames>SWR_AUDIO_FRAMES || audio_stopping()) return;
 #if defined(SWR_RECORD_AUDIO)
