@@ -1636,6 +1636,7 @@ static vkf_row *fl_draw(const p_draw *dw, const p_draw_idx *di) {
 static void draw(const p_draw *dw, const p_draw_idx *di) {
     vkf_row *fr = fl_draw(dw, di);
     if (S->render_skip) { g_st.draws_skipped++; if (fr) fr->flags |= FL_RC_SKIP; return; }
+    if (di && !di->ind && di->count > 0) vkm_use_ahead(di->ibuf, (uint64_t)di->count * (di->itype == NVN_INDEX_TYPE_UNSIGNED_BYTE ? 1 : di->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? 2 : 4));
     int prim = dw ? dw->prim : di->prim, expand;
     int mesh = dw && prim == DM_PRIM_MESH_TASKS;
     if (mesh && vkc_int("no_mesh", 0)) return;
@@ -2436,9 +2437,11 @@ static void state_op(uint32_t op, const void *a) {
         break; }
     case OP_BIND_VATTR: { const p_bind_vattr *b = a; if (b->n >= 0 && b->n <= NVN_MAX_VERTEX_ATTRIBS) { memcpy(S->attr, b->st, sizeof b->st[0] * (size_t)b->n); S->nattr = b->n; } break; }
     case OP_BIND_VSTREAM: { const p_bind_vstream *b = a; if (b->n >= 0 && b->n <= 16) { memcpy(S->stream, b->st, 8 * (size_t)b->n); S->nstream = b->n; } break; }
-    case OP_BIND_VBUF: case OP_BIND_VBUF1: { p_bind_vbuf tmp; const p_bind_vbuf *b = vbuf_rec(op, a, &tmp); if (b->first >= 0 && b->first + b->n <= 16) memcpy(&S->vbuf[b->first], b->r, sizeof *b->r * (size_t)b->n); break; }
+    case OP_BIND_VBUF: case OP_BIND_VBUF1: { p_bind_vbuf tmp; const p_bind_vbuf *b = vbuf_rec(op, a, &tmp); if (b->first >= 0 && b->first + b->n <= 16) { memcpy(&S->vbuf[b->first], b->r, sizeof *b->r * (size_t)b->n);
+        for (int i = 0; i < b->n; i++) vkm_use_ahead(b->r[i].address, b->r[i].size); } break; }
     case OP_BIND_UBO: case OP_BIND_UBO_SMALL: { p_bind_buf tmp; const p_bind_buf *b = bind_buf_rec(op, a, &tmp); if (b->stage >= 0 && b->stage < 6 && b->index >= 0 && b->index < 16) {
-        if (memcmp(&S->ubo[b->stage][b->index], b, sizeof *b)) { S->ubo[b->stage][b->index] = *b; g_bver[b->stage]++; } } break; }
+        if (memcmp(&S->ubo[b->stage][b->index], b, sizeof *b)) { S->ubo[b->stage][b->index] = *b; g_bver[b->stage]++;
+            vkm_use_ahead(b->addr, b->size > g_vk.props.limits.maxUniformBufferRange ? g_vk.props.limits.maxUniformBufferRange : b->size); } } break; }
     case OP_BIND_SSBO: { const p_bind_buf *b = a; if (b->stage >= 0 && b->stage < 6 && b->index >= 0 && b->index < 16) {
         if (memcmp(&S->ssbo[b->stage][b->index], b, sizeof *b)) { S->ssbo[b->stage][b->index] = *b; g_bver[b->stage]++; } } break; }
     case OP_BIND_TEX: case OP_BIND_TEX1: { p_bind_handles t1; const p_bind_handles *b = bind_rec(op, a, &t1);
