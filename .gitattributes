@@ -6,6 +6,8 @@ runtime/opus/** linguist-vendored
 runtime/vp9/** linguist-vendored
 runtime/bcn/** linguist-vendored
 tools/nxshader/xlate_bin/** linguist-vendored
+# the translator's identity covers these two files byte for byte (nxs_front.py, FIX_BASE): CRLF as in the releases, also in a Linux checkout
+tools/nxshader/xlate_bin/*.json text eol=crlf
 tools/nxshader/fixes/*.dll binary linguist-vendored
 tools/nxshader/fixes/*.patch text eol=lf whitespace=-blank-at-eol
 tool/audio_decode/** linguist-vendored
