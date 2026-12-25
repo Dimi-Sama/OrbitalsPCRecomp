@@ -46,6 +46,8 @@ static unsigned swr_aq_push(SwrAudioQueue* q,const float* pcm,unsigned frames){
 static unsigned swr_aq_wanted(const SwrAudioQueue* q){ return q->ahead>q->count? q->ahead-q->count : 0; }
 #define SWR_AQ_FADE 240         /* 5 ms: the cross-fade into the replayed sound */
 #define SWR_AQ_LOW 720          /* 15 ms left: time to act */
+/* the producer was late: 10 ms more in reserve from now on */
+static void swr_aq_grow(SwrAudioQueue* q){ if(q->ahead && q->ahead<q->ahead_max) q->ahead+=480; }
 static float swr_aq_at(const SwrAudioQueue* q,unsigned i){ i%=q->capacity; return q->pcm[i*2]+q->pcm[i*2+1]; }
 /* The queue runs dry because the producer is late. Go back 7.5 to 20 ms, to the place that looks most like what comes next, and cross-fade
    into it: the sound lasts a little longer at the same pitch, instead of being cut or slowed down. The played samples are still in the
@@ -66,6 +68,7 @@ static void swr_aq_conceal(SwrAudioQueue* q){
       float like=xy/sqrtf(xx*yy); if(like>top){ top=like; best=lag; }
     }
   }
+  if(!q->repeats) swr_aq_grow(q);   /* before the queue is empty, once for each time it runs low */
   q->fade=SWR_AQ_FADE; q->back=best; q->repeats++;
 }
 static void swr_aq_pop(SwrAudioQueue* q){
@@ -103,7 +106,7 @@ static void swr_aq_render(SwrAudioQueue* q,float* out,unsigned frames,int smooth
     }
     if(!q->count){
       q->underrun_frames++;
-      if(q->envelope>=1 && q->ahead && q->ahead<q->ahead_max) q->ahead+=480;   /* a hole: 10 ms more in reserve from now on */
+      if(q->envelope>=1) swr_aq_grow(q);
       /* a real stall can't give future samples, so fade the held end to silence without moving the source cursor
          and pick that cursor back up after */
       out[i*2]=q->previous[0]*q->envelope;

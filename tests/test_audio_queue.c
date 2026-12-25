@@ -41,6 +41,24 @@ static Gap stream(double every,double late,int fill){
   assert(q.accepted+q.replayed-q.consumed==q.count); g.left=q.count; swr_aq_free(&q); return g;
 }
 
+/* A game that mixes 30 % faster than real time into its 43 ms ring but stops for 110 ms every second: the reserve must grow until
+   the stops are no longer heard. Returns the frames bridged in the last 20 of 30 s */
+static unsigned long long stops(unsigned ahead_max,unsigned* ahead){
+  SwrAudioQueue q; float in[240*2], out[240*2]; double ring=2048, phase=0; unsigned long long at10=0;
+  assert(swr_aq_init(&q,48000)); q.reserve=1440; q.prime=960; q.floor=1; q.rebuffer=1; q.conceal=1; q.ahead=2400; q.ahead_max=ahead_max;
+  for(int tick=0;tick<6000;tick++){
+    if(tick%200>=22){ ring+=240*1.3; if(ring>2048) ring=2048; }
+    int want=240; if((int)swr_aq_wanted(&q)>want) want=(int)swr_aq_wanted(&q);
+    while(want>0){
+      int ask=want<240?want:240, take=(int)ring<ask?(int)ring:ask; ring-=take; want-=ask;
+      for(int i=0;i<take;i++){ in[i*2]=in[i*2+1]=.5f*sinf((float)phase); phase+=2*3.14159265358979*220/48000; if(phase>6.283185307)phase-=6.283185307; }
+      swr_aq_push(&q,in,(unsigned)take); if(take<ask) break;
+    }
+    swr_aq_render(&q,out,240,1); if(tick==2000) at10=q.replayed;
+  }
+  *ahead=q.ahead; at10=q.replayed-at10; swr_aq_free(&q); return at10;
+}
+
 int main(void){
   setvbuf(stdout,NULL,_IONBF,0);
   float out[240*2];
@@ -111,6 +129,10 @@ int main(void){
       if(k==1 || k==2) assert(a.silent && a.step>.03f && !b.silent); if(k==3) assert(b.silent<a.silent);
       if(k==5) assert(a.silent && !b.silent);              /* 15 % too slow for good: bridged, not cut */
     } }
+
+  { unsigned was,now; unsigned long long a=stops(2400,&was), b=stops(4800,&now);
+    printf("110 ms stops: %.0f ms bridged with a fixed reserve of %.0f ms | %.0f ms once it has grown to %.0f ms\n",a/48.0,was/48.0,b/48.0,now/48.0);
+    assert(a && !b && now>2400 && now<=4800); }
 
   puts("audio queue: ok");
   return 0;
