@@ -58,7 +58,14 @@ jobs:
           gh release download "$stable" --repo "$GITHUB_REPOSITORY" --dir stable \
             --pattern '*-windows-x64.zip' --pattern '*-linux-x64.tar.gz' --pattern SHA256SUMS.txt
           (cd stable && grep -E 'windows-x64\.zip$|linux-x64\.tar\.gz$' SHA256SUMS.txt | sha256sum -c)
-          unzip -jo stable/*-windows-x64.zip '*/bin/upscalers/*' -d modules
+          # The Windows runner has no unzip.
+          python - stable/*-windows-x64.zip <<'EOF'
+          import pathlib, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              for name in archive.namelist():
+                  if '/bin/upscalers/' in name and not name.endswith('/'):
+                      pathlib.Path('modules', name.rsplit('/', 1)[1]).write_bytes(archive.read(name))
+          EOF
           tar -xzf stable/*-linux-x64.tar.gz -C modules --strip-components=3 --wildcards '*/bin/upscalers/*'
       - name: Build both runtimes and the archives
         run: bash tools/release/build_kits.sh dist modules
