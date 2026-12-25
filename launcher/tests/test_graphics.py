@@ -222,6 +222,35 @@ class GraphicsTest(unittest.TestCase):
         with self.assertRaises(core.LauncherError):
             core.validate_settings(self.profiles.settings | {"tv_resolution": "8K"})
 
+    def test_handheld_resolution_is_written_only_in_handheld_mode(self):
+        native = self.root / "game"
+        build_fixture(native)
+        ini = "handheld_resolution=640x360\ndisplay_resolution=2160\nlog=1\n"
+        (native / "Orbitals.ini").write_text(ini, encoding="utf-8")
+        game = core.installation(native)
+        self.assertEqual(self.profiles.settings["handheld_resolution"], "1080p (console)")
+        deck = "1280×800 (Steam Deck)"
+        for changes, expected in (
+            ({"gfx_preset": "Low"}, []),
+            ({"gfx_preset": "Low", "handheld_resolution": deck}, ["handheld_resolution=1280x800"]),
+            ({"gfx_preset": "Custom", "mode": "Portable", "handheld_resolution": deck}, ["handheld_resolution=1280x800"]),
+            ({"gfx_preset": "Low", "handheld_resolution": deck, "tv_resolution": "1440p"}, ["handheld_resolution=1280x800"]),
+            ({"gfx_preset": "High", "handheld_resolution": deck}, []),
+            ({"gfx_preset": "High", "handheld_resolution": deck, "tv_resolution": "1440p"}, ["display_resolution=1440"]),
+            ({"gfx_preset": "Performance", "handheld_resolution": deck}, []),
+        ):
+            with self.subTest(changes=changes):
+                run = core.session_directory(game, self.profiles)
+                self.addCleanup(core.prune_run_payload, run)
+                with patch.object(core, "session_directory", return_value=run), patch.object(core.subprocess, "Popen"):
+                    core.launch(game, self.profiles, overrides=changes)
+                lines = (run / "Orbitals.ini").read_text(encoding="utf-8").splitlines()
+                self.assertIn("log=1", lines)
+                self.assertEqual([line for line in lines if "_resolution" in line], expected)
+        self.assertEqual((native / "Orbitals.ini").read_text(encoding="utf-8"), ini)
+        with self.assertRaises(core.LauncherError):
+            core.validate_settings(self.profiles.settings | {"handheld_resolution": "1280x800"})
+
 
 class UpdateCheckTest(unittest.TestCase):
     """core.check_update against canned GitHub answers (no network)."""

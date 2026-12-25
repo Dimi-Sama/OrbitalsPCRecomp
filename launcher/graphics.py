@@ -22,6 +22,7 @@ TV_RESOLUTIONS_BY_ASPECT = {
     "32:9": {"3840×1080 (32:9)": "3840x1080", "5120×1440 (32:9)": "5120x1440"},
 }
 TV_RESOLUTIONS = {label: value for choices in TV_RESOLUTIONS_BY_ASPECT.values() for label, value in choices.items()}
+HANDHELD_RESOLUTIONS = {"1080p (console)": 0, "1280×800 (Steam Deck)": "1280x800"}   # the final picture in handheld mode (runtime key handheld_resolution)
 
 
 def tv_aspect_ratio(resolution):
@@ -44,7 +45,8 @@ PRESET_MODE = {"High": "TV", "Low": "Portable", "Performance": "1280x720"}   # t
 PRESETS = {"High": {}, "Low": {}, "Performance": {}}
 PRESET_NOTES = {
     "High": "High: the game's own rendering, 3D at 1920×1080 (2 × 960×1080 in co-op). Recommended.",
-    "Low": "Low: 3D at 1600×900 (2 × 800×900 in co-op), the game's own handheld resolution; HUD and final picture stay 1080p. "
+    "Low": "Low: 3D at 1600×900 (2 × 800×900 in co-op), the game's own handheld resolution; HUD and final picture stay 1080p "
+           "unless Handheld resolution is changed. "
            "Helps slower GPUs; no change on a GPU that is already fast enough.",
     "Performance": "Performance: 3D at 1280×720 (2 × 640×720 in co-op); HUD and final picture stay at the output size. "
                    "Same effects as High, fewer pixels: faster on handhelds and smaller GPUs. The picture is softer than High.",
@@ -64,7 +66,8 @@ FPS_WARNINGS = {
 }
 MODE_NOTES = {
     "TV": "TV 3D resolution: the game renders its 3D at 1920×1080 (2 × 960×1080 in co-op).",
-    "Portable": "Handheld 3D resolution: the game renders its 3D at 1600×900 (2 × 800×900 in co-op), then the picture at 1080p.",
+    "Portable": "Handheld 3D resolution: the game renders its 3D at 1600×900 (2 × 800×900 in co-op), then the picture at 1080p. "
+                "Handheld resolution lowers both.",
     **{size: f"{size.replace('x', '×')} scene resolution with the TV profile. The HUD follows TV resolution." for size in RENDER_SCALE},
 }
 # Output sizes are the physical window/swapchain dimensions.

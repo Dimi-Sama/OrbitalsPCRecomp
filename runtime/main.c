@@ -265,6 +265,7 @@ static void ini_apply(const char* k, const char* v){
       if(!strcmp(v,"3840x1080")){ g_opt_display_w=3840; g_opt_display_h=1080; }
       if(!strcmp(v,"5120x1440")){ g_opt_display_w=5120; g_opt_display_h=1440; }
     }
+    else if(!strcmp(k,"handheld_resolution")){ extern void orbitals_handheld_ini(const char*); orbitals_handheld_ini(v); }
     else if(!strcmp(k,"fov")){ extern void orbitals_camera_fov_ini(int); orbitals_camera_fov_ini(atoi(v)); }
     else if(!strcmp(k,"ultrawide_fov")){ extern int g_opt_ultrawide_fov; g_opt_ultrawide_fov=atoi(v)!=0; }
     else if(!strncmp(k,"gyro",4)){ extern void orbitals_input_ini(const char*, const char*); orbitals_input_ini(k,v); }
@@ -356,6 +357,7 @@ typedef struct { const char* title; const IniOpt* o; } IniSec;
 static const IniOpt INI_DISPLAY[]={
   {"docked","0","1 = TV mode (1920x1080 / 1600x900 games), 0 = handheld mode (1280x720)"},
   {"display_resolution","0","TV resolution: 0 = default, 1440 / 1620 / 1800 / 2160 = 16:9, 1280x800 / 1920x1200 / 2560x1600 = 16:10, 2560x1080 / 3440x1440 / 3840x1080 / 5120x1440 = experimental ultrawide"},
+  {"handheld_resolution","0","Final picture in handheld mode (docked=0): 0 = default (1920x1080), 1280x800 = the Steam Deck's screen, faster and softer"},
   {"fov","100","Gameplay field of view in percent of the game's own: 70 to 150 (also in the F10 menu)"},
   {"ultrawide_fov","1","Wider than 16:9 (display_resolution): 1 = keep the vertical view and show more at the sides, 0 = the game's own (crops top and bottom)"},
   {"fullscreen","1","1 = start in fullscreen (F11 or Alt+Enter toggles it in game)"},
@@ -641,7 +643,7 @@ int swr_main(int argc, char** argv){
     const char* value=separator+1;
     backend_ini(key,value);
     if(!strcmp(key,"docked")) g_opt_docked=atoi(value);
-    if(!strcmp(key,"display_resolution")) ini_apply(key,value);
+    if(!strcmp(key,"display_resolution") || !strcmp(key,"handheld_resolution")) ini_apply(key,value);
     if(!strcmp(key,"fps_limit")){
       g_opt_fps=atoi(value);
       if(g_opt_fps!=30 && g_opt_fps<60 && g_opt_fps!=0) g_opt_fps=60;
