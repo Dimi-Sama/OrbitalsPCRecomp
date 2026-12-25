@@ -824,36 +824,38 @@ u64 hle_symbol(const char* name){ return gsym_find(name); }
 
 /* The Switch 2 game mixes its sound 512 frames at a time in one of its worker threads: it looks for room in the output stream, mixes and
    writes. Mixing takes a large part of the 10.7 ms the 512 frames last, so a busy or slow core is enough to be late, and that is a hole in
-   the sound. The thread goes first from the moment there is room until the write. SWR_AUDIO_URGENT=0 turns it off. */
+   the sound. The thread that saw room goes first until the write (svc_fs.c lets the game mix on several threads, which matters more).
+   SWR_AUDIO_URGENT=0 turns it off. */
 #define MIX_BLOCK 512
 static GuestFn mix_room_orig, mix_write_orig;
 /* one thread mixes at a time, but the work moves from one worker to another: the one that saw the room is not always the one that mixes */
-static KThread* mix_owner; static PMutex mix_lk;
-static u64 mix_t0, mix_blocks, mix_wall, mix_worst, mix_said;
+static KThread* mix_owner; static PMutex mix_lk; static int mix_urgent;
+static u64 mix_last, mix_blocks, mix_gap, mix_empty, mix_said; static i32 mix_free;
 static void mix_owner_set(KThread* t){   /* call with mix_lk held */
-  if(mix_owner==t) return;
+  if(!mix_urgent || mix_owner==t) return;
   host_lock(); if(mix_owner) plat_thread_urgent(mix_owner->host,0); if(t) plat_thread_urgent(t->host,1); host_unlock();
   mix_owner=t; }
-static void mix_room(CPU* RESTRICT c, u64 entry){ mix_room_orig(c,entry);
-  if((i32)c->x[0]<MIX_BLOCK) return;
-  pm_lock(&mix_lk); mix_owner_set(c->thread); if(!mix_t0) mix_t0=plat_ns(); pm_unlock(&mix_lk); }
+static void mix_room(CPU* RESTRICT c, u64 entry){ mix_room_orig(c,entry); i32 room=(i32)c->x[0];
+  pm_lock(&mix_lk); mix_free=room; if(room>=MIX_BLOCK) mix_owner_set(c->thread); pm_unlock(&mix_lk); }
 static void mix_write(CPU* RESTRICT c, u64 entry){ mix_write_orig(c,entry);
   u64 now=plat_ns(); pm_lock(&mix_lk); mix_owner_set(NULL);
-  if(mix_t0){ u64 d=now-mix_t0; mix_wall+=d; if(d>mix_worst) mix_worst=d; mix_blocks++; mix_t0=0; }
-  if(now-mix_said>=10000000000ull && mix_blocks){   /* above 10.7 ms on average the sound cannot keep up */
-    if(mix_said) LOG("audio: mixing 10.7 ms of sound takes the game %.1f ms on average, %.1f ms at worst, %llu blocks\n",mix_wall/1e6/mix_blocks,mix_worst/1e6,(unsigned long long)mix_blocks);
-    mix_said=now; mix_blocks=mix_wall=mix_worst=0; }
+  if(mix_last){ u64 d=now-mix_last; if(d>mix_gap) mix_gap=d; mix_blocks++; if(mix_free>=4*MIX_BLOCK) mix_empty++; }
+  mix_last=now;
+  if(now-mix_said>=10000000000ull){   /* a block that finds the stream empty came too late */
+    if(mix_said) LOG("audio: the game mixed %llu blocks of 10.7 ms in %.1f s, at most %.1f ms apart; %llu came late\n",
+                     (unsigned long long)mix_blocks,(now-mix_said)/1e9,mix_gap/1e6,(unsigned long long)mix_empty);
+    mix_said=now; mix_blocks=mix_gap=mix_empty=0; }
   pm_unlock(&mix_lk); }
 static void mix_hook(const char* name, GuestFn hook, GuestFn* orig){
   extern GuestFn* g_disp; extern u64 g_code_lo, g_code_hi; u64 a=gsym_find(name);
   if(!a || a<g_code_lo || a>=g_code_hi || (a&3)) return;
   GuestFn* d=&g_disp[(a-g_code_lo)/4]; if(*d){ *orig=*d; *d=hook; } }
 static void mix_install(void){
-  const char* v=getenv("SWR_AUDIO_URGENT"); if(v && *v=='0') return;
+  const char* v=getenv("SWR_AUDIO_URGENT"); mix_urgent= !(v && *v=='0');
   pm_init(&mix_lk);
   mix_hook("_ZN2nn5audio17WriteOutputStreamEPNS0_16OutputStreamTypeEPKvi",mix_write,&mix_write_orig);
   if(mix_write_orig) mix_hook("_ZN2nn5audio29GetOutputStreamFreeFrameCountEPKNS0_16OutputStreamTypeE",mix_room,&mix_room_orig);
-  if(mix_room_orig) LOG("audio: the game's mixing thread goes first while it has sound to make\n"); }
+  if(mix_room_orig && mix_urgent) LOG("audio: the game's mixing thread goes first while it has sound to make\n"); }
 
 void hle_install(void){
   if(getenv("SWR_NO_HLE")) return;
