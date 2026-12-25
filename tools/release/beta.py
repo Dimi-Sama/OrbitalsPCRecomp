@@ -4,8 +4,8 @@
   python -B tools/release/beta.py stamp   write the next beta version into VERSION and launcher/__init__.py, and print it
   python -B tools/release/beta.py notes   the release notes: the Unreleased part of CHANGELOG.md
 
-The next beta is counted from the repository's tags. The VERSION file names the coming release; when that one is already out, the
-betas move on by themselves: after v0.2.2 come v0.2.3-beta.1, v0.2.3-beta.2 and so on."""
+The coming release is chosen by hand in .github/beta-version; only the beta number is counted, from the repository's tags. Once that
+release is out, no beta is made until the file names the next one."""
 import re
 import subprocess
 import sys
@@ -21,9 +21,12 @@ def numbers(text):
 
 def next_beta(version, tags):
     stable = max((numbers(tag[1:]) for tag in tags if re.fullmatch(r"v\d+(\.\d+){1,3}", tag)), default=(0, 0, 0, 0))
-    base = version.strip().partition("-")[0]
+    base = version.strip()
+    if not re.fullmatch(r"\d+(\.\d+){1,3}", base):
+        raise SystemExit(f"::error::.github/beta-version must hold a version such as 0.2.3, not {base!r}")
     if numbers(base) <= stable:
-        base = f"{stable[0]}.{stable[1]}.{stable[2] + 1}"
+        latest = ".".join(map(str, stable if stable[3] else stable[:3]))
+        raise SystemExit(f"::error::.github/beta-version says {base}, but v{latest} is already out: write the next version in it, then push again")
     betas = [int(found[1]) for tag in tags if (found := re.fullmatch(rf"v{re.escape(base)}-beta\.(\d+)", tag))]
     return f"{base}-beta.{max(betas, default=0) + 1}"
 
@@ -47,7 +50,7 @@ def notes(changelog):
 if __name__ == "__main__":
     if sys.argv[1:] == ["stamp"]:
         tags = subprocess.check_output(["git", "tag", "--list", "v*"], cwd=ROOT, text=True).split()
-        version = next_beta((ROOT / "VERSION").read_text(encoding="utf-8"), tags)
+        version = next_beta((ROOT / ".github/beta-version").read_text(encoding="utf-8"), tags)
         stamp(ROOT, version)
         print(version)
     elif sys.argv[1:] == ["notes"]:

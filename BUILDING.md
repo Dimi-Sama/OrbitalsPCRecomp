@@ -163,6 +163,6 @@ Custom `SWR_CFLAGS` and native CPU tuning are recorded and use a cold object bui
 Work goes to `dev`. `git push origin dev:beta` then publishes a beta: `.github/workflows/beta.yml` runs the launcher tests, builds both runtimes,
 the archives and the AppImage (`tools/release/build_kits.sh`), and publishes them as a pre-release. A failed step publishes nothing.
 
-The version comes from the tags (`tools/release/beta.py`): after v0.2.1 come v0.2.2-beta.1, v0.2.2-beta.2 and so on, and once v0.2.2 is out,
-v0.2.3-beta.1. The notes are the Unreleased part of `CHANGELOG.md`. The upscaler modules are those of the latest stable release; the workflow
+The coming version is chosen by hand in `.github/beta-version` (for example `0.2.2`); only the beta number is counted, from the tags
+(`tools/release/beta.py`). Once v0.2.2 is out, the workflow stops with an error until that file names the next version. The notes are the Unreleased part of `CHANGELOG.md`. The upscaler modules are those of the latest stable release; the workflow
 stops when their sources have changed since. Stable releases are still made by hand from `main`.

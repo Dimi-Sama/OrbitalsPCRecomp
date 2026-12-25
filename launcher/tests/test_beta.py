@@ -16,14 +16,20 @@ spec.loader.exec_module(beta)
 class BetaTest(unittest.TestCase):
     def test_the_next_beta_follows_the_tags(self):
         tags = ["v0.1.7.5", "v0.2.0", "v0.2.1"]
-        self.assertEqual(beta.next_beta("0.2.1\n", tags), "0.2.2-beta.1")
+        self.assertEqual(beta.next_beta("0.2.2\n", tags), "0.2.2-beta.1")
         tags += ["v0.2.2-beta.1", "v0.2.2-beta.9", "v0.2.2-beta.10"]
-        self.assertEqual(beta.next_beta("0.2.1", tags), "0.2.2-beta.11")
         self.assertEqual(beta.next_beta("0.2.2", tags), "0.2.2-beta.11")
         self.assertEqual(beta.next_beta("0.3.0", tags), "0.3.0-beta.1")
-        self.assertEqual(beta.next_beta("0.2.2", tags + ["v0.2.2"]), "0.2.3-beta.1")   # 0.2.2 is out: on to the next one
-        self.assertEqual(beta.next_beta("0.2.2", tags + ["v0.2.2.1"]), "0.2.3-beta.1")
+        self.assertEqual(beta.next_beta("0.2.3", tags + ["v0.2.2"]), "0.2.3-beta.1")
         self.assertTrue(core.RELEASE_TAG.fullmatch("v" + beta.next_beta("0.2.2", tags)))
+
+    def test_the_owner_chooses_the_version(self):
+        for out in ("v0.2.2", "v0.2.2.1", "v0.3.0"):   # already out: no beta until the file names the next version
+            with self.assertRaisesRegex(SystemExit, f"{out} is already out"):
+                beta.next_beta("0.2.2", ["v0.2.1", "v0.2.2-beta.1", out])
+        for wrong in ("", "v0.2.3", "0.2.3-beta.1", "next"):
+            with self.assertRaisesRegex(SystemExit, "must hold a version"):
+                beta.next_beta(wrong, ["v0.2.1"])
 
     def test_stamp_and_notes(self):
         with tempfile.TemporaryDirectory() as folder:
