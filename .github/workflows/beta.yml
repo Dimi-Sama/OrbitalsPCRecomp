@@ -1,0 +1,116 @@
+name: Publish beta
+
+# Every push to the beta branch becomes a pre-release: v<next version>-beta.<n>. Liftoff only offers it to players who chose the Beta
+# channel: GitHub's "latest release", which the Stable channel reads, never is a pre-release.
+on:
+  push:
+    branches: [beta]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-beta
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    uses: ./.github/workflows/launcher-checks.yml
+
+  kits:
+    name: Windows and Linux kits
+    needs: checks
+    runs-on: windows-latest
+    timeout-minutes: 90
+    outputs:
+      version: ${{ steps.stamp.outputs.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Choose the version and commit it (the tag points to this commit, the branch does not change)
+        id: stamp
+        run: |
+          version=$(python -B tools/release/beta.py stamp | tr -d '\r')
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -qam "Liftoff v$version"
+          git tag "v$version"
+          mkdir -p dist
+          git bundle create dist/tag.bundle "v$version" "^$GITHUB_SHA"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Upscaler modules of the latest stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          stable=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          # These modules are built by hand (NVIDIA and AMD SDKs): a beta reuses them only while their sources are the same.
+          git diff --exit-code --stat "$stable" HEAD -- tools/dlss tools/fsr3-linux runtime/nvn/vk/liftoff_dlss.h \
+            || { echo "::error::The upscaler modules changed since $stable: they must be built and published by hand."; exit 1; }
+          mkdir stable modules
+          gh release download "$stable" --repo "$GITHUB_REPOSITORY" --dir stable \
+            --pattern '*-windows-x64.zip' --pattern '*-linux-x64.tar.gz' --pattern SHA256SUMS.txt
+          (cd stable && grep -E 'windows-x64\.zip$|linux-x64\.tar\.gz$' SHA256SUMS.txt | sha256sum -c)
+          unzip -jo stable/*-windows-x64.zip '*/bin/upscalers/*' -d modules
+          tar -xzf stable/*-linux-x64.tar.gz -C modules --strip-components=3 --wildcards '*/bin/upscalers/*'
+      - name: Build both runtimes and the archives
+        run: bash tools/release/build_kits.sh dist modules
+      - name: The Windows runtime starts
+        run: |
+          answer=$(bin/runtime_win64_win32.exe --check-memory | tr -d '\r') || true
+          echo "$answer"
+          [[ "$answer" == "Orbitals memory check v1"* ]]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kits
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 5
+
+  publish:
+    name: AppImage and pre-release
+    needs: kits
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.kits.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: kits
+          path: dist
+      - name: Build and check the AppImage
+        run: |
+          set -euxo pipefail
+          git fetch dist/tag.bundle "refs/tags/v$VERSION:refs/tags/v$VERSION"
+          git checkout -q "v$VERSION"
+          rm dist/tag.bundle
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          kit="dist/OrbitalsPCRecomp-$VERSION-linux-x64.tar.gz"
+          image="OrbitalsPCRecomp-$VERSION-x86_64.AppImage"
+          bash tools/release/make_appimage.sh "$kit" "$VERSION" dist "$RUNNER_TEMP/appimage-cache"
+          mkdir "$RUNNER_TEMP/kit-check"
+          tar -xzf "$kit" --strip-components=1 -C "$RUNNER_TEMP/kit-check"
+          (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/dist/$image" --appimage-extract >/dev/null && diff -qr kit-check squashfs-root/usr/kit)
+          APPIMAGE_EXTRACT_AND_RUN=1 XDG_DATA_HOME="$RUNNER_TEMP/isolated-data" xvfb-run -a "dist/$image" --help
+          (cd dist && sha256sum "$image" >> SHA256SUMS.txt)
+      - name: Publish the pre-release (complete, or not at all)
+        run: |
+          set -euo pipefail
+          python3 -B tools/release/beta.py notes > "$RUNNER_TEMP/notes.md"
+          git push origin "refs/tags/v$VERSION"
+          gh release create "v$VERSION" dist/* --verify-tag --draft --prerelease --title "Liftoff v$VERSION (beta)" --notes-file "$RUNNER_TEMP/notes.md"
+          gh release edit "v$VERSION" --draft=false --prerelease --latest=false

@@ -418,11 +418,22 @@ class Launcher:
 
     def update_result(self, quiet=False):
         """Runs on a worker thread: asks GitHub for the latest release and hands the answer to the Tk thread."""
+        channel = self.channel()
         try:
-            info, error = check_update(), None
+            info, error = check_update(channel=channel), None
         except LauncherError as err:
             info, error = None, str(err)
-        self.post(lambda: self.show_update(info, error, quiet))
+        self.post(lambda: self.show_update(info, error, quiet) if channel == self.channel() else None)
+
+    def channel(self):
+        return core.update_channel(self.profiles)
+
+    def set_channel(self, channel):
+        """What the other channel offered, or already downloaded, is not proposed any more."""
+        self.guard()
+        self.profiles.update(update_channel=channel)
+        self.update_info = self.update_kit = None
+        self.check_now()
 
     def show_update(self, info, error, quiet):
         """The answer: on the title screen when there is a newer version, and on the Tools page that asked."""

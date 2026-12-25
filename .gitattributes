@@ -19,3 +19,4 @@ tests/** linguist-documentation
 tools/steamdeck/*.script* text eol=lf
 tools/steamdeck/profiles/** text eol=lf
 *.desktop text eol=lf
+*.a binary

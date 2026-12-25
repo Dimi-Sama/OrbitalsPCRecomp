@@ -4,6 +4,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from launcher import core, graphics
@@ -261,6 +262,37 @@ class UpdateCheckTest(unittest.TestCase):
             core.check_update("0.1.0", repository="o/r", opener=self.opener({"tag_name": "v9", "html_url": "https://evil.example/x"}))
         with self.assertRaises(core.LauncherError):
             core.check_update("0.1.0", repository="not a repo")
+
+    def test_betas_only_on_the_beta_channel(self):
+        def release(tag, **changes):
+            assets = [{"name": name, "browser_download_url": f"https://github.com/o/r/{name}"}
+                      for name in (core.kit_archive(tag.lstrip("v")), "SHA256SUMS.txt")]
+            return {"tag_name": tag, "html_url": f"https://github.com/o/r/releases/tag/{tag}", "assets": assets, "prerelease": "-" in tag} | changes
+
+        check = lambda current, releases: core.check_update(current, repository="o/r", opener=self.opener(releases), channel="beta")
+        listed = [release("v0.2.3-beta.10", draft=True), release("v0.2.3-beta.9", assets=[]), release("tools-1"),
+                  release("v0.2.3-beta.2"), release("v0.2.3-beta.1"), release("v0.2.2"), release("v0.2.2-beta.12")]
+        info = check("0.2.2", listed)
+        self.assertEqual(self.seen, "https://api.github.com/repos/o/r/releases?per_page=30")
+        self.assertEqual((info["latest"], info["newer"]), ("v0.2.3-beta.2", True))
+        self.assertFalse(check("0.2.3-beta.2", listed)["newer"])
+        # the finished version replaces its betas, on both channels
+        self.assertEqual(check("0.2.3-beta.2", [release("v0.2.3"), *listed])["latest"], "v0.2.3")
+        self.assertTrue(core.check_update("0.2.3-beta.2", repository="o/r", opener=self.opener(release("v0.2.3")))["newer"])
+        # a beta player back on Stable keeps the beta instead of getting an older version
+        self.assertFalse(core.check_update("0.2.3-beta.2", repository="o/r", opener=self.opener(release("v0.2.2")))["newer"])
+        with self.assertRaises(core.LauncherError):
+            check("0.2.2", [])
+        with self.assertRaises(core.LauncherError):
+            check("0.2.2", {"message": "rate limit"})
+
+    def test_the_channel_is_stable_unless_chosen(self):
+        channel = lambda current, **data: core.update_channel(SimpleNamespace(data=data), current)
+        self.assertEqual(channel("0.2.2"), "stable")
+        self.assertEqual(channel("0.2.2", update_channel="beta"), "beta")
+        self.assertEqual(channel("0.2.2", update_channel="other"), "stable")
+        self.assertEqual(channel("0.2.3-beta.1"), "beta")   # someone who downloaded a beta by hand
+        self.assertEqual(channel("0.2.3-beta.1", update_channel="stable"), "stable")
 
 
 class CacheSeedTest(unittest.TestCase):

@@ -1309,7 +1309,8 @@ def validate_settings(settings):
 
 
 # Update check: the public repository's releases on GitHub ("owner/name"; empty until the repository is published: no request then).
-# Only GET https://api.github.com/repos/<owner/name>/releases/latest is made, on demand or at start when the player enables it;
+# Only GET https://api.github.com/repos/<owner/name>/releases/latest is made, on demand or at start when the player enables it (GitHub
+# never answers a pre-release there); the beta channel, chosen in Settings, reads the list of releases (/releases) instead;
 # with auto-update on, the release's archive for this platform is downloaded, checked against the release's SHA256SUMS.txt and
 # unpacked in this kit's .liftoff-update, and replaces this kit's own files when the launcher restarts (kit_update.py). A kit without
 # a list of its files (a source checkout) gets the new one beside it instead (download_update). The player's game is then recompiled
@@ -1331,8 +1332,28 @@ def version_tuple(text):
     return base + (0, int(rc[0]) if rc else 0)
 
 
-def check_update(current=VERSION, repository=None, opener=None):
+CHANNELS = {"stable": "Stable", "beta": "Beta"}
+RELEASE_TAG = re.compile(r"v\d+(?:\.\d+){1,3}(?:-beta\.\d+)?")
+
+
+def update_channel(profiles, current=VERSION):
+    """The player's choice; without one, a beta kit follows the betas and every other kit the stable releases."""
+    chosen = profiles.data.get("update_channel")
+    return chosen if chosen in CHANNELS else "beta" if "-beta." in current else "stable"
+
+
+def newest_release(releases):
+    """The highest version of a list of releases, betas included, among those complete for this platform."""
+    def complete(release):
+        tag = str(release["tag_name"])
+        names = {asset.get("name") for asset in release.get("assets") or ()}
+        return not release.get("draft") and RELEASE_TAG.fullmatch(tag) and {kit_archive(tag.lstrip("v")), "SHA256SUMS.txt"} <= names
+    return max(filter(complete, releases), key=lambda release: version_tuple(release["tag_name"]))
+
+
+def check_update(current=VERSION, repository=None, opener=None, channel="stable"):
     """{"latest", "url", "newer", "notes"} of the repository's latest release, or None when no repository is configured.
+    The stable channel never sees a pre-release. The beta channel takes the newest version of both kinds.
     Raises LauncherError when GitHub cannot be reached or answers something unexpected."""
     if MANAGED:
         raise LauncherError(MANAGED_TEXT)
@@ -1343,22 +1364,25 @@ def check_update(current=VERSION, repository=None, opener=None):
         raise LauncherError("Invalid update repository (expected: owner/name).")
     import urllib.error
     import urllib.request
-    request = urllib.request.Request(f"https://api.github.com/repos/{repository}/releases/latest",
+    beta = channel == "beta"
+    request = urllib.request.Request(f"https://api.github.com/repos/{repository}/releases{'?per_page=30' if beta else '/latest'}",
                                      headers={"Accept": "application/vnd.github+json", "User-Agent": f"OrbitalsPCRecomp-Launcher/{current}"})
     try:
         with (opener or urllib.request.urlopen)(request, timeout=8) as response:
-            data = json.loads(response.read(1 << 20).decode("utf-8"))
+            data = json.loads(response.read((8 if beta else 1) << 20).decode("utf-8"))
+        if beta:
+            data = newest_release(data)
         tag, url = str(data["tag_name"]), str(data["html_url"])
     except urllib.error.HTTPError as err:
         err.close()
         if err.code in (401, 403, 404):
             raise LauncherError("GitHub could not show a release to the launcher. Use Open releases and sign in to GitHub for private previews.") from err
         raise LauncherError("Cannot check for updates (GitHub unreachable or unexpected answer).") from err
-    except (OSError, ValueError, KeyError, TypeError) as err:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as err:
         raise LauncherError("Cannot check for updates (GitHub unreachable or unexpected answer).") from err
     if not url.startswith("https://github.com/"):
         raise LauncherError("Unexpected update answer.")
-    LOG.info("event=update_check latest=%s", tag)
+    LOG.info("event=update_check channel=%s latest=%s", channel, tag)
     assets = {}
     for asset in data.get("assets") or ():
         try:

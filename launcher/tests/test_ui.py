@@ -26,6 +26,7 @@ PAGES = ("Home", "Saves", "Graphics", "Controls", "Settings", "Files", "Tools")
 
 
 HOVERED = rows.Row.hovered
+UPDATE_RESULT = Launcher.update_result
 
 
 class LauncherWindow(unittest.TestCase):
@@ -191,6 +192,24 @@ class LauncherWindowTest(LauncherWindow):
         self.assertEqual(app.card().title, "Shaders are not prepared")
         app.skip_shaders()
         self.assertIsNone(app.card())
+
+    def test_another_channel_forgets_the_offered_update(self):
+        app = self.window()
+        app.set_channel("beta")
+        app.show_update({"latest": "v9.0.0-beta.1", "newer": True, "url": "https://github.com/x", "notes": "", "assets": {}}, None, True)
+        self.assertEqual(app.card().title, "Version v9.0.0-beta.1 is available")
+        app.set_channel("stable")
+        self.assertIsNone(app.update_info)
+        self.assertEqual((app.channel(), app.profiles.data["update_channel"]), ("stable", "stable"))
+        late = []
+        with (patch.object(app, "post", late.append), patch.object(app, "show_update") as show,
+              patch.object(ui, "check_update", return_value={"latest": "v9.0.0-beta.1"}) as check):
+            app.profiles.update(update_channel="beta")
+            UPDATE_RESULT(app)
+            self.assertEqual(check.call_args.kwargs, {"channel": "beta"})
+            app.profiles.update(update_channel="stable")   # changed while GitHub was answering
+            late[0]()
+            show.assert_not_called()
 
     def test_the_title_screen_never_pushes_a_recompilation(self):
         app = self.window()

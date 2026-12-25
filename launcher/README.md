@@ -102,6 +102,10 @@ Keep the source folder in place for folder-based setups. A NUP setup keeps its
 extracted game data in the installation. Play uses Liftoff's profiles in the frontend's data directory. Button layout, TV resolution,
 and ultrawide overrides apply to the current session. RecompLauncher handles updates. [RecompLauncher setup guide](https://github.com/elripalda/RecompLauncher/blob/main/docs/DEVELOPERS.md#prepare-your-own-setup-step)
 
+**Betas.** **SETTINGS > Update channel** is **Stable** unless you change it: only finished versions are offered. **Beta** also offers the test versions
+of the next update. Back up your saves first. After going back to Stable, you keep the beta you have until the next finished version.
+RecompLauncher and Quiver have their own setting for pre-releases.
+
 **Quiver.** When Quiver applies the kit's play manifest, the first Play opens Liftoff. Set up game update 1.0.5 in Liftoff. After that, Quiver's
 **When you press Play** setting decides. **Open the app's own launcher first** (Quiver's default since 4.2.1) opens Liftoff with its own profile settings.
 **Go straight into the app** starts the selected installation with the session settings from Quiver. If Quiver asks for the

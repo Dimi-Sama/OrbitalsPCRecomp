@@ -4,7 +4,7 @@
 import re
 
 from . import dialogs, graphics, navigation
-from .core import (BUTTON_LAYOUTS, DEFAULT_SETTINGS, FRAME_GENERATION_ENV, UPSCALE_ENV, UPSCALE_QUALITY, FOV_CHOICES, FPS_COUNTER_CORNERS, GYRO_BUTTONS, GYRO_BUTTON_MODES, GYRO_MODES, GYRO_SENSITIVITIES,
+from .core import (BUTTON_LAYOUTS, CHANNELS, DEFAULT_SETTINGS, FRAME_GENERATION_ENV, UPSCALE_ENV, UPSCALE_QUALITY, FOV_CHOICES, FPS_COUNTER_CORNERS, GYRO_BUTTONS, GYRO_BUTTON_MODES, GYRO_MODES, GYRO_SENSITIVITIES,
                    LOG, WINDOWS, LauncherError, gamepad_inventory, gpu_writeback_mode, graphics_settings, upscaler_files_missing)
 from .look import native_size
 from .neo import motion_allowed
@@ -300,6 +300,11 @@ class GeneralPage(SettingsPage):
         rows.switch("Check for updates at start", lambda: bool(app.profiles.data.get("update_check", True)),
                     lambda v: app.profiles.update(update_check=v),
                     "One request to GitHub when the launcher starts. Nothing is downloaded until you accept it.", default=(True,))
+        rows.choice("Update channel", tuple(CHANNELS), app.channel, app.set_channel,
+                    "Stable: finished versions only.\n\nBeta: also the test versions of the next update, made automatically. They get fixes "
+                    "earlier, but they can have new problems: back up your saves first. A finished version is offered here too when it comes out.\n\n"
+                    "Going back to Stable does not remove a beta: you keep it until the next finished version.",
+                    show=CHANNELS.get, default=("stable",), enabled=self.free)
         rows.group("Problem reports")
         rows.entry("GitHub issues page", lambda: app.profiles.data.get("issues", ""), self.set_issues,
                    "Where TOOLS' GitHub issues goes. Reports are never sent by the launcher.")
