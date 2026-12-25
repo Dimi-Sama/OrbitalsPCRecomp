@@ -39,6 +39,13 @@ void plat_thread_low_priority(void);
 void plat_thread_high_priority(void);
 void plat_thread_urgent(void* thread,int on);
 void plat_thread_exit(void);
+/* _exit skips what Clang does at a normal exit: writing the counters of a profile build (-fprofile-instr-generate). Nothing in other builds */
+#if !defined(_WIN32) && defined(__clang__)
+extern int __llvm_profile_write_file(void) __attribute__((weak));
+static inline void plat_profile_flush(void){ if(__llvm_profile_write_file) __llvm_profile_write_file(); }
+#else
+static inline void plat_profile_flush(void){ }
+#endif
 void* plat_thread_self(void); void plat_thread_forget(void* h); int plat_thread_pc(void* h, u64* pc); int plat_addr_module(u64 a, char* name, int n, u64* off); int plat_addr_base(u64 a, char* name, int n, u64* off);
 void plat_sleep_ns(i64 ns);
 void plat_yield(void);
