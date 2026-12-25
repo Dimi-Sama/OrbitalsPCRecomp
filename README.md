@@ -289,6 +289,9 @@ when GCC is unavailable. Downloads are reused across launcher updates. [Linux bu
 
 ### Steam Deck
 
+**Recommended: [RecompLauncher](https://recomplauncher.com/game/orbitalspcrecomp).** It installs the game through **Easy Setup** and handles the updates.
+Use Liftoff itself (the AppImage or the Linux archive) for LAN co-op. [RecompLauncher setup](#recomplauncher-and-quiver)
+
 Open the Linux kit in Desktop Mode. Setup uses the included runtime and downloads Zig when needed to compile your copy. You can also reuse
 a compatible module. The **Performance** preset uses 720p internal 3D, and **3D resolution** can be changed in F10. v0.2.0 runs the heaviest co-op scenes at about 25 to
 28 FPS at 15 W, and holds 30 FPS in lighter areas and cutscenes: demanding co-op scenes can still run below 30 FPS.
