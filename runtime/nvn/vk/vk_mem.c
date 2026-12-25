@@ -1312,7 +1312,14 @@ void vkm_frame_tick(uint64_t frame) {
     g_frame = frame + 1; g_budget_used = 0; g_seen_on = vkc_int("use_seen", 1);
     static int stagger = -1;
     if (stagger < 0) {
-        stagger = vkc_int("stagger_cooling", 0) == 1;
+        // On Linux by default: cooling every hot page in one frame (about 4,900 on the Steam Deck) means as many protection changes and
+        // copies in the next few, and caused about half of the slowest frames of the co-op scene there. NXRT_VK_STAGGER_COOLING=0: all at once
+#ifdef __linux__
+        enum { STAGGER_DEFAULT = 1 };
+#else
+        enum { STAGGER_DEFAULT = 0 };
+#endif
+        stagger = vkc_int("stagger_cooling", STAGGER_DEFAULT) == 1;
         if (stagger) VKLOG("spreading hot page checks across %d frames (NXRT_VK_STAGGER_COOLING)", VKM_COOL_PERIOD);
     }
     if (stagger || frame % VKM_COOL_PERIOD == 0) {
