@@ -273,6 +273,12 @@ class PrewarmTests(unittest.TestCase):
         (self.dump / f'{key}.code').write_bytes(code)
         return key
 
+    def test_ampere_retry_knows_the_bundled_translator_on_every_system(self):
+        # Its identity covers two JSON files byte for byte: .gitattributes keeps their line endings the same in every checkout
+        source = F.FIX_BASE.split()[1]
+        with patch.object(F.subprocess, 'run', return_value=SimpleNamespace(returncode=0, stdout=source, stderr='')):
+            self.assertEqual(F.Translator(str(TOOLS / 'xlate_bin')).id, F.FIX_BASE)
+
     def test_ampere_retry_is_limited_to_specific_errors_and_keys(self):
         assembly = TOOLS / 'fixes' / 'Ryujinx.Graphics.Shader.dll'
         self.assertEqual(hashlib.sha256(assembly.read_bytes()).hexdigest(), F.FIX_SHA)
