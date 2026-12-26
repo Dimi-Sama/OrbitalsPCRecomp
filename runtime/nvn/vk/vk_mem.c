@@ -623,6 +623,9 @@ static uint64_t pool_sync(pool_t_ *p, uint64_t p0, uint64_t p1, VkCommandBuffer 
 // NXRT_VK_SEEN_BITS controls the table size (2^13 by default).
 typedef struct { uint64_t addr, len, gen; uint32_t ep, pgen; VkBuffer buf; VkDeviceSize off; pool_t_ *pool; } seen_t;   // pool: whose pages to look at when guest memory has changed since
 static seen_t *g_seen; static unsigned g_seen_mask;
+static inline unsigned seen_slot(uint64_t addr, uint64_t len) {
+    return (unsigned)((((addr >> 4) * 0x9E3779B97F4A7C15ull) ^ (len * 0x85EBCA6Bull)) >> 32) & g_seen_mask;
+}
 static int g_use_fast = -1;
 static uint64_t s_use_hit, s_use_calls, s_use_synced, s_use_keymiss;   // the recording thread's vkm_use calls, fast-path hits, those that ran pool_sync, and those whose slot held another range
 void vkm_use_counts(uint64_t *calls, uint64_t *hits, uint64_t *synced) { *calls = s_use_calls; *hits = s_use_hit; *synced = s_use_synced; }
@@ -661,6 +664,15 @@ static inline int route_clean_binding(const pool_route *route, uint64_t seq, uin
     if (buf) *buf = p->buf[k];
     if (off) *off = o - p->win_lo[k];
     return 1;
+}
+// The table does not fit in a small L2 (512 KB on the Steam Deck), so the first look at an entry waits for L3 or memory. The replay thread
+// knows a draw's buffers when the game binds them, long before the draw: asking for the entry there lets it arrive in the meantime.
+// Only a hint, it changes no result. NXRT_VK_SEEN_AHEAD=0 turns it off
+void vkm_use_ahead(uint64_t addr, uint64_t len) {
+    static int on = -1; if (on < 0) on = vkc_int("seen_ahead", 1);
+    if (!on || !g_seen || !addr || !len) return;
+    const char *e = (const char *)&g_seen[seen_slot(addr, len)];
+    __builtin_prefetch(e, 1); __builtin_prefetch(e + sizeof(seen_t) - 1, 1);
 }
 static int vkm_use_(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off);
 int vkm_use(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) {
@@ -727,7 +739,7 @@ static int vkm_use_(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *of
             }
         }
     }
-    unsigned h = (unsigned)((((addr >> 4) * 0x9E3779B97F4A7C15ull) ^ (len * 0x85EBCA6Bull)) >> 32) & g_seen_mask;
+    unsigned h = seen_slot(addr, len);
     if (g_seen[h].addr != addr || g_seen[h].len != len) s_use_keymiss++;
     if (recording && g_use_fast && g_seen_on && g_seen[h].addr == addr && g_seen[h].len == len && g_seen[h].pgen == pgen && g_seen[h].buf) {
         uint64_t now = use_stamp(); uint32_t ep = atomic_load(&g_sub_epoch);
