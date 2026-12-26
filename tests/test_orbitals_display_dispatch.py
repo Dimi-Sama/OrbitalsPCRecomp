@@ -27,7 +27,7 @@ class OrbitalsDisplayDispatchTest(unittest.TestCase):
         def decode(pc):
             return (0, ("bl" if pc == start else "b", entry))
 
-        prog = SimpleNamespace(dyn_calls=set(), decode=decode)
+        prog = SimpleNamespace(dyn_calls=set(), decode=decode, word=lambda a: 0)
         self.assertEqual(codegen.emit_function(prog, caller, funcs).count("F_3000(c,12288)"), 2)
         prog.dyn_calls.add(entry)
         output = codegen.emit_function(prog, caller, funcs)
