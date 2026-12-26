@@ -77,22 +77,23 @@ static int live_at(int i) { return atomic_load_explicit(&rg(i)->live, memory_ord
 // The live ranges sorted by base, for the host-side lookups (a host pre-write, a span): those scanned every slot in use, and the write-back landing makes ~6,000
 // pre-writes a frame in co-op over ~770 pools (77 % of the completion thread, on the frame's critical path: the game's sync waits end with it). Rebuilt when
 // a pool comes or goes (g_rgen), published whole; a reader checks the slot still holds the range it indexed. maxend[k] = the largest end among the first k + 1,
-// so the ranges sharing a page with their neighbour (pools are 4 KB aligned, ranges 16 KB) are all found. Old indexes are freed a few rebuilds later (a reader
-// holds one for a few lookups at most). The fault handler keeps its lock-free scan
-typedef struct { uint64_t gen; int n; uintptr_t *base, *end, *maxend; int *slot; } range_idx;
+// so the ranges sharing a page with their neighbour (pools are 4 KB aligned, ranges 16 KB) are all found. Each thread holds a reference to the index it used last
+// (t_idx), and an index is freed when nobody holds it: a level that unloads removes dozens of pools in a row, each with a rebuild, while the write-back landing
+// can sit in an mprotect in the middle of its walk. The fault handler keeps its lock-free scan
+typedef struct { uint64_t gen; int n, refs; uintptr_t *base, *end, *maxend; int *slot; } range_idx;   // refs: under g_idx_mu
 static _Atomic uint64_t g_rgen = 1;
-static _Atomic(range_idx *) g_idx;
+static range_idx *g_idx;   // the newest one, under g_idx_mu
+static __thread range_idx *t_idx;   // a thread that ends keeps its reference: one index (28 bytes a pool) stays allocated
 static pthread_mutex_t g_idx_mu = PTHREAD_MUTEX_INITIALIZER;
-enum { IDX_KEEP = 8 };
-static range_idx *g_idx_old[IDX_KEEP]; static int g_idx_oldn;
 static int idx_cmp(const void *x, const void *y) { uintptr_t a = rg(*(const int *)x)->base, b = rg(*(const int *)y)->base; return a < b ? -1 : a > b; }
 static void idx_free(range_idx *x) { if (x) { free(x->base); free(x->end); free(x->maxend); free(x->slot); free(x); } }
+static void idx_put(range_idx *x) { if (x && !--x->refs) idx_free(x); }   // under g_idx_mu
 static range_idx *idx_get(void) {
-    range_idx *x = atomic_load_explicit(&g_idx, memory_order_acquire);
+    range_idx *x = t_idx;
     uint64_t g = atomic_load_explicit(&g_rgen, memory_order_acquire);
     if (x && x->gen == g) return x;
     pthread_mutex_lock(&g_idx_mu);
-    x = atomic_load_explicit(&g_idx, memory_order_acquire); g = atomic_load_explicit(&g_rgen, memory_order_acquire);
+    x = g_idx; g = atomic_load_explicit(&g_rgen, memory_order_acquire);
     if (!x || x->gen != g) {
         int n = atomic_load(&g_nr), k = 0;
         range_idx *y = calloc(1, sizeof *y);
@@ -105,14 +106,13 @@ static range_idx *idx_get(void) {
             if (y->base && y->end && y->maxend) {
                 uintptr_t m = 0;
                 for (int j = 0; j < k; j++) { range_t *r = rg(slots[j]); y->base[j] = r->base; y->end[j] = r->end; if (r->end > m) m = r->end; y->maxend[j] = m; }
-                if (g_idx_oldn == IDX_KEEP) { idx_free(g_idx_old[0]); memmove(g_idx_old, g_idx_old + 1, sizeof g_idx_old - sizeof *g_idx_old); g_idx_oldn--; }
-                if (x) g_idx_old[g_idx_oldn++] = x;
-                atomic_store_explicit(&g_idx, y, memory_order_release); x = y; y = NULL; slots = NULL;
+                y->refs = 1; idx_put(x); g_idx = x = y; y = NULL; slots = NULL;
             }
         }
         if (y) { y->slot = NULL; idx_free(y); }
         free(slots);
     }
+    if (x != t_idx) { if (x) x->refs++; idx_put(t_idx); t_idx = x; }
     pthread_mutex_unlock(&g_idx_mu);
     return x && x->gen == g ? x : NULL;
 }
