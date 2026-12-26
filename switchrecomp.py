@@ -378,8 +378,7 @@ def module_cflags(cc, opt, target_win, extra_flags=()):
     # Clang through the kit's zig: caps on LLVM's time in very large functions, the same code out (Longshot's ir_unit_flags, #62).
     # -6 % compile time on the generated code; FPS on the scripted route unchanged
     if is_zig(cc):
-        if target_win:
-            flags.append('-g0')  # omit CodeView records from the generated game objects
+        flags.append('-g0')  # omit debug records from the generated game objects
         # The SLP vectorizer took a quarter of the optimizer's time on the generated code, whose vector code is already explicit
         flags.append('-fno-slp-vectorize')
         flags += ['-mllvm', '-rotation-max-header-size=0', '-mllvm', '-cgpp-huge-func=1000', '-mllvm', '-grow-region-complexity-budget=1000']

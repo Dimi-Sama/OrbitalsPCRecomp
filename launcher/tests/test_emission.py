@@ -49,9 +49,9 @@ class EmissionTests(unittest.TestCase):
             self.assertEqual(self.sources(2), self.sources(1))
             pool.assert_called_once()
 
-    def test_windows_zig_only(self):
+    def test_zig_only(self):
         self.assertIn('-g0', sw.module_cflags('zig.exe', '2', True))
-        self.assertNotIn('-g0', sw.module_cflags('zig', '2', False))
+        self.assertIn('-g0', sw.module_cflags('zig', '2', False))
         self.assertNotIn('-g0', sw.module_cflags('gcc', '2', True))
 
     def expected_inputs(self, **changes):
