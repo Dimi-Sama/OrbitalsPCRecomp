@@ -22,6 +22,9 @@ CONTRACT_CHANGE = ("This version fixes the game code that could freeze the pictu
 PARTIAL = "Game code update (a few minutes)"
 PARTIAL_CHANGE = ("This version fixes the game code that could freeze the picture while the sound went on. Only the parts that changed "
                   "are compiled again.")
+RECIPE_CHANGE = ("This version compiles the game code without debug records, which take gigabytes on Linux. The game code has to be compiled "
+                 "again, once.")
+RELINK = "The game code already compiled on this PC is used again: this version only has to put it together."
 LAYOUT_CHANGE = ("Windows does not give the game its usual memory addresses on this PC, so it could not start. The game code has to be "
                  "compiled for other addresses, once.")
 KEPT = "Saves, settings and shader caches are kept, and the current game code stays until the new one passes its checks."
@@ -31,7 +34,23 @@ def partial(game):
     """Whether a recompilation can keep most of the installed module's objects (switchrecomp.reusable_objects)."""
     import switchrecomp as sw
     saved = build.read_manifest(game.root / core.MODULE)
-    return bool(saved and not needs_other_layout(saved) and sw.reusable_objects(saved, game.root / "Orbitals_build/objects-v1"))
+    return bool(saved and not needs_other_layout(saved)
+                and (relinks(game, saved) or sw.reusable_objects(saved, game.root / "Orbitals_build/objects-v1")))
+
+
+def relinks(game, saved):
+    """Whether only the build recipe's text changed since the module was compiled: same contract, same compiler options, so the
+    object cache still has every file (compile_all's key) and the recompilation translates and links again."""
+    import switchrecomp as sw
+    try:
+        inputs = saved["inputs"]
+        if inputs["contract"] != build.runtime_contract() or not module_clang(saved):
+            return False
+        options = sw.module_options("zig", sw.DEFAULT_OPT, core.WINDOWS, cpu_level.module_flags(saved))
+        return (inputs["options"]["compile"] == options["compile"] and inputs["options"]["recipe"] != options["recipe"]
+                and sum(1 for _ in (game.root / "Orbitals_build/objects-v1").glob("*.o")) >= 500)
+    except (KeyError, TypeError, AttributeError, OSError, ValueError):
+        return False
 
 
 def needs_other_layout(saved):
@@ -45,15 +64,16 @@ def title(game, choice):
 
 def recompile_reason(game):
     """The sentence a recompilation offer starts with: the contract change, or the generic one."""
-    if partial(game):
-        return PARTIAL_CHANGE
     saved = build.read_manifest(game.root / core.MODULE)
+    if partial(game):
+        return RELINK if relinks(game, saved) else PARTIAL_CHANGE
     if saved and needs_other_layout(saved):
         return LAYOUT_CHANGE
     recipe = build.functions_hash({"module_cflags", "module_ldflags", "extra_cflags", "compile_all", "link_module", "gen_module"})
-    if saved and (saved["inputs"].get("contract") not in (None, build.runtime_contract())
-                  or saved["inputs"].get("options", {}).get("recipe") not in (None, recipe)):
+    if saved and saved["inputs"].get("contract") not in (None, build.runtime_contract()):
         return CONTRACT_CHANGE
+    if saved and saved["inputs"].get("options", {}).get("recipe") not in (None, recipe):
+        return RECIPE_CHANGE
     return "This kit needs to build compatible game code before it can launch."
 JOURNAL = ".orbitals-update.json"
 LOCK = ".orbitals-update-lock"
