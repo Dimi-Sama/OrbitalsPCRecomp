@@ -489,7 +489,7 @@ void frontend_frame(void){
     else h=gpu_gl_screenshot(g_shot[0]? g_shot : NULL);
     fprintf(stderr,"\nframes=%d hash=%016llx\n",g_frames,(unsigned long long)h);
     hid_rumble_stop();
-    extern void save_hints(void); save_hints(); fflush(NULL); _exit(0); }
+    extern void save_hints(void); save_hints(); fflush(NULL); plat_profile_flush(); _exit(0); }
 }
 
 int backend_glq_ok(void){ return 1; }   /* GL calls go through glq */

@@ -740,7 +740,7 @@ int swr_main(int argc, char** argv){
 #if defined(_WIN32)
   TerminateProcess(GetCurrentProcess(),0);   /* don't join the guest threads */
 #endif
-  _exit(0);
+  plat_profile_flush(); _exit(0);
 }
 
 #if !defined(_WIN32)
