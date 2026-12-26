@@ -124,38 +124,51 @@ static void romfs_overlay(const char* path, int* has_layout_ini){
   LOG("RomFS: overlay %s, %d files\n",path,n);
 }
 
-/* The game's sound engine (Wwise) can mix on several worker threads, but the game leaves it at one: in co-op that thread alone needs most
-   of the time the sound lasts, and a slow or busy core cuts the sound (#36). Its number of workers is a setting of the engine, read
-   from the user's Game.ini. The section is added to a copy of the Game.ini served so far (next to the exe), if any.
-   SWR_AUDIO_WORKERS=1 leaves the game's own setting */
-#define AK_SECTION "[/Script/AkAudio.AkSwitch2InitializationSettings]"
+/* Settings of the engine, read from the user's config files (Orbitals/Saved/Config/Switch2). A section is added to a copy of the file served
+   so far (next to the exe), if any. A section the player already has there stays as it is. 1: added */
 static int dir_child(int di, const char* name, int add){
   int c=dn[di].first_child, last=-1;
   while(c>=0 && strcmp(dn[c].name,name)){ last=c; c=dn[c].next_sib; }
   if(c<0 && add){ c=add_dir(name,di); if(last<0) dn[di].first_child=c; else dn[last].next_sib=c; }
   return c; }
-static void audio_workers_ini(void){
-  extern int plat_ncpu(void); const char* v=getenv("SWR_AUDIO_WORKERS");
-  int workers= v && atoi(v)>0? atoi(v) : plat_ncpu()<4? 2 : 4; if(workers>8) workers=8;
-  int di=dir_child(0,"Orbitals",0); if(workers<2 || di<0) return;   /* not this game */
+static int user_config_add(const char* file, const char* section, const char* lines){
+  int di=dir_child(0,"Orbitals",0); if(di<0) return 0;   /* not this game */
   static const char* parts[]={"Saved","Config","Switch2"}; for(int i=0;i<3;i++) di=dir_child(di,parts[i],1);
-  int f=dn[di].first_file, last=-1; while(f>=0 && strcmp(fn[f].name,"Game.ini")){ last=f; f=fn[f].next_sib; }
+  int f=dn[di].first_file, last=-1; while(f>=0 && strcmp(fn[f].name,file)){ last=f; f=fn[f].next_sib; }
   char* text=NULL; size_t n=0;
   if(f>=0){
     FILE* in=plat_fopen(fn[f].host,"rb"); text=malloc((size_t)fn[f].size+1);
     if(in && text) n=fread(text,1,(size_t)fn[f].size,in);
     if(in) fclose(in);
-    if(!in || !text || n!=fn[f].size){ free(text); return; }
-    text[n]=0; if(strstr(text,AK_SECTION)){ free(text); return; }   /* the player's own choice */
+    if(!in || !text || n!=fn[f].size){ free(text); return 0; }
+    text[n]=0; if(strstr(text,section)){ free(text); return 0; }
   }
-  char out[1400]; snprintf(out,sizeof out,"%sGame.runtime.ini",g_exedir);
-  FILE* o=plat_fopen(out,"wb"); if(!o){ free(text); return; }
-  char add[256]; int m=snprintf(add,sizeof add,"\n" AK_SECTION "\nAdvancedSettings=(MaxNumJobWorkers=%d)\n",workers);
+  char out[1400]; snprintf(out,sizeof out,"%s%.*s.runtime.ini",g_exedir,(int)strcspn(file,"."),file);
+  FILE* o=plat_fopen(out,"wb"); if(!o){ free(text); return 0; }
+  char add[512]; int m=snprintf(add,sizeof add,"\n%s\n%s\n",section,lines);
   int ok= (!n || fwrite(text,1,n,o)==n) && fwrite(add,1,(size_t)m,o)==(size_t)m; if(fclose(o)) ok=0; free(text);
-  if(!ok) return;
+  if(!ok) return 0;
   if(f>=0){ free(fn[f].host); fn[f].host=strdup(out); fn[f].size=n+(size_t)m; }
-  else { f=add_file("Game.ini",di,(u64)m,out); if(last<0) dn[di].first_file=f; else fn[last].next_sib=f; }
-  LOG("audio: the game mixes its sound on up to %d threads (Game.ini)\n",workers); }
+  else { f=add_file(file,di,(u64)m,out); if(last<0) dn[di].first_file=f; else fn[last].next_sib=f; }
+  return 1; }
+
+/* The game's sound engine (Wwise) can mix on several worker threads, but the game leaves it at one: in co-op that thread alone needs most
+   of the time the sound lasts, and a slow or busy core cuts the sound (#36). SWR_AUDIO_WORKERS=1 leaves the game's own setting */
+static void audio_workers_ini(void){
+  extern int plat_ncpu(void); const char* v=getenv("SWR_AUDIO_WORKERS");
+  int workers= v && atoi(v)>0? atoi(v) : plat_ncpu()<4? 2 : 4; if(workers>8) workers=8;
+  char line[64]; snprintf(line,sizeof line,"AdvancedSettings=(MaxNumJobWorkers=%d)",workers);
+  if(workers>1 && user_config_add("Game.ini","[/Script/AkAudio.AkSwitch2InitializationSettings]",line))
+    LOG("audio: the game mixes its sound on up to %d threads (Game.ini)\n",workers); }
+
+/* The game lets its physics move by 33.3 ms a frame at most. Below 30 FPS the rest of the frame is lost: at 20 FPS objects fall and roll at
+   two thirds of their speed while the players keep theirs. With the engine's sub-steps a longer frame becomes several steps. The limit of one
+   step is a little over a thirtieth of a second, so frames at 30 FPS and more still take exactly one, as before; the three steps cover frames
+   down to 9 FPS. SWR_PHYSICS_SUBSTEPS=0 leaves the game's own setting */
+static void physics_ini(void){
+  const char* v=getenv("SWR_PHYSICS_SUBSTEPS"); if(v && *v=='0') return;
+  if(user_config_add("Engine.ini","[/Script/Engine.PhysicsSettings]","bSubstepping=True\nMaxSubstepDeltaTime=0.036500\nMaxSubsteps=3"))
+    LOG("physics: frames longer than 36.5 ms are simulated in several steps (Engine.ini)\n"); }
 
 static u32 rhash(u32 parent, const char* s){ u32 h=parent^123456789u; for(;*s;s++){ h=(h>>5)|(h<<27); h^=(u8)*s; } return h; }
 
@@ -173,6 +186,7 @@ static void romfs_build(const char* dir){
   romfs_overlay(orbitals_layout_overlay(),&layout_mounted);
   orbitals_layout_overlay_mounted(layout_mounted);
   audio_workers_ini();
+  physics_ini();
   /* table offsets */
   u32 doff=0; for(int i=0;i<ndn;i++){ dn[i].off=doff; doff+=0x18+((strlen(dn[i].name)+3)&~3u); }
   u32 foff=0; for(int i=0;i<nfn;i++){ fn[i].off=foff; foff+=0x20+((strlen(fn[i].name)+3)&~3u); }

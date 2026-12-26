@@ -100,7 +100,8 @@ Liftoff checks it against the existing recompiled module and copies it into each
 It builds the game locally and can prepare the shaders. Enable **Compile with Clang** to use it when the game code needs to be built.
 Keep the source folder in place for folder-based setups. A NUP setup keeps its
 extracted game data in the installation. Play uses Liftoff's profiles in the frontend's data directory. Button layout, TV resolution,
-and ultrawide overrides apply to the current session. RecompLauncher handles updates. [RecompLauncher setup guide](https://github.com/elripalda/RecompLauncher/blob/main/docs/DEVELOPERS.md#prepare-your-own-setup-step)
+and ultrawide overrides apply to the current session. **LAN co-op** opens Liftoff's lobby in its own window when you press Play, then starts the
+game with the other player; on Windows it needs Python with Tk (the python.org installer includes it). RecompLauncher handles updates. [RecompLauncher setup guide](https://github.com/elripalda/RecompLauncher/blob/main/docs/DEVELOPERS.md#prepare-your-own-setup-step)
 
 **Betas.** **SETTINGS > Update channel** is **Stable** unless you change it: only finished versions are offered. **Beta** also offers the test versions
 of the next update. Back up your saves first. After going back to Stable, you keep the beta you have until the next finished version.

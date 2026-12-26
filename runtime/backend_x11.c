@@ -19,6 +19,8 @@
 #include <dlfcn.h>
 #include <time.h>
 #include "orbitals_buttons.h"
+#include "orbitals_prompts.h"
+#include "app_icon.h"
 
 static Display* dpy; static Window win; static Atom wm_delete, a_state, a_fs; static Cursor g_blank;
 static volatile int g_ww=1280, g_wh=720; static int g_fullscreen=0, g_want_fs=1;
@@ -129,6 +131,7 @@ static void pad_scan(void){
     sdl.Close(g_pad_gc[slot]); g_pad_gc[slot]=NULL; g_pad_id[slot]=-1;
     LOG("controllers: player %d disconnected\n",slot+1);
     orbitals_buttons_pad(slot,NULL,0);
+    orbitals_prompts_pad(slot,NULL,0);
   }
   u64 now=plat_ns();
   if((g_pad_gc[0] && g_pad_gc[1]) || now-g_pad_scan<500000000ull) return;
@@ -146,6 +149,7 @@ static void pad_scan(void){
     const char* name=sdl.Name(pad);
     LOG("controllers: player %d: %s\n",slot+1,name? name : "connected");
     orbitals_buttons_pad(slot,name? name : "controller",0);
+    orbitals_prompts_pad(slot,name? name : "controller",0);
   }
 }
 
@@ -252,6 +256,10 @@ void video_init(const char* title){
   }
   XStoreName(dpy,win,g_title);
   { XClassHint ch={(char*)"switchrecomp",(char*)"SwitchRecomp"}; XSetClassHint(dpy,win,&ch); }
+  { /* _NET_WM_ICON: for each size its width, its height and the pixels, each in a long */
+    static const int size[]={16,24,32,48,64,128}; static unsigned px[APP_ICON_SIZE*APP_ICON_SIZE]; static unsigned long icon[2*6+16*16+24*24+32*32+48*48+64*64+128*128]; int n=0;
+    for(int i=0;i<6;i++){ int s=size[i]; app_icon_draw(px,s); icon[n++]=(unsigned long)s; icon[n++]=(unsigned long)s; for(int k=0;k<s*s;k++) icon[n++]=px[k]; }
+    XChangeProperty(dpy,win,XInternAtom(dpy,"_NET_WM_ICON",False),XA_CARDINAL,32,PropModeReplace,(unsigned char*)icon,n); }
   wm_delete=XInternAtom(dpy,"WM_DELETE_WINDOW",False); XSetWMProtocols(dpy,win,&wm_delete,1);
   a_state=XInternAtom(dpy,"_NET_WM_STATE",False); a_fs=XInternAtom(dpy,"_NET_WM_STATE_FULLSCREEN",False);
   { static char none[8]; XColor black; memset(&black,0,sizeof black);
@@ -451,10 +459,15 @@ void video_poll(void){
     mouse_time=now;
     mouse_moved=0;
   }
+  PromptInput prompts={keyboard_player,g_kb_natural,mouse_mode,k|keyboard->buttons,{0}};
   for(int slot=0;slot<2;slot++){
+    PadState own={0};
+    pad_read(g_pad_gc[slot],&own);
+    prompts.pad[slot]=own.buttons|(u64)(own.lx || own.ly || own.rx || own.ry)<<63;
     pad_read(g_pad_gc[slot],&pads[slot]);
     hid_rumble_update(slot,(u32)g_pad_id[slot]+1,!g_quit && g_vibration);
   }
+  orbitals_prompts_poll(&prompts);
   quit_chord(pads[0].buttons|pads[1].buttons);
   /* test input: --press=hex --press_at=ms, or --script=ms:hex,ms:hex,... */
   u64 el=(plat_ns()-g_start)/1000000ull;

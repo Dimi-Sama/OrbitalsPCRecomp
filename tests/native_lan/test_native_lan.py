@@ -536,6 +536,10 @@ class LinkTests(unittest.TestCase):
     def test_return_to_menu_and_authenticated_end(self):
         self.run_case("return_menu", SWR_LAN_SYNC="1", SWR_LAN_WAIT_WORLD="1")
 
+    def test_joiner_goes_back_when_the_host_is_gone(self):
+        self.run_case("host_lost", SWR_LAN_SYNC="1", SWR_LAN_WAIT_WORLD="1")
+        self.run_case("host_lost", SWR_LAN_SYNC="1", SWR_LAN_WAIT_WORLD="1", SWR_LAN_ROLE="join")
+
     def test_second_session_starts_without_stale_end(self):
         self.run_case("second_session", SWR_LAN_SYNC="1", SWR_LAN_WAIT_WORLD="1")
 

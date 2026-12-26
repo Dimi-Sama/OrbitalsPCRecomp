@@ -67,15 +67,7 @@ class Dialog:
     def __init__(self, parent, title, text, labels, alarm=False, value=None, check=None, masked=False):
         window = parent.winfo_toplevel()
         self.answer, self.check, self.entry = None, check, None
-        self.cover = tk.Frame(window, bg=BLUE_D, takefocus=0)
-        self.cover.place(x=0, y=0, relwidth=1, relheight=1)
-        shadow = tk.Frame(self.cover, bg=SHADOW)   # hard, like the title screen's card's
-        card = tk.Frame(self.cover, bg=BG)
-        card.place(relx=0.5, rely=0.46, anchor="center")
-        card.bind("<Configure>", lambda e: shadow.place(relx=0.5, rely=0.46, x=px(9), y=px(9), anchor="center", width=e.width, height=e.height))
-        tk.Frame(card, bg=RED if alarm else CYAN, width=px(7)).pack(side="left", fill="y")
-        body = tk.Frame(card, bg=BG)
-        body.pack(side="left", padx=px(24), pady=px(20))
+        body = self.card(window, alarm)
         headline(body, title, size=20, wraplength=px(520)).pack(anchor="w")
         tk.Frame(body, bg=BG, width=px(420), height=px(6)).pack()
         label(body, text, color=INK if value is None else MUTED, wraplength=px(520)).pack(anchor="w")
@@ -90,18 +82,39 @@ class Dialog:
         self.error.pack(anchor="w")
         row = tk.Frame(body, bg=BG)
         row.pack(anchor="w", pady=(px(8), 0))
-        self.buttons = []
-        for number, text in enumerate(labels):
-            button = ttk.Button(row, text=text.upper(), command=lambda n=number: self.take(n), style="Play.TButton" if not number and not alarm else "TButton")
-            button.pack(side="left", padx=(0, px(8)))
-            button.bind("<Return>", lambda e, n=number: self.take(n))
-            for key, x, y in (("<Left>", -1, 0), ("<Right>", 1, 0), ("<Up>", 0, -1), ("<Down>", 0, 1)):
-                button.bind(key, lambda e, x=x, y=y: self.go(e.widget, x, y))
-            self.buttons.append(button)
+        self.buttons = [self.button(row, text, lambda n=number: self.take(n), not number and not alarm) for number, text in enumerate(labels)]
         if self.entry:
             self.entry.bind("<Return>", lambda e: self.take(0))
             self.entry.bind("<Down>", lambda e: self.go(self.entry, 0, 1))
         self.seal(self.cover)
+        self.wait(window)
+
+    def card(self, window, alarm=False):
+        """The card over the window: the frame its contents go in."""
+        self.cover = tk.Frame(window, bg=BLUE_D, takefocus=0)
+        self.cover.place(x=0, y=0, relwidth=1, relheight=1)
+        shadow = tk.Frame(self.cover, bg=SHADOW)   # hard, like the title screen's card's
+        card = tk.Frame(self.cover, bg=BG)
+        card.place(relx=0.5, rely=0.46, anchor="center")
+        card.bind("<Configure>", lambda e: shadow.place(relx=0.5, rely=0.46, x=px(9), y=px(9), anchor="center", width=e.width, height=e.height))
+        tk.Frame(card, bg=RED if alarm else CYAN, width=px(7)).pack(side="left", fill="y")
+        body = tk.Frame(card, bg=BG)
+        body.pack(side="left", padx=px(24), pady=px(20))
+        return body
+
+    def button(self, row, text, command, usual=False, side="left"):
+        button = ttk.Button(row, text=text.upper(), command=command, style="Play.TButton" if usual else "TButton")
+        if side == "left":
+            button.pack(side="left", padx=(0, px(8)))
+        else:
+            button.pack(side=side, fill="x", pady=(0, px(6)))
+        button.bind("<Return>", lambda e: command() or "break")
+        for key, x, y in (("<Left>", -1, 0), ("<Right>", 1, 0), ("<Up>", 0, -1), ("<Down>", 0, 1)):
+            button.bind(key, lambda e, x=x, y=y: self.go(e.widget, x, y))
+        return button
+
+    def wait(self, window):
+        """Until the card is gone."""
         before = focused(window)
         grabbed = window.grab_current()
         open_dialogs.append(self)

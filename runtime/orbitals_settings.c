@@ -429,11 +429,14 @@ static u64 cam_site(const SwrModInfo* mod,const u32* offs,const u32* sig,int n){
   return 0;
 }
 
+#include "orbitals_motion.h"
+
 void orbitals_camera_install(void){
   extern u64 hle_symbol(const char*);
   const SwrModInfo* main_mod=NULL;
   for(u32 i=0;i<g_mod->nmods;i++) if(!strcmp(g_mod->mods[i].name,"main")) main_mod=&g_mod->mods[i];
   if(!main_mod) return;
+  orbitals_motion_install(main_mod);
   u64 c1=cam_site(main_mod,cam_off_c,cam_sig_c,5), u1=cam_site(main_mod,cam_off_u,cam_sig_u,4);
   if(!c1 || !u1){ LOG("Orbitals: camera projection not found in this game build (fov and ultrawide_fov off)\n"); return; }
   u64 tan_pc=hle_symbol("tan");

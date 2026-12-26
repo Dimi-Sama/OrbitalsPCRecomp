@@ -18,6 +18,7 @@ const char* g_runtime_version=SWR_RUNTIME_VERSION;
 #include "lan_link.h"
 #include "audio.h"
 #include "orbitals_buttons.h"
+#include "orbitals_prompts.h"
 #include <stdatomic.h>
 #include <sys/stat.h>
 static int g_opt_null_trap;   /* null_trap= in the ini */
@@ -255,7 +256,7 @@ static const char* ini_get(const char* k, const char* def){ for(int i=0;i<g_ini_
 
 static void ini_apply(const char* k, const char* v){
     if(!strcmp(k,"docked")) g_opt_docked=atoi(v);
-    else if(!strncmp(k,"button_",7)) orbitals_buttons_ini(k,v);
+    else if(!strncmp(k,"button_",7)){ orbitals_buttons_ini(k,v); orbitals_prompts_ini(k,v); }
     else if(!strcmp(k,"display_resolution")){
       char* end;
       long height=strtol(v,&end,10);
@@ -687,7 +688,7 @@ int swr_main(int argc, char** argv){
     if(f){ u8 h[0x20]; if(fread(h,1,0x20,f)==0x20 && !memcmp(h,"META",4)){ u32 v; memcpy(&v,h+0x14,4); g_sysres_size=v; } fclose(f); }
     LOG("npdm: system resource %.1f MB\n",g_sysres_size/1048576.0); }
   services_init(); romfs_init();
-  for(u32 i=0;i<g_mod->nmods;i++) orbitals_buttons_install(&g_mod->mods[i]);
+  for(u32 i=0;i<g_mod->nmods;i++) orbitals_prompts_install(&g_mod->mods[i]);
   gpu_init();
   { extern void hle_install(void); hle_install(); }
   if (!native_lan_install()) fatal("Native LAN initialization failed. See the runtime log for details.");

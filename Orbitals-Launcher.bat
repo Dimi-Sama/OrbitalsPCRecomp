@@ -5,6 +5,8 @@ rem the build tools into this folder, each checked against its pinned SHA-256.
 setlocal
 cd /d "%~dp0"
 if /i "%~1"=="--play" if "%RECOMPLAUNCHER%"=="1" if not defined RECOMPLAUNCHER_VERSION goto liftoff
+set "PREPARE="
+if /i "%~1"=="--prepare" set "PREPARE=1"
 if /i "%~1"=="--prepare" goto windowless
 if /i "%~1"=="--play" goto windowless
 :liftoff
@@ -45,20 +47,38 @@ echo then run Orbitals-Launcher.bat again. Without the launcher: see README.md, 
 pause
 exit /b 1
 :windowless
-rem RecompLauncher setup and play take no Tk and print progress to stdout.
+rem RecompLauncher setup and play take no Tk and print progress to stdout. LAN co-op opens its lobby in a window: that needs Tk.
 set "PYL="
+set "LAN="
+:findlan
+if /i "%~1"=="--lan" set "LAN=1"
+shift /1
+if not "%~1"=="" goto findlan
+if defined LAN goto windowlesstk
 if exist "python\python.exe" set "PYL=python\python.exe"
 for %%C in ("py -3.14" "py -3.13" "py -3.12" "python") do (
   if not defined PYL (
     %%~C -c "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)" >nul 2>nul && set "PYL=%%~C"
   )
 )
-if not defined PYL if /i "%~1"=="--prepare" (
+if not defined PYL if defined PREPARE (
   "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "tools\bootstrap-python.ps1"
 )
 if not defined PYL if exist "python\python.exe" set "PYL=python\python.exe"
 if not defined PYL (
   echo Python is missing. Run Install.bat, then try again.
+  exit /b 1
+)
+%PYL% -B -m launcher %*
+exit /b %errorlevel%
+:windowlesstk
+for %%C in ("py -3.14" "py -3.13" "py -3.12" "python" "python\python.exe") do (
+  if not defined PYL (
+    %%~C -c "import sys, tkinter; sys.exit(0 if sys.version_info >= (3, 12) else 1)" >nul 2>nul && set "PYL=%%~C"
+  )
+)
+if not defined PYL (
+  echo LAN co-op opens a window and needs Python 3.12 or newer with Tk. Install it from python.org and keep "tcl/tk and IDLE" checked.
   exit /b 1
 )
 %PYL% -B -m launcher %*

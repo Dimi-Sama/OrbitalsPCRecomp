@@ -54,6 +54,14 @@
   },
   "settings": [
     {
+      "id": "lan", "label": "LAN co-op (experimental)", "in": "args",
+      "help": "On opens a lobby when you press Play: one player creates a game, the other sees it and joins, then both games start. For two machines on one network, each with its own copy of the game. The other player can use Liftoff or RecompLauncher.",
+      "choices": [
+        { "label": "Off", "args": [] },
+        { "label": "On", "args": ["--lan"] }
+      ]
+    },
+    {
       "id": "preset", "label": "Graphics", "in": "args",
       "help": "High is the game's own rendering, 3D at 1080p. Low draws the 3D at 900p and Performance at 720p, for slower GPUs and handhelds.",
       "choices": [
@@ -180,7 +188,7 @@
     },
     {
       "id": "button_layout", "label": "Button layout", "in": "args", "group": "Controls",
-      "help": "Choose the controller icons and menu buttons for this session. Automatic follows player 1's controller (PlayStation, Xbox or Nintendo; the Steam Deck counts as Xbox). Xbox and PlayStation confirm with the bottom button and go back with the right button.",
+      "help": "Choose the controller icons and menu buttons for this session. Automatic shows each player the buttons of their own controller (PlayStation, Xbox or Nintendo; the Steam Deck counts as Xbox) or the keyboard. Xbox and PlayStation confirm with the bottom button and go back with the right button.",
       "choices": [
         { "label": "Liftoff profile", "args": [] },
         { "label": "Automatic", "args": ["--set=button_layout=Automatic"] },

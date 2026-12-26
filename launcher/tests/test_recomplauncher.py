@@ -361,6 +361,9 @@ class RecompLauncherTest(unittest.TestCase):
         manifest = json.loads((core.REPO / "recomplauncher.json").read_text(encoding="utf-8"))
         seen = set()
         for row in manifest["settings"]:
+            if row["id"] == "lan":   # a mode of --play, not a setting
+                self.assertEqual([choice["args"] for choice in row["choices"]], [[], ["--lan"]])
+                continue
             for choice in row.get("choices", []):
                 for text in choice["args"]:
                     key, value = managed.setting(text.removeprefix("--set="))
@@ -374,6 +377,55 @@ class RecompLauncherTest(unittest.TestCase):
             self.assertIn(key, seen)
         upscale = next(row for row in manifest["settings"] if row["id"] == "upscale")
         self.assertTrue({"--set=upscale=FSR temporal", "--set=upscale=DLSS"} <= {a for c in upscale["choices"] for a in c["args"]})
+
+    def test_lan_opens_the_lobby_first_and_starts_the_game_with_its_session(self):
+        self.prepare_fixture()
+        session, run = object(), self.root / "run"
+        run.mkdir()
+        (run / "Orbitals.log").write_bytes(b"LAN: returning joiner to launcher")
+        for version in ("test", ""):   # RecompLauncher, Quiver
+            with self.subTest(version=version), patch.dict(os.environ, {"RECOMPLAUNCHER_VERSION": version}), \
+                    patch.object(managed.code_update, "kit_differs", return_value=False), \
+                    patch("launcher.lobby_window.choose_session", return_value=session) as lobby, patch.object(managed, "finish_session"), \
+                    patch.object(managed, "launch", return_value=(SimpleNamespace(wait=lambda: 0), run)) as launch:
+                code, out = self.run_managed("--play", "--set=keyboard=2", "--lan")
+                self.assertEqual(code, 0, out)
+                self.assertIs(launch.call_args.kwargs["lan_session"], session)
+                self.assertEqual(launch.call_args.kwargs["overrides"], {"keyboard": 2})
+                self.assertIn("The host left", out)
+                lobby.return_value = None
+                launch.reset_mock()
+                code, out = self.run_managed("--play", "--lan")
+                self.assertEqual(code, 0, out)
+                self.assertIn("cancelled", out)
+                launch.assert_not_called()
+                self.run_managed("--play")
+                self.assertNotIn("lan_session", launch.call_args.kwargs)
+                self.assertEqual(lobby.call_count, 2)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.run_managed("--prepare", "--lan")
+
+    def test_lan_without_tk_says_what_to_install(self):
+        self.prepare_fixture()
+        with patch.dict(sys.modules, {"launcher.lobby_window": None}), patch.object(managed, "launch") as launch:
+            code, out = self.run_managed("--play", "--lan")
+        self.assertEqual(code, 1, out)
+        self.assertIn("Python with Tk", out)
+        launch.assert_not_called()
+
+    def test_lan_needs_a_supported_game_with_the_lan_mode(self):
+        from launcher import lobby_window
+        self.prepare_fixture()
+        game = core.installation(self.game)
+        with patch.object(lobby_window, "LobbyWindow") as window:
+            with patch.object(lobby_window, "game_supported", return_value=False), self.assertRaisesRegex(core.LauncherError, "1.0.5"):
+                lobby_window.choose_session(game, None)
+            with patch.object(lobby_window, "game_supported", return_value=True):
+                with self.assertRaisesRegex(core.LauncherError, "no LAN mode"):
+                    lobby_window.choose_session(game, None)
+                with (self.game / core.EXE).open("ab") as exe:
+                    exe.write(b"\0--check-lan\0")
+                self.assertIs(lobby_window.choose_session(game, None), window.return_value.choose.return_value)
 
     def test_button_layout_manifest_choices_apply_to_both_frontends_for_one_session(self):
         self.prepare_fixture()

@@ -18,6 +18,11 @@ PORT = 47016
 # Require matching first-frame support for both lobby participants.
 MAGIC = b"ORB-LAN\x03" + bytes.fromhex("d6efcc0a51c1c792e1a83d986077ce97")
 QUERY, OFFER, HELLO = (MAGIC + x for x in (b"?", b"!", b"+"))
+# The name of a player's machine, for the launcher's list. A datagram of its own: launchers that do not know it ignore it.
+NAME = MAGIC + b"n"
+# A firewall on the host's side drops the searches of the others, not what the host sends: it also announces its game (BEACON, room,
+# name), and a joiner that cannot reach it answers "call me" (CALL, room): then the host opens the connection.
+BEACON, CALL = MAGIC + b"b", MAGIC + b"c"
 EMPTY = bytes(8)
 BROADCAST_NETS = tuple(map(ipaddress.IPv4Network, (
     "192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "26.0.0.0/8")))
@@ -82,8 +87,27 @@ def label(room):
     return "Orbitals-" + room.hex()[:6].upper()
 
 
-def discover(addresses, targets=None, port=PORT, seconds=2.4):
-    """Send one lobby query per interface per round, never enumerate peers."""
+def clean_name(text):
+    """A name as it is shown: printable, one line, at most 24 characters."""
+    return " ".join("".join(ch if ch.isprintable() else " " for ch in text).split())[:24]
+
+
+def name_packet(token, room, name):
+    return NAME + token + room + clean_name(name).encode("utf-8")
+
+
+def read_name(data, token=None):
+    """(room, name) of a name datagram, None for anything else."""
+    if not data.startswith(NAME) or not len(NAME) + 20 < len(data) <= len(NAME) + 20 + 96:
+        return None
+    if token is not None and data[len(NAME):len(NAME) + 12] != token:
+        return None
+    name = clean_name(data[len(NAME) + 20:].decode("utf-8", errors="replace"))
+    return (data[len(NAME) + 12:len(NAME) + 20], name) if name else None
+
+
+def discover(addresses, targets=None, port=PORT, seconds=2.4, names=None):
+    """Send one lobby query per interface per round, never enumerate peers. `names`: filled with {room: name}."""
     targets = networks() if targets is None else targets
     token = secrets.token_bytes(12)
     found = {}
@@ -111,7 +135,9 @@ def discover(addresses, targets=None, port=PORT, seconds=2.4):
                     break
             for sock in select.select(list(sockets), [], [], min(again, end) - now)[0]:
                 try:
-                    data, (addr, source) = sock.recvfrom(128)
+                    data, (addr, source) = sock.recvfrom(192)
+                    if source == port and names is not None and len(names) < 32 and (named := read_name(data, token)):
+                        names[named[0]] = named[1]
                     if source != port or len(data) != len(OFFER) + 20 or data[:-8] != OFFER + token:
                         continue
                     source_ip, remote = addresses(addr, sock.getsockname()[0], port)

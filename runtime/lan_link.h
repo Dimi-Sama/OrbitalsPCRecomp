@@ -32,4 +32,9 @@ uint32_t lan_scene_probe(void);
 int lan_wait_scene(uint32_t load);
 void lan_scene_submitted(uint32_t load);
 int lan_session_update(int menu, int playing);
+/* What this player and the other one play with (orbitals_prompts.h), 0 unknown. Any thread. */
+void lan_set_device(int device);
+int lan_peer_device(void);
+/* 1 when this machine joined the other one's session. Any thread. */
+int lan_is_joiner(void);
 #endif

@@ -17,7 +17,7 @@
 - **A flash when the second player gets a camera after a cutscene** with DLSS was addressed (the upscaler's history restarts on a camera cut) but is not confirmed on the reporter's PC.
 - **Heavy co-op scenes can fall below 60 FPS on fast CPUs** (about 5,900 draws and 15 to 18 ms of translation per frame measured on a 7800X3D with an RTX 5080). The translation thread, not the GPU, is the limit. A profile (`profile=1`) of such a scene would help.
 - The title screen no longer offers to recompile the game code by itself; **Tools** can still do it.
-- LAN co-op is experimental ([docs/NATIVE_LAN.md](docs/NATIVE_LAN.md)). Liftoff's **LAN CO-OP** page only links the two PCs (host or join, the other PC's IPv4 address, a key): the synchronised loading and cutscenes, the lobby discovery and the Smooth profile are in the command-line LAN launcher (`tools/native_lan`). RecompLauncher and Quiver start the game without LAN.
+- LAN co-op is experimental ([docs/NATIVE_LAN.md](docs/NATIVE_LAN.md)). In v0.2.0 and v0.2.1, Liftoff's **LAN CO-OP** page only links the two PCs, and RecompLauncher and Quiver start the game without LAN. The next version has a lobby in all three. The Smooth profile stays in the command-line LAN launcher (`tools/native_lan`).
 
 Earlier open issues of v0.1.7 below still apply unless marked fixed.
 

@@ -11,6 +11,7 @@
 #include <windows.h>
 #include <math.h>
 #include "orbitals_buttons.h"
+#include "orbitals_prompts.h"
 #include <mmsystem.h>  /* timeBeginPeriod (windows.h leaves it out with WIN32_LEAN_AND_MEAN) */
 
 static HWND g_hwnd; static HDC g_hdc; static HGLRC g_ctx, g_wctx[3]; static volatile int g_wnext;
@@ -576,6 +577,7 @@ static void gyro_poll_devices(const WinGamepad* devices, int allowed){
                       devices[i].zl,m,n,devices[i].has_gyro==1,allowed);
   }
 }
+static u64 pad_used(const PadState* p){ return p->buttons|(u64)(abs(p->lx)>16000 || abs(p->ly)>16000 || abs(p->rx)>16000 || abs(p->ry)>16000)<<63; }
 void video_poll(void){
   if(g_script_file[0]) script_file_poll();
   int foreground=GetForegroundWindow()==g_hwnd && !g_controls_open;
@@ -615,6 +617,7 @@ void video_poll(void){
       LOG("gamepad: P%d %s, id=%u VID:PID=%04x:%04x\n",i+1,devices[i].id?devices[i].name:"disconnected",
           devices[i].id,devices[i].vendor,devices[i].product);
       orbitals_buttons_pad(i,devices[i].id?devices[i].name:NULL,devices[i].vendor);
+      orbitals_prompts_pad(i,devices[i].id?devices[i].name:NULL,devices[i].vendor);
       last_ids[i]=devices[i].id;
     }
     if(focused) pads[i]=devices[i].pad;
@@ -623,6 +626,7 @@ void video_poll(void){
      so one pad and the keyboard make two players; player 2 is connected even without a second gamepad */
   int kb2=__atomic_load_n(&g_kb_player,__ATOMIC_RELAXED)==2 && (devices[0].id || g_script[0] || g_script_file[0]);
   u64 kb_b=b; i32 kb_lx=lx, kb_ly=ly, kb_rx=rx, kb_ry=ry;
+  orbitals_prompts_poll(&(PromptInput){kb2,__atomic_load_n(&g_kb_natural,__ATOMIC_RELAXED),g_mouse_mode,k|b,{pad_used(&pads[0]),pad_used(&pads[1])}});
   if(kb2){ b=0; lx=ly=rx=ry=0; }
   /* Explicit test scripts provide controllers even when no physical pads are attached. */
   __atomic_store_n(&g_pad1_connected,devices[0].id!=0 || g_script[0]!=0 || g_script_file[0]!=0,__ATOMIC_RELEASE);

@@ -19,7 +19,8 @@
 #include "lan_transition.h"
 #include "lan_world.h"
 enum { HELLO=1, CONFIRM, DATA, BYE, TRANSITION, SESSION_END, HEADER=36, MAC=32, STATUS_SIZE=12 };
-enum { DRAW_GRACE_MS=6000, DRAW_HOLD_MS=8000, MENU_CONFIRM_MS=3500 };
+enum { DRAW_GRACE_MS=6000, DRAW_HOLD_MS=8000, MENU_CONFIRM_MS=3500,
+    PEER_SILENT_MS=10000, HOST_LOST_MS=60000 };
 #ifdef _WIN32
 typedef SOCKET LanSocket;
 #else
@@ -48,12 +49,13 @@ typedef struct {
     u8 movie, peer_movie;
     u32 peer_movie_load;
     int drawn, peer_drawn, played, ending;
-    u64 drawn_at, last_game_send, menu_since, next_end;
+    u64 drawn_at, last_game_send, menu_since, next_end, host_lost;
 } LanLink;
 static LanLink link_state = {.sock=INVALID_SOCKET};
 static int card_edge, input_gate;
 static LanClock play_clock;
 static int world_enabled;
+static int own_device, peer_device, joiner;
 /* Low bits identify the render milestone, high bits the local load. A late
    callback cannot advance a newer load with a stale compare/exchange. */
 enum { DRAW_ARMED=1, DRAW_SEEN=2, DRAW_QUEUED=3 };
@@ -130,6 +132,10 @@ u32 lan_before_present(void) {
 void lan_after_present(u32 load) {
     LOG("LAN: playback %u first present submitted\n",load);
 }
+
+void lan_set_device(int device) { __atomic_store_n(&own_device,device,__ATOMIC_RELAXED); }
+int lan_peer_device(void) { return __atomic_load_n(&peer_device,__ATOMIC_RELAXED); }
+int lan_is_joiner(void) { return __atomic_load_n(&joiner,__ATOMIC_RELAXED); }
 
 int lan_world_enabled(void) {
     return __atomic_load_n(&world_enabled,__ATOMIC_ACQUIRE);
@@ -308,6 +314,7 @@ int lan_open(int host, u32 *local, u32 *remote) {
         return 0;
     }
     l->role=host?1:2;
+    __atomic_store_n(&joiner,!host,__ATOMIC_RELAXED);
     const char *sync=getenv("SWR_LAN_SYNC");
     l->sync_enabled=sync && !strcmp(sync,"1");
     const char *world=getenv("SWR_LAN_WAIT_WORLD");
@@ -453,7 +460,7 @@ static void transition_tick(LanLink *l, u64 now) {
         t->next_send=0;
     }
     if (now>=t->next_send) {
-        u8 body[STATUS_SIZE]={l->world ? 4 : 1,a.phase,l->movie,(u8)l->drawn};
+        u8 body[STATUS_SIZE]={l->world ? 4 : 1,a.phase,l->movie,(u8)(l->drawn|__atomic_load_n(&own_device,__ATOMIC_RELAXED)<<4)};
         memcpy(body+4,&a.id,4);
         memcpy(body+8,&a.match,4);
         transmit(TRANSITION,0,0,body,sizeof body);
@@ -478,6 +485,7 @@ void lan_begin_movie(unsigned movie) {
 }
 
 static void disconnect_peer(LanLink *l) {
+    if (l->role==2 && l->world && l->game_tx && l->game_rx) l->host_lost=l->last_rx;
     reset_transition(l);
     LOG("LAN: peer disconnected, resetting session\n");
     l->ready=0;
@@ -529,8 +537,9 @@ static void accept_packet(LanLink *l, u8 *b, int len, u64 now, LanReceive receiv
     }
     if (b[4]==TRANSITION) {
         const u8 *body=b+HEADER;
-        if (!l->ready || echo!=l->local || src || dst || body[3]>1 ||
-            (body[3] && (!l->world || !body[2]))) return;
+        int drawn=body[3]&15, device=body[3]>>4;
+        if (!l->ready || echo!=l->local || src || dst || drawn>1 || device>4 ||
+            (drawn && (!l->world || !body[2]))) return;
         /* Never park against a controls-only peer or a different extension. */
         if (body[0]!=(l->world ? 4 : 1) || body[2]>(l->world ? 99 : 0)) return;
         LanStatus p={.phase=body[1]};
@@ -539,7 +548,8 @@ static void accept_packet(LanLink *l, u8 *b, int len, u64 now, LanReceive receiv
         if (!tr_valid(p) || (body[2] && !p.match) || !new_sequence(l,seq)) return;
         if (seq<=l->transition.last_seq) return;
         l->peer_movie=body[2];
-        l->peer_drawn=body[3];
+        l->peer_drawn=drawn;
+        __atomic_store_n(&peer_device,device,__ATOMIC_RELAXED);
         l->peer_movie_load=p.id;
         if (!l->transition.last_seq) LOG("LAN: peer supports loading coordination\n");
         tr_observe(&l->transition,p,seq,now);
@@ -550,7 +560,7 @@ static void accept_packet(LanLink *l, u8 *b, int len, u64 now, LanReceive receiv
         l->remote=sender;
         l->ready=1;
         l->ending=0; /* a stale end from a previous session must not end this one */
-        l->next_end=0;
+        l->next_end=l->host_lost=0;
         transmit(CONFIRM,0,0,NULL,0);
         LOG("LAN: peer authenticated (gameplay connection pending)\n");
     }
@@ -570,7 +580,14 @@ static void accept_packet(LanLink *l, u8 *b, int len, u64 now, LanReceive receiv
 int lan_session_update(int menu, int playing) {
     LanLink *l=&link_state;
     if (!l->world) return 0;
-    if (l->role==2) return l->ending;
+    if (l->role==2) {
+        /* A short cut heals by itself. After a minute the game has given up on the host and would stay on a black screen. */
+        if (!l->ending && l->host_lost && plat_ns()/1000000-l->host_lost>=HOST_LOST_MS) {
+            l->ending=1;
+            LOG("LAN: host lost for a minute\n");
+        }
+        return l->ending;
+    }
     if (!l->ready || !l->game_tx || !l->game_rx || (!l->played && !l->transition.local.match)) return 0;
     u64 now=plat_ns()/1000000;
     if (playing && l->transition.local.phase==TR_RELEASE) l->played=1;
@@ -596,7 +613,7 @@ int lan_poll(LanReceive receive) {
     LanLink *l=&link_state;
     if (l->sock==INVALID_SOCKET) return 0;
     u64 now=plat_ns()/1000000;
-    if (l->ready && now-l->last_rx>10000) {
+    if (l->ready && now-l->last_rx>PEER_SILENT_MS) {
         disconnect_peer(l);
         return 0; /* Flush the SDK queues before accepting a new session. */
     }

@@ -25,15 +25,18 @@ Liftoff uses **SwitchRecomp by MZ Labs**. Each PC runs its own game and exchange
 
 ## Start LAN co-op in Liftoff
 
-Liftoff's **LAN CO-OP** page only links the two PCs: it gives each game its role, the other PC's address and a shared key. It does not run the lobby discovery, and it does not turn on the synchronised loading and cutscenes (`SWR_LAN_SYNC`, `SWR_LAN_WAIT_WORLD`) or the Smooth frame profile: those belong to the command-line launcher described below (`launch.py menu --frames smooth --wait-world`, `Orbitals LAN.cmd`). RecompLauncher and Quiver start the game without a LAN session (their manifest has no LAN setting).
+Liftoff's **LAN CO-OP** opens a lobby: a game created on one machine shows up on the other, and both games start together with their role, the other machine's address and a key made for this session. It also turns on the synchronised loading and cutscenes: the player who loads faster waits for the other, for a limited time ([LAN_TRANSITIONS.md](LAN_TRANSITIONS.md)). `SWR_LAN_SYNC=0` turns it off. The Smooth frame profile belongs to the command-line launcher described below (`launch.py menu --frames smooth --wait-world`, `Orbitals LAN.cmd`). RecompLauncher and Quiver have a **LAN co-op** setting: when it is on, Play opens the same lobby in its own window before the game.
 
 Set up the full Orbitals 1.0.5 build in Liftoff on both PCs. If you have time, prepare shaders on each PC before starting the session.
 
-1. Select **LAN CO-OP** on both PCs. Choose **Host** on one and **Join** on the other.
-2. Enter the other PC's private IPv4 address on each PC. The host can copy the generated session key and share it privately with the joining player.
-3. Wait for both title screens, then choose **Play Local** in each game. The lobby shows **Play Online** once it has connected. The host can start the game when both players are ready.
+1. Select **LAN CO-OP** on both machines. One player selects **Create a game**.
+2. The game shows up on the other machine under the host's computer name. Select it.
+3. Both screens show the same six-digit number. The host selects **Accept**. Liftoff checks the connection, counts down and starts both games.
+4. Wait for both title screens, then choose **Play Local** in each game. The lobby shows **Play Online** once it has connected. The host can start the game when both players are ready.
 
-Liftoff uses the selected save profile, graphics settings and shader cache. The key is passed to the game for this session, and the launcher removes the LAN overlay once the game closes.
+Liftoff uses the selected save profile, graphics settings and shader cache. The lobby uses UDP and TCP port 47016 and the game UDP port 47015. If a firewall asks, allow Liftoff and Orbitals on private networks. When the game does not show up by itself (Tailscale, networks that block announcements), the joining player selects **Type an address** and enters the host's private IPv4 address. The key is passed to the game for this session, and the launcher removes the LAN overlay once the game closes. A cut of up to 30 seconds healed by itself in tests. When the host is gone for a minute, the joining player's game closes.
+
+Pausing is shared: when one player opens the pause menu, both games stop, and only that player can resume. With the Automatic button layout, each machine tells the other what its player uses, so both screens show each player's own prompts ([BUTTON_LAYOUT.md](BUTTON_LAYOUT.md)).
 
 ## Build on Windows
 

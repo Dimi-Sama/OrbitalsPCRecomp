@@ -36,7 +36,7 @@ RT = os.path.join(HERE, 'runtime')
 DEFAULT_CHUNK = 30000
 DEFAULT_OPT = '2'
 RUNTIME_SRC = ['plat', 'mem', 'kernel', 'ipc', 'svc_core', 'audio', 'svc_hid', 'svc_fs', 'svc_vi', 'nvdrv', 'svc_ns2', 'sm86', 'gpu', 'gpu_engines',
-               'gpu_3d', 'loader', 'main', 'nvn_hook', 'nvn_glue', 'orbitals_settings', 'orbitals_input', 'orbitals_buttons']
+               'gpu_3d', 'loader', 'main', 'nvn_hook', 'nvn_glue', 'orbitals_settings', 'orbitals_input', 'orbitals_buttons', 'orbitals_prompts']
 # portable compilers next to us: tcc\, the GCC package (gcc\), w64devkit
 CC_DIRS = [os.path.join(HERE, *d) for d in (('tcc',), ('tools', 'tcc'), ('gcc', 'bin'), ('gcc', 'Library', 'bin'),
                                              ('w64devkit', 'bin'))]
@@ -1002,6 +1002,14 @@ def release_id():
     return _re.sub(r'[^\w.\- ]', '', rid)[:80]
 
 
+def app_icon(cc, out):
+    """the icon as an object to link, with the windres beside the compiler; without one Windows shows its default icon"""
+    head, name = os.path.split(cc)
+    windres = shutil.which(os.path.join(head, re.sub(r'(?i)(gcc|g\+\+|cc)(\.exe)?$', 'windres', name))) or shutil.which('windres')
+    if not windres or not os.path.isfile(os.path.join(HERE, 'launcher', 'assets', 'orbitals.ico')): return False
+    return not subprocess.run([windres, '--preprocessor=' + (shutil.which(cc) or cc), '--preprocessor-arg=-E', '--preprocessor-arg=-xc-header', 'app_icon.rc', os.path.abspath(out)], cwd=RT).returncode
+
+
 def build_runtime(cc, out, target_win, backend, say, opt='2'):
     if is_tcc(cc):
         # bcn, SPIRV-Cross and OpenH264 are C++
@@ -1077,7 +1085,10 @@ def build_runtime(cc, out, target_win, backend, say, opt='2'):
     else:
         cmd += ['-lpthread', '-ldl', '-lm', '-rdynamic']
         if backend == 'x11': cmd += ['-lX11', '-lGL']
+    icon = out + '.icon.o'
+    if target_win and backend == 'win32' and app_icon(cc, icon): cmd += [icon]
     err = run_cc(cmd, cc)
+    if os.path.isfile(icon): os.remove(icon)
     if err: raise SystemExit('Runtime build failed:\n' + err[-4000:])
 
 

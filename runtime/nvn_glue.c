@@ -80,8 +80,9 @@ static void tr_write(void){
 }
 void input_rec_present(u32 interval){ (void)interval; }
 
-/* vblank pacing: the game moves its clock by its present interval (vblanks at 60 Hz) each frame, so a frame isn't
-   shown before that much time has passed since the last one, or the game runs fast. SWR_PACE=0 turns it off */
+/* vblank pacing: a frame isn't shown before its present interval (vblanks at 60 Hz) has passed since the last one, as the
+   console's display does. This sets the frame rate, not the game's speed: Unreal measures the length of each frame with the system
+   tick, which follows real time (docs/DEVELOPMENT_NOTES.md, "Frame pacing"). SWR_PACE=0 turns it off */
 void swr_present_pace(u32 iv){
   static int on=-1; if(on<0){ const char* e=getenv("SWR_PACE"); on= !e || *e!='0'; }
   static u64 next; if(iv<1) iv=1; if(iv>4) iv=4;

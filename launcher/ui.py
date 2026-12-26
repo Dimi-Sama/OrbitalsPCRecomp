@@ -3,7 +3,6 @@
 import os
 import queue
 import re
-import secrets
 import subprocess
 import threading
 import tkinter as tk
@@ -11,13 +10,14 @@ import webbrowser
 from pathlib import Path
 from tkinter import filedialog, ttk
 
-from . import VERSION, code_update, core, cpu_level, desktop, dialogs, kit_update, lan
+from . import VERSION, code_update, core, cpu_level, desktop, dialogs, kit_update, lan, lobby
 from .core import (DEFAULT_SETTINGS, LOG, REPO, WINDOWS, InstallationLinksMissing, LauncherError, NupProgress,
                    Profiles, check_update, detect_installation, download_update, finish_session, game_source, game_supported, UNSUPPORTED_GAME_TEXT,
                    inspect_install_destination, install_fraction, installation, json_bytes, latest_run, launch,
                    outdated_release, prepare_shaders, repair_installation, runtime_info, setup_log,
                    shader_preparation, shader_stop_available, source_lacks, stage_install, stored_path, validate_settings)
 from .demo import DemoScreen
+from .lobby_dialog import LobbyDialog
 from .look import BG, CYAN, INK, MUTED, PANEL, PEACH, ScrollPage, label, px, scale_to, theme
 from .navigation import Navigation, wanted
 from .neo import Card, HeaderStrip, TitleScreen
@@ -927,27 +927,11 @@ class Launcher:
         self.root.after(90, self.poll_job)
 
     def choose_lan(self):
-        choice = dialogs.choose(self.root, "LAN co-op",
-                                "Wait for both title screens, then select Play Local on each PC.",
-                                ("Host", "Join", "Cancel"))
-        if choice not in (0, 1):
-            return None
-        peer = dialogs.ask_text(self.root, "Other PC",
-                                "Enter the other PC's private IPv4 address.",
-                                check=lan.validate_peer)
-        if peer is None:
-            return None
-        host = choice == 0
-        key = dialogs.ask_text(self.root, "LAN session key",
-                               "Share this key privately with the other player." if host else "Enter the key shared by the host.",
-                               value=secrets.token_hex(16) if host else "",
-                               check=lan.validate_key, masked=not host)
-        if key is not None:
-            try:
-                return lan.Session.create("host" if host else "join", peer, key)
-            except ValueError as error:
-                raise LauncherError(str(error)) from error
-        return None
+        """The lobby, until both players are ready: the session to start the game with, or None."""
+        runtime = Path(self.runtime_override) if self.runtime_override else self.game.root / core.EXE
+        if not runtime.is_file() or not lan.supported(runtime):
+            raise LauncherError("The installed game has no LAN mode. Update it first.")
+        return LobbyDialog(self.root, lambda session: lobby.check_connection(runtime, session)).answer
 
     def play(self, *, lan_mode=False):
         self.guard()
@@ -995,7 +979,7 @@ class Launcher:
         run = self.run
         self.process = self.run = None
         finish_session(run, code, self.profiles)
-        self.page_state.set("Session finished." if code == 0 else f"Unexpected stop · code {code}")
+        self.page_state.set("The LAN game is over: the host left." if code == 0 and lan.host_left(run) else "Session finished." if code == 0 else f"Unexpected stop · code {code}")
         if code:
             restore = (("Restore previous version", self.restore_game),) if self.game and code_update.can_restore(self.game.root) else ()
             self.fail("Orbitals stopped unexpectedly", f"Exit code {code}. The logs of this session are available for a report.",

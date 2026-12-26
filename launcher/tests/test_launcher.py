@@ -634,6 +634,7 @@ class LocalStateTest(unittest.TestCase):
             self.assertEqual(env["SWR_LAN_ROLE"], "join")
             self.assertEqual(env["SWR_LAN_PEER"], "127.0.0.2")
             self.assertEqual(env["SWR_LAN_KEY"], key)
+            self.assertEqual((env["SWR_LAN_SYNC"], env["SWR_LAN_WAIT_WORLD"]), ("1", "1"))
             self.assertEqual(Path(env["SWR_ROMFS_EXTRA_OVERLAY"]), overlay)
             self.assertEqual((run / core.DATA / "save").resolve(), self.profiles.saves.resolve())
             self.assertIn("127.0.0.2:7777", (overlay / "UECommandLine.txt").read_text())

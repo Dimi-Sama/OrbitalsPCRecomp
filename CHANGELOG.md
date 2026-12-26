@@ -4,6 +4,12 @@ The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
 ## Unreleased
 
+- **LAN co-op has a lobby.** One player selects Create a game, it shows up by itself on the other machine with the host's name, and one press joins it. Both compare a six-digit number and the games start together: no address or key to type. Loading screens and cutscenes now wait for both players.
+- When the host's game or connection is gone for a minute, the other player's game closes and Liftoff says why, instead of a black screen. Shorter cuts heal by themselves.
+- **LAN co-op at different frame rates.** The drone of the Rewire Circuits puzzle moves by time instead of by frames, as fast as at the original 30 FPS, and its position follows the host's. Physics keep their speed below 30 FPS.
+- **LAN co-op from RecompLauncher and Quiver.** Turn the new LAN co-op setting on and press Play: Liftoff's lobby opens in its own window, then the game starts. The other player can use Liftoff, RecompLauncher or Quiver.
+- **Each player sees their own buttons.** With the Automatic button layout, the prompts of player 1 and player 2 follow what each one plays with: PlayStation, Xbox, Nintendo, or the keyboard and mouse, in split screen and in LAN co-op. They change during play when a player takes another controller. Choosing Nintendo, Xbox or PlayStation still shows that one to both.
+- The game's window and Orbitals.exe have the Liftoff icon, on Windows and Linux.
 - **Choose between Stable and Beta** in SETTINGS > Update channel. Stable, the default, never offers a test version. Beta offers the test versions of the next update, which are now made and published automatically.
 - Quiver's "Open the app's own launcher first" opens Liftoff instead of the game ([#88](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/88), PR #89; thanks to orbitaldecomper-code).
 - On Linux and the Steam Deck, the check of the most used memory pages is spread over 240 frames instead of one, for fewer slow frames ([#90](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/90), PR #91; thanks to orbitaldecomper-code).
