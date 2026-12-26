@@ -22,6 +22,9 @@ for lib in runtime/opus/win/libopus.a runtime/oh264/win/libopenh264.a; do [[ -s 
 echo "== Windows runtime"
 python -B tools/build_nvn.py --jobs "$jobs"
 python -B switchrecomp.py --build-runtime --target win64 --backend win32 --cc gcc/Library/bin/x86_64-w64-mingw32-gcc.exe
+# The compiler adds a manifest of 1 KB by itself: only a larger resource section holds the icon
+resources=$(x86_64-w64-mingw32-objdump -h bin/runtime_win64_win32.exe | awk '$2 == ".rsrc" { print $3 }')
+(( 16#${resources:-0} > 65536 )) || { echo "Orbitals.exe has no icon" >&2; exit 1; }
 echo "== Linux runtime"
 python -B tools/steamdeck/cross/build.py runtime --strip --jobs "$jobs" --out build/release-linux
 echo "== Archives of $version"

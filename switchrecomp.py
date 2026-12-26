@@ -1004,10 +1004,11 @@ def release_id():
 
 def app_icon(cc, out):
     """the icon as an object to link, with the windres beside the compiler; without one Windows shows its default icon"""
+    cc = os.path.abspath(shutil.which(cc) or cc)   # windres runs in runtime/ and hands the compiler's path to cmd.exe
     head, name = os.path.split(cc)
     windres = shutil.which(os.path.join(head, re.sub(r'(?i)(gcc|g\+\+|cc)(\.exe)?$', 'windres', name))) or shutil.which('windres')
     if not windres or not os.path.isfile(os.path.join(HERE, 'launcher', 'assets', 'orbitals.ico')): return False
-    return not subprocess.run([windres, '--preprocessor=' + (shutil.which(cc) or cc), '--preprocessor-arg=-E', '--preprocessor-arg=-xc-header', 'app_icon.rc', os.path.abspath(out)], cwd=RT).returncode
+    return not subprocess.run([windres, '--preprocessor=' + cc, '--preprocessor-arg=-E', '--preprocessor-arg=-xc-header', 'app_icon.rc', os.path.abspath(out)], cwd=RT).returncode
 
 
 def build_runtime(cc, out, target_win, backend, say, opt='2'):
