@@ -12,7 +12,7 @@ from launcher import dialogs, look
 from launcher.lobby import Room
 from launcher.lobby_dialog import LobbyDialog
 
-DECK, OTHER = Room(b"a" * 8, "The Deck", "192.168.1.2", "192.168.1.3"), Room(b"b" * 8, "Laptop", "192.168.1.2", "192.168.1.4")
+DECK, OTHER = Room(b"a" * 8, "The Deck", "203.0.113.2", "203.0.113.3"), Room(b"b" * 8, "Laptop", "203.0.113.2", "203.0.113.4")
 
 
 class Played:
