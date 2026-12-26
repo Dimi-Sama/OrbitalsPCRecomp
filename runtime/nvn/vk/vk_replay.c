@@ -1532,7 +1532,7 @@ static void ds_begin(VkCommandBuffer cb) {   // a draw's state goes into cb: wha
     uint64_t seq = vks_take_seq();
     if (g_ds.cb != cb || g_ds.seq != seq) { g_ds.cb = cb; g_ds.seq = seq; ds_forget(); g_ds.on = vkc_int("dyn_dedupe", 1); }
 }
-static inline int ds_same(VkCommandBuffer cb, int slot, void *have, const void *want, size_t n) {   // 1: already set to this in cb (ds_begin first); else records it as set
+static inline __attribute__((always_inline)) int ds_same(VkCommandBuffer cb, int slot, void *have, const void *want, size_t n) {   // 1: already set to this in cb (ds_begin first); else records it as set. Inlined: n is a constant, so the comparison becomes a few instructions
     (void)cb;
     if (g_ds.on && (g_ds.valid >> slot & 1) && !memcmp(have, want, n)) { g_n_ds_skip++; return 1; }
     g_n_ds_set++;
