@@ -935,6 +935,10 @@ static void gpu_pending(uint64_t a, uint64_t len, int d) {
             for (; page < end; page++) if (atomic_fetch_sub(&p->gpu_pending[page], 1) == 1 && g_lz_mode > 0) lz_drop(p, page);
         } else {
             if (!p->shadow) p->shadow = calloc((p->npages + SHADOW_PAGES - 1) / SHADOW_PAGES, sizeof *p->shadow);
+            // Not under the lock: shadow_take can wait for room in the staging ring, which only the completion thread makes, and its landings take this lock.
+            // With a pool being added meanwhile, Windows lets no new reader in, and all three would wait for each other. The recording keeps the pool alive
+            int recording = vks_recording_seq_here() != 0;
+            if (recording) lk_rd_end();
             for (; page < end; page++) {
                 uint8_t pending = atomic_load(&p->gpu_pending[page]);
                 // Increment a live count without letting retirement move it to zero between the check and the increment.
@@ -945,6 +949,7 @@ static void gpu_pending(uint64_t a, uint64_t len, int d) {
                 shadow_take(p, page);
                 atomic_fetch_add(&p->gpu_pending[page], 1);
             }
+            if (recording) return;
         }
     }
     lk_rd_end();
