@@ -107,13 +107,20 @@ static void pc_save(enum PcRow row,int value){
   else WARN("settings panel: could not save %s\n",pc_keys[row]);
 }
 
+/* gamescope (the Steam Deck's Gaming Mode) shows the game's picture directly, past Xwayland. A window inside the game's window ends that until
+   it closes. When it came a second time, Xwayland 24.1.14 crashed and took the game with it. So the panel is a window of its own there, which
+   gamescope draws over the game */
+static int pc_own_window(void){ const char* v=getenv("GAMESCOPE_WAYLAND_DISPLAY"); return v && *v; }
+
 static void pc_position(void){
   if(!pc_window) return;
   pc_width=g_ww>456?g_ww-32:g_ww;
   pc_height=g_wh>354?g_wh-24:g_wh;
   if(pc_width>640) pc_width=640;
   if(pc_height>500) pc_height=500;
-  XMoveResizeWindow(dpy,pc_window,(g_ww-pc_width)/2,(g_wh-pc_height)/2,pc_width,pc_height);
+  int x=(g_ww-pc_width)/2, y=(g_wh-pc_height)/2; Window child;
+  if(pc_own_window()) XTranslateCoordinates(dpy,win,DefaultRootWindow(dpy),x,y,&x,&y,&child);
+  XMoveResizeWindow(dpy,pc_window,x,y,pc_width,pc_height);
 }
 
 static int pc_row_y(int row){ return (row+1)*pc_height/(PC_ROWS+3); }
@@ -401,8 +408,13 @@ static void pc_toggle(void){
     XFlush(dpy);
     return;
   }
-  pc_window=XCreateSimpleWindow(dpy,win,0,0,1,1,1,0x8be4c1,0x121a26);
+  pc_window=XCreateSimpleWindow(dpy,pc_own_window()?DefaultRootWindow(dpy):win,0,0,1,1,1,0x8be4c1,0x121a26);
   if(!pc_window) return;
+  if(pc_own_window()){
+    XSetWindowAttributes own={.override_redirect=True};
+    XChangeWindowAttributes(dpy,pc_window,CWOverrideRedirect,&own);
+    XSetTransientForHint(dpy,pc_window,win);
+  }
   pc_gc=XCreateGC(dpy,pc_window,0,NULL);
   if(!pc_gc){ XDestroyWindow(dpy,pc_window); pc_window=0; return; }
   pc_cursor=XCreateFontCursor(dpy,XC_left_ptr);
