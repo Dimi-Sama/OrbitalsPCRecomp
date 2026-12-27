@@ -35,6 +35,11 @@ position with Unreal's own actor movement replication, which the game leaves off
 0.66× the world clock. `Engine.ini` now turns on Unreal's sub-steps, at most three of 36.5 ms: 1.00× at 20 FPS, and still a single step
 at 30 FPS and above. Below about 9 FPS physics slows down again (`svc_fs.c physics_ini`, `SWR_PHYSICS_SUBSTEPS=0`).
 
+**Visibility results one frame older.** Unreal asks the GPU which objects are hidden and waits for the answers of the previous frame before
+it draws the next one. The GPU had to finish that frame first, so the renderer thread ran out of work in every frame. `Engine.ini` now sets
+`r.NumBufferedOcclusionQueries=2`: the game takes the answers of the frame before that one. Something that comes into view is drawn one frame
+later (`svc_fs.c occlusion_ini`, `SWR_OCCLUSION_FRAMES=1` for the game's own setting).
+
 ## Audio
 
 Unreal's AudioMixer opens an output stream through `audsmx:u` (`nn::audio::sysmix`), which did not exist: the SDK retried forever and
