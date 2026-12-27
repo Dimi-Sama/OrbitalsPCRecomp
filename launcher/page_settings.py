@@ -10,7 +10,8 @@ from .look import native_size
 from .neo import motion_allowed
 from .rows import Rows
 
-PRESET_OF_MODE_LABELS = {"TV": "1920×1080 (TV)", "Portable": "1600×900 (handheld)"}
+PRESET_OF_MODE_LABELS = {"TV": "1920×1080 (TV)", "Portable": "1600×900 (handheld)",
+                         **{mode: f"{mode.split()[1].replace('x', '×')} (handheld)" for mode in graphics.HANDHELD_SCENE}}
 REMOVED = object()   # a setting taken out of the profile: its default again
 DISPLAY_KEYS = ("fps", "mode", "display", "size", "upscale", "upscale_quality", "frame_generation", "vsync", "tv_resolution", "handheld_resolution", "stretch_wide", "fps_counter",
                 "fps_counter_corner", "fov")
@@ -84,7 +85,7 @@ class GraphicsPage(SettingsPage):
         rows.group("Display")
         tv_resolution = self.get("tv_resolution")
         aspect = lambda: graphics.tv_aspect_ratio(tv_resolution())
-        tv_enabled = lambda: free() and self.mode() != "Portable"
+        tv_enabled = lambda: free() and not graphics.handheld(self.mode())
         rows.choice("Aspect ratio", tuple(graphics.TV_RESOLUTIONS_BY_ASPECT), aspect,
                     lambda value: self.app.keep(tv_resolution=graphics.closest_tv_resolution(value, tv_resolution())),
                     "Choose the shape of the TV picture to see its available resolutions.", default=("16:9",), enabled=tv_enabled)
@@ -96,7 +97,7 @@ class GraphicsPage(SettingsPage):
                     describe="Resolution of the final picture in handheld mode (the Low preset). 1080p is the game's own. 1280×800 is the Steam Deck's "
                              "screen: faster, and softer because the 3D follows, from 1600×900 to about 1068×668. Menus and videos keep their 16:9 "
                              "framing, with bars above and below.",
-                    enabled=lambda: free() and self.mode() == "Portable", **setting("handheld_resolution"))
+                    enabled=lambda: free() and graphics.handheld(self.mode()), **setting("handheld_resolution"))
         rows.choice("Field of view", FOV_CHOICES, show=lambda n: "100% (game)" if n == 100 else f"{n}%",
                     describe="Widens or narrows the camera in percent of the game's own. F10 in the game changes it while you play. "
                              "With an ultrawide TV resolution the sides widen and the top and bottom stay.",

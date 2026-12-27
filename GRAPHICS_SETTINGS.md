@@ -8,7 +8,9 @@ settings, unchanged.
 
 - **Internal 3D resolution**. TV renders at 1920×1080 (two 960×1080 views in co-op). Handheld renders at 1600×900
   (two 800×900 views). The Custom preset also offers 960×540, 1280×720 and 1600×900 with the TV profile. It writes
-  Unreal's `r.SecondaryScreenPercentage.GameViewport` to the session's `Engine.ini`.
+  Unreal's `r.SecondaryScreenPercentage.GameViewport` to the session's `Engine.ini`. With the handheld profile it offers about
+  800×450, 1067×600 and 1333×750. These use the runtime's `scene_resolution` (540, 720 and 900), which counts from the handheld profile's 83 %.
+  In handheld mode, 540p, 720p and 900p in the F10 menu are saved as these three, and 1080p there is the normal 1600×900.
   [Unreal Engine documentation](https://dev.epicgames.com/documentation/en-us/unreal-engine/screen-percentage-with-temporal-upscale-in-unreal-engine)
 - **Unreal scalability groups** (`sg.*`): the game reads Unreal's user config layer `Orbitals/Saved/Config/Switch2/GameUserSettings.ini`
   from its RomFS; the runtime serves it from `<game>/Orbitals_data/romfs_overlay` (the launcher writes it in the session folder only).

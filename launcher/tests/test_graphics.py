@@ -37,7 +37,8 @@ class GraphicsTest(unittest.TestCase):
         build_fixture(native)
         game = core.installation(native)
         for preset, mode, docked in (("High", "Portable", "--docked=1"), ("Low", "TV", "--docked=0"), ("Performance", "Portable", "--docked=1"),
-                                     ("Custom", "TV", "--docked=1"), ("Custom", "Portable", "--docked=0")):
+                                     ("Custom", "TV", "--docked=1"), ("Custom", "Portable", "--docked=0"),
+                                     *(("Custom", mode, "--docked=0") for mode in graphics.HANDHELD_SCENE)):
             argv, env = core.launch_options(game, self.root, self.root / "cache", self.profiles.settings | {"gfx_preset": preset, "mode": mode})
             self.assertIn(docked, argv, (preset, mode))
         with self.assertRaises(core.LauncherError):
@@ -242,6 +243,7 @@ class GraphicsTest(unittest.TestCase):
             ({"gfx_preset": "Low", "handheld_resolution": deck}, ["handheld_resolution=1280x800"]),
             ({"gfx_preset": "Custom", "mode": "Portable", "handheld_resolution": deck}, ["handheld_resolution=1280x800"]),
             ({"gfx_preset": "Low", "handheld_resolution": deck, "tv_resolution": "1440p"}, ["handheld_resolution=1280x800"]),
+            ({"gfx_preset": "Custom", "mode": "Portable 1067x600", "handheld_resolution": deck}, ["scene_resolution=720", "handheld_resolution=1280x800"]),
             ({"gfx_preset": "High", "handheld_resolution": deck}, []),
             ({"gfx_preset": "High", "handheld_resolution": deck, "tv_resolution": "1440p"}, ["display_resolution=1440"]),
             ({"gfx_preset": "Performance", "handheld_resolution": deck}, []),
