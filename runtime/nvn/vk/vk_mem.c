@@ -39,6 +39,7 @@ typedef struct {
     uint8_t *committed;           // per page: seen committed and readable once (pool_sync asks VirtualQuery only for pages not known yet)
     _Atomic uint8_t *gpu_pending;   // per page: GPU writes recorded whose bytes have not reached guest memory yet (the device copy is the newer one)
     uint8_t *gst;                 // per page: GST_WRITTEN, GST_SHADOW
+    uint32_t *sent;               // per page: up_order's mark at its last copy to the device
     uint32_t **shadow;            // lazily allocated chunks of SHADOW_PAGES pages, indexed by pool-relative page
     uint64_t hot_n, cursor;       // vkm_sync_all's position
     uint64_t up_b, up_never, up_hot;   // bytes uploaded since the last report: all, of pages never copied, of hot pages
@@ -325,7 +326,7 @@ static void pool_free(pool_t_ *p) {
         for (uint64_t i = 0; i < (p->npages + SHADOW_PAGES - 1) / SHADOW_PAGES; i++) free(p->shadow[i]);
         free(p->shadow);
     }
-    free(p->up); free(p->hot_at); free(p->last_dirty); free(p->streak); free(p->hot); free((void *)p->gpu_pending); free(p->committed); free(p->gst); free(p);
+    free(p->up); free(p->hot_at); free(p->last_dirty); free(p->streak); free(p->hot); free((void *)p->gpu_pending); free(p->committed); free(p->gst); free(p->sent); free(p);
 }
 static void pool_free_cb(void *arg) { pool_free(arg); }
 
@@ -335,7 +336,7 @@ void vkm_pool_add(const void *mem, uint64_t size) {
     p->lo = (uintptr_t)mem; p->hi = p->lo + size; p->key = mem;
     p->base = p->lo & ~(uintptr_t)(PAGE - 1);
     p->size = ((p->hi - p->base) + PAGE - 1) & ~(uint64_t)(PAGE - 1); p->npages = p->size / PAGE;
-    p->gst = calloc(p->npages, 1); p->up = calloc(p->npages, sizeof *p->up); p->last_dirty = calloc(p->npages, sizeof *p->last_dirty); p->streak = calloc(p->npages, 1); p->hot = calloc(p->npages, 1); p->hot_at = calloc(p->npages, sizeof *p->hot_at); p->gpu_pending = calloc(p->npages, 1);
+    p->gst = calloc(p->npages, 1); p->sent = calloc(p->npages, sizeof *p->sent); p->up = calloc(p->npages, sizeof *p->up); p->last_dirty = calloc(p->npages, sizeof *p->last_dirty); p->streak = calloc(p->npages, 1); p->hot = calloc(p->npages, 1); p->hot_at = calloc(p->npages, sizeof *p->hot_at); p->gpu_pending = calloc(p->npages, 1);
     p->committed = calloc(p->npages, 1);
     // MKW has thousands of small pools. Sparse, each first use is a queue bind that waits for the GPU, with a 2 MB granule for a pool of 16 KB: frames of seconds while it loads. A small pool is a plain
     // buffer that gets its memory at first use
@@ -553,6 +554,21 @@ static void pool_fill_zero(pool_t_ *p, VkCommandBuffer cb, uint64_t off, uint64_
     while (n) { int k = win_of(p, off); uint64_t end = p->win_lo[k] + p->win_n[k], m = off + n <= end ? n : end - off; vkCmdFillBuffer(cb, p->buf[k], off - p->win_lo[k], m, 0); off += m; n -= m; }
 }
 
+// Called before pages [p0, p1) are written in cb, the upload command buffer. Nothing orders its copies among themselves: when a page is copied twice
+// (the CPU wrote it again between two uses), the device can finish the older copy last and keep its bytes. So a page already copied since the last
+// barrier, or since the command buffer's start, gets a barrier first. Recording thread only
+static void up_order(pool_t_ *p, uint64_t p0, uint64_t p1, copy_batch *b, VkCommandBuffer cb) {
+    static uint64_t seq; static uint32_t mark = 1;
+    uint64_t now = vks_recording_seq_here(); if (now != seq) { seq = now; mark++; }
+    int again = 0; for (uint64_t k = p0; k < p1; k++) again |= p->sent[k] == mark;
+    if (again) {
+        batch_flush(b, cb);
+        vk_mem_barrier(cb, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        mark++;
+    }
+    for (uint64_t k = p0; k < p1; k++) p->sent[k] = mark;
+}
+
 // Copies the pages among [p0, p1) of pool p whose device copy is behind into cb, until budget bytes; *stop_at (optional) is where it stopped.
 // Order per run (nxnative's): take the stamp, write-protect, then read guest memory: a write after the protection faults and is seen at the next check
 static _Atomic uint64_t s_ps_prot_ns, s_ps_prot_n, s_ps_stage_ns, s_ps_copy_ns, s_ps_vq_ns, s_ps_vq_n, s_ps_cm_pages;   // research: pool_sync's protections, staging, guest reads, VirtualQuery
@@ -571,12 +587,14 @@ static uint64_t pool_sync(pool_t_ *p, uint64_t p0, uint64_t p1, VkCommandBuffer 
                     uint64_t stamp = nvn_dirty_now();
                     if (!p->hot[pg] && p->span) nvn_dirty_protect_span(p->span, (const void *)(p->base + pg * PAGE), PAGE);
                     uint32_t now[PAGE / 4], *s = shadow; guest_copy(now, (const void *)(p->base + pg * PAGE), PAGE);
+                    int ordered = 0;
                     for (uint32_t i = 0; i < PAGE / 4; ) {
                         if (now[i] == s[i]) { i++; continue; }
                         uint32_t e = i; while (e < PAGE / 4 && now[e] != s[e]) e++;
                         VkBuffer sb; VkDeviceSize so; uint8_t *dst = vkm_staging((uint64_t)(e - i) * 4, 16, &sb, &so);
                         if (!dst) break;
                         memcpy(dst, now + i, (size_t)(e - i) * 4); memcpy(s + i, now + i, (size_t)(e - i) * 4);
+                        if (!ordered++) up_order(p, pg, pg + 1, &b, cb);   // the runs of one page do not overlap
                         batch_put(&b, p, cb, sb, so, pg * PAGE + 4ull * i, (uint64_t)(e - i) * 4);
                         atomic_fetch_add(&s_wb_merged, e - i); i = e;
                     }
@@ -605,7 +623,7 @@ static uint64_t pool_sync(pool_t_ *p, uint64_t p0, uint64_t p1, VkCommandBuffer 
             int readable = mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD));
             if (rend < pg) pg = rend > run0 ? rend : run0 + 1;
             if (!readable) {
-                if (budget == UINT64_MAX) { if (pool_bind(p, run0 * PAGE, (pg - run0) * PAGE)) break; batch_flush(&b, cb); pool_fill_zero(p, cb, run0 * PAGE, (pg - run0) * PAGE); }
+                if (budget == UINT64_MAX) { if (pool_bind(p, run0 * PAGE, (pg - run0) * PAGE)) break; batch_flush(&b, cb); up_order(p, run0, pg, &b, cb); pool_fill_zero(p, cb, run0 * PAGE, (pg - run0) * PAGE); }
                 else if (rend > pg) pg = rend < p1 ? rend : p1;
                 atomic_fetch_add(&s_uncommitted, pg - run0);
                 continue;
@@ -639,6 +657,7 @@ static uint64_t pool_sync(pool_t_ *p, uint64_t p0, uint64_t p1, VkCommandBuffer 
               k = e; } }
         s_ps_copy_ns += now_ns() - tc_;
         { uint32_t ep = atomic_load(&g_sub_epoch); for (uint64_t k = run0; k < pg; k++) { p->up[k] = stamp; p->hot_at[k] = ep; } }
+        up_order(p, run0, pg, &b, cb);
         batch_put(&b, p, cb, sb, so, off, n);
         queued += n;
         if (g_batch_upload_stats) {
@@ -900,6 +919,7 @@ static void shadow_take(pool_t_ *p, uint64_t pg) {
     if (!dst) { guest_copy(d, guest, PAGE); return; }
     guest_copy_both(dst, d, guest);
     copy_batch b; b.n = 0; b.src = b.dst = VK_NULL_HANDLE;
+    up_order(p, pg, pg + 1, &b, cb);
     batch_put(&b, p, cb, sb, so, pg * PAGE, PAGE); batch_flush(&b, cb);
     p->up[pg] = stamp; p->hot_at[pg] = atomic_load(&g_sub_epoch); p->gst[pg] |= GST_SHADOW;
 }
