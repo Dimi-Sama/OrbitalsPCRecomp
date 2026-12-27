@@ -119,6 +119,14 @@ class LauncherWindowTest(LauncherWindow):
         self.build(native)
 
 
+    def test_panel_choices_of_a_session_that_ended_with_liftoff_are_there(self):
+        profiles = core.Profiles(self.root / "local")
+        run = profiles.directory / "runs" / "20261227-160000"
+        run.mkdir(parents=True)
+        (run / "orbitals-pc-settings.ini").write_text("[Settings]\nvolume=65\n", encoding="ascii")
+        os.utime(profiles.path, (0, 0))
+        self.assertEqual(self.window().profiles.settings["volume"], 65)
+
     def test_title_entries_are_enabled_again_after_any_job(self):
         app = self.window()
         done = []

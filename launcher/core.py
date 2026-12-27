@@ -2305,6 +2305,20 @@ def import_pc_settings(run, profiles):
                  changes.get("upscale", "unchanged"), temporal or "unchanged")
 
 
+def import_missed_pc_settings(profiles):
+    """The choices from the F10 panel of the last session, if Liftoff ended together with the game and could not read them (finish_session).
+    Steam ends both that way in Gaming Mode. Every import writes launcher.json, so a newer file in the session has not been read yet."""
+    try:
+        run = latest_run(profiles)
+        if run is None or (run / "orbitals-pc-settings.ini").stat().st_mtime_ns <= profiles.path.stat().st_mtime_ns:
+            return
+        import_pc_settings(run, profiles)
+    except FileNotFoundError:
+        return
+    except (ConfigError, KeyError, LauncherError, OSError, UnicodeError):
+        LOG.warning("event=pc_settings_import_failed")
+
+
 def finish_session(run, code, profiles=None):
     LOG.info("event=exit code=%s", code)
     try:

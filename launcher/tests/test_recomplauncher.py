@@ -273,6 +273,17 @@ class RecompLauncherTest(unittest.TestCase):
         self.assertEqual(core.Profiles(self.local).settings["tv_resolution"], "1080p (console)")
         self.assertFalse(core.Profiles(self.local).settings["stretch_wide"])
 
+    def test_play_uses_the_panel_choices_of_a_session_that_ended_with_liftoff(self):
+        self.prepare_fixture()
+        profiles = core.Profiles(self.local)
+        run = profiles.directory / "runs" / "20261227-160000"
+        run.mkdir(parents=True)
+        (run / "orbitals-pc-settings.ini").write_text("[Settings]\nvolume=65\n", encoding="ascii")
+        os.utime(profiles.path, (0, 0))
+        with patch.object(managed, "play", side_effect=lambda args, game, profiles: profiles.settings["volume"]):
+            code, out = self.run_managed("--play")
+        self.assertEqual(code, 65, out)
+
     def test_prepare_and_play_use_the_same_lock(self):
         with core.instance_lock(self.local):
             code, out = self.run_managed("--prepare", f"--game={self.source}")

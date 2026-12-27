@@ -359,6 +359,7 @@ def main(argv, *, open_liftoff=None, liftoff_first=False):
                 raise LauncherError("The RecompLauncher games path must be a directory.")
             recover_installation(game_dir)
             profiles = Profiles(local)
+            core.import_missed_pc_settings(profiles)
             if args.prepare:
                 return prepare(args, game_dir, profiles)
             if quiver:

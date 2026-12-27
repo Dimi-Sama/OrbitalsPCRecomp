@@ -58,6 +58,7 @@ class Launcher:
         self.local = local
         self.runtime_override = runtime_override
         self.profiles = Profiles(local, kit=kit)
+        core.import_missed_pc_settings(self.profiles)
         self.game = None
         self.notice = None           # a Card the title screen shows until it is dismissed (a failure)
         self.update_info = self.update_kit = None; self.update_answer = ""; self.update_later = False
