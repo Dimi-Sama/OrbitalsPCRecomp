@@ -17,7 +17,8 @@ SDL_BUTTONS = ("south", "east", "west", "north", "back", None, "start", None, No
 XINPUT_BUTTONS = {0x0001: "up", 0x0002: "down", 0x0004: "left", 0x0008: "right", 0x0010: "start", 0x0020: "back",
                   0x0100: "left shoulder", 0x0200: "right shoulder", 0x1000: "south", 0x2000: "east", 0x4000: "west", 0x8000: "north"}
 HINTS = ((b"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", b"1"),   # SDL has no window of its own here
-         (b"SDL_JOYSTICK_HIDAPI_STEAMDECK", b"0"))          # the Deck's built-in controls stay Steam's
+         (b"SDL_JOYSTICK_HIDAPI_STEAMDECK", b"0"),          # the Deck's built-in controls stay Steam's
+         (b"SDL_NO_SIGNAL_HANDLERS", b"1"))                 # SDL would turn SIGTERM into an event that nobody reads here
 
 
 def stick_directions(x, y):
