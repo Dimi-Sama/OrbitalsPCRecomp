@@ -305,7 +305,7 @@ def play(args, game, profiles):
         if options["lan_session"] is None:
             say("LAN co-op was cancelled. The game was not started.")
             return 0
-    process, run = launch(game, profiles, overrides=changes, **options)
+    process, run = launch(game, profiles, overrides=changes, notify=say, **options)
     code = process.wait()
     if args.lan and lan.host_left(run):
         say("The host left, or the connection to the host was lost.")

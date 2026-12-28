@@ -139,6 +139,30 @@ class LauncherWindowTest(LauncherWindow):
         self.until(lambda: done)
         self.assertTrue(self.title(app).entries[0].enabled, "PLAY after it")
 
+    def test_play_says_what_it_waits_for(self):
+        app = self.window()
+        checked, started = threading.Event(), threading.Event()
+        self.addCleanup(started.set); self.addCleanup(checked.set)
+
+        def launch(game, profiles, *, notify):
+            notify("Checking game files…")
+            checked.wait(20)
+            notify("Starting Orbitals…")
+            started.wait(20)
+            raise core.LauncherError("no game in this test")
+
+        with patch.object(ui, "launch", side_effect=launch), patch.object(ui, "game_supported", return_value=True), \
+                patch.object(ui, "shader_preparation", return_value={"validated": 1}), patch.object(app, "old_game", return_value=False), \
+                patch.object(dialogs, "error") as error:
+            app.play()
+            self.assertEqual(app.page_state.get(), "Checking game files…")
+            self.spin(0.3)
+            self.assertEqual(app.page_state.get(), "Checking game files…")
+            checked.set()
+            self.until(lambda: app.page_state.get() == "Starting Orbitals…")
+            started.set()
+            self.until(lambda: error.called)
+
     def controllers(self, app, *names):
         """As if these were connected, also for the watch that asks every second."""
         app.pad_names = list(names)

@@ -670,6 +670,20 @@ class LocalStateTest(unittest.TestCase):
             self.assertIn("fixture", (run / "console.log").read_text())
             self.assertFalse((run / core.EXE).exists())
 
+    def test_launch_says_that_it_checks_the_game_before_it_does(self):
+        game, steps = core.installation(self.native), []
+        popen = subprocess.Popen
+        with patch("launcher.core.subprocess.Popen", side_effect=lambda c, **k: steps.append("process") or popen([sys.executable, "-c", "pass"], **k)), \
+                patch("launcher.code_update.assert_launchable", side_effect=lambda *_, **__: steps.append("check")):
+            process, _ = core.launch(game, self.profiles, notify=steps.append)
+        process.wait(timeout=10)
+        self.assertEqual([step for step in steps if step != "process"], ["Checking game files…", "check", "Starting Orbitals…"])
+        self.assertEqual(steps[-1], "process")
+        steps.clear()
+        with patch("launcher.code_update.assert_launchable", side_effect=core.LauncherError("incompatible")), self.assertRaises(core.LauncherError):
+            core.launch(game, self.profiles, notify=steps.append)
+        self.assertEqual(steps, ["Checking game files…"])
+
     def test_lan_uses_the_active_profile_and_cleans_up_its_overlay(self):
         game = core.installation(self.native)
         with (game.root / core.EXE).open("ab") as runtime:
