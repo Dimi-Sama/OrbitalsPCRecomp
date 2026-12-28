@@ -1404,17 +1404,20 @@ void vkm_stats(vkm_stats_t *s) {
 void vkm_frame_tick(uint64_t frame) {
     static vkm_stats_t prev; static uint64_t prev_frame, t_prev;
     g_frame = frame + 1; g_budget_used = 0; g_seen_on = vkc_int("use_seen", 1);
-    static int stagger = -1;
+    static int stagger = -1, left = 0;
     if (stagger < 0) {
         // On Linux by default: cooling every hot page in one frame (about 4,900 on the Steam Deck) means as many protection changes and
         // copies in the next few, and caused about half of the slowest frames of the co-op scene there. NXRT_VK_STAGGER_COOLING=0: all at once
 #ifdef __linux__
-        enum { STAGGER_DEFAULT = 1 };
+        enum { STAGGER_DEFAULT = 1, HOT_AGAIN_DEFAULT = 1 };
 #else
-        enum { STAGGER_DEFAULT = 0 };
+        enum { STAGGER_DEFAULT = 0, HOT_AGAIN_DEFAULT = 0 };
 #endif
         stagger = vkc_int("stagger_cooling", STAGGER_DEFAULT) == 1;
         if (stagger) VKLOG("spreading hot page checks across %d frames (NXRT_VK_STAGGER_COOLING)", VKM_COOL_PERIOD);
+        // On Linux by default: a page that was just cooled is hot again after one write, not after HOT_STREAK. Most of them are still written
+        // all the time: 63 instead of 88 write faults a frame in the co-op scene on the Steam Deck. NXRT_VK_HOT_AGAIN=0: count from zero
+        left = vkc_int("hot_again", HOT_AGAIN_DEFAULT) ? HOT_STREAK - 1 : 0;
     }
     if (stagger || frame % VKM_COOL_PERIOD == 0) {
         lk_rd();
@@ -1422,7 +1425,7 @@ void vkm_frame_tick(uint64_t frame) {
             pool_t_ *p = g_pool[i];
             if (p->hot_n)
                 p->hot_n -= vkm_cool_pages(p->base, p->npages, frame, p->hot,
-                                          p->streak, p->up, stagger);
+                                          p->streak, p->up, stagger, (uint8_t)left, p->last_dirty, (uint32_t)g_frame);
         }
         lk_rd_end();
     }
