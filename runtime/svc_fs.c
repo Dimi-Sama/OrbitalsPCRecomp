@@ -170,6 +170,16 @@ static void physics_ini(void){
   if(user_config_add("Engine.ini","[/Script/Engine.PhysicsSettings]","bSubstepping=True\nMaxSubstepDeltaTime=0.036500\nMaxSubsteps=3"))
     LOG("physics: frames longer than 36.5 ms are simulated in several steps (Engine.ini)\n"); }
 
+/* Before it draws a frame, the game waits for the visibility results (occlusion queries) of the frame before. The device then has to finish
+   that frame first, and the renderer runs out of work meanwhile. With results one frame older the game goes on at once; something that comes
+   into view shows up one frame later. The section is not [SystemSettings], which the launcher writes. SWR_OCCLUSION_FRAMES=1 leaves the
+   game's own setting */
+static void occlusion_ini(void){
+  const char* v=getenv("SWR_OCCLUSION_FRAMES"); int frames= v && atoi(v)>0? atoi(v) : 2; if(frames>3) frames=3;
+  char line[64]; snprintf(line,sizeof line,"r.NumBufferedOcclusionQueries=%d",frames);
+  if(frames>1 && user_config_add("Engine.ini","[ConsoleVariables]",line))
+    LOG("occlusion: the game uses visibility results that are up to %d frames old (Engine.ini)\n",frames); }
+
 static u32 rhash(u32 parent, const char* s){ u32 h=parent^123456789u; for(;*s;s++){ h=(h>>5)|(h<<27); h^=(u8)*s; } return h; }
 
 static u32 hcount(u32 n){ if(n<3) return 3; if(n<19) return n|1; u32 c=n; while(!(c%2)||!(c%3)||!(c%5)||!(c%7)||!(c%11)||!(c%13)||!(c%17)) c++; return c; }
@@ -187,6 +197,7 @@ static void romfs_build(const char* dir){
   orbitals_layout_overlay_mounted(layout_mounted);
   audio_workers_ini();
   physics_ini();
+  occlusion_ini();
   /* table offsets */
   u32 doff=0; for(int i=0;i<ndn;i++){ dn[i].off=doff; doff+=0x18+((strlen(dn[i].name)+3)&~3u); }
   u32 foff=0; for(int i=0;i<nfn;i++){ fn[i].off=foff; foff+=0x20+((strlen(fn[i].name)+3)&~3u); }
