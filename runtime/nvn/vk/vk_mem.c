@@ -212,7 +212,10 @@ static void st_reclaim(void) {   // caller holds g_st.lk
         unsigned i = g_st.qt % ST_Q;
         if (!g_st.q[i].value || g_st.q[i].value > done) break;
         if (g_st.q[i].ovf) { vkDestroyBuffer(g_vk.dev, g_st.q[i].ovf, NULL); vk_free_mem(&g_st.q[i].ovf_mem); g_st.q[i].ovf = VK_NULL_HANDLE; }
-        else g_st.tail = g_st.q[i].end;
+        else {
+            if (g_st.q[i].begin < g_st.tail) g_st.wrapped = 0;   // the tail starts the next lap too: free space is [head, size) then [0, tail) again
+            g_st.tail = g_st.q[i].end;
+        }
         g_st.qt++;
     }
     if (g_st.qt == g_st.qh) { g_st.head = g_st.tail = 0; g_st.wrapped = 0; }
