@@ -108,7 +108,7 @@ void gfx_sub_begin(void) { g_sub_t0 = g_swr_trace_on ? swr_trace_ts() : 0; g_fen
 void gfx_queue_activate(uint64_t serial) { vkr_queue_activate(serial); }
 void gfx_queue_forget(uint64_t serial) { vkr_queue_forget(serial); }
 void gfx_sub_index(const uint64_t *h, int n) { (void)h; (void)n; }
-void gfx_exec_rest(const uint64_t *handles, int n) { (void)handles; (void)n; }
+void gfx_exec_rest(const uint64_t *handles, int n) { vkr_exec_rest(handles, n); }
 
 void gfx_sub_copy(uint64_t src, uint64_t dst, uint64_t n) {
     if (g_cpu_effects || !vks_cb()) { void dm_guest_write_prepare(void *addr, size_t len);
