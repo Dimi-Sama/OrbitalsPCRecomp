@@ -6,11 +6,12 @@
 // fragmenting VirtualProtect calls. Fold the pool base so aligned pools do
 // not all cool their first group together. No persistent cursor to invalidate
 // when pools are destroyed, compacted or added mid-period.
+// A cooled page keeps streak_left writes of its streak, counted as written in frame now: a page that is still written is hot again sooner.
 enum { VKM_COOL_PERIOD = 240, VKM_COOL_GROUP = 16 };
 
 static inline uint64_t vkm_cool_pages(uint64_t base, uint64_t count, uint64_t frame,
                                       uint8_t *hot, uint8_t *streak, uint64_t *uploaded,
-                                      int stagger) {
+                                      int stagger, uint8_t streak_left, uint32_t *last_written, uint32_t now) {
     uint64_t cooled = 0;
     const uint64_t seed = ((base >> 12) * UINT64_C(0x9e3779b97f4a7c15)) >> 32;
     uint64_t phase = (frame % VKM_COOL_PERIOD + seed) % VKM_COOL_PERIOD;
@@ -22,7 +23,8 @@ static inline uint64_t vkm_cool_pages(uint64_t base, uint64_t count, uint64_t fr
             if (!hot[pg]) continue;
             hot[pg] = 0;
             uploaded[pg] = 0;  // force a fresh copy and protection at the next use
-            streak[pg] = 0;
+            streak[pg] = streak_left;
+            if (streak_left) last_written[pg] = now;
             ++cooled;
         }
     }

@@ -7,6 +7,7 @@
 enum { N = 16385 };
 static uint8_t hot[N + 1], streak[N + 1];
 static uint64_t uploaded[N + 1];
+static uint32_t written[N + 1];
 
 static void check(uint64_t base, size_t n) {
     memset(hot, 1, sizeof hot);
@@ -14,9 +15,9 @@ static void check(uint64_t base, size_t n) {
     for (size_t i = 0; i <= N; ++i) uploaded[i] = i + 1;
     uint64_t above = 0;
     for (unsigned tick = 0; tick < VKM_COOL_PERIOD; ++tick) {
-        uint64_t count = vkm_cool_pages(base, n, 187 + tick, hot, streak, uploaded, 1);
+        uint64_t count = vkm_cool_pages(base, n, 187 + tick, hot, streak, uploaded, 1, 0, written, 5);
         assert(count <= (n / (VKM_COOL_PERIOD * VKM_COOL_GROUP) + 1) * VKM_COOL_GROUP);
-        assert(!vkm_cool_pages(base, n, 187 + tick, hot, streak, uploaded, 1));
+        assert(!vkm_cool_pages(base, n, 187 + tick, hot, streak, uploaded, 1, 0, written, 5));
         above += count;
     }
     assert(above == n);
@@ -28,11 +29,27 @@ static void check(uint64_t base, size_t n) {
         streak[i] = 2;
         uploaded[i] = 999;
     }
-    assert(vkm_cool_pages(base, n, 240, hot, streak, uploaded, 0) == n / 2);
+    assert(vkm_cool_pages(base, n, 240, hot, streak, uploaded, 0, 0, written, 5) == n / 2);
     for (size_t i = 0; i < n; ++i) {
         assert(!hot[i]);
         assert(streak[i] == (i % 2 ? 0 : 2));
         assert(uploaded[i] == (i % 2 ? 0 : 999));
+        assert(!written[i]);
+    }
+
+    // A part of the streak left: only the cooled pages keep it, and count as written now
+    for (size_t i = 0; i < n; ++i) {
+        hot[i] = i % 2;
+        streak[i] = i % 2 ? 9 : 1;
+        uploaded[i] = 999;
+    }
+    assert(vkm_cool_pages(base, n, 240, hot, streak, uploaded, 0, 2, written, 7) == n / 2);
+    for (size_t i = 0; i < n; ++i) {
+        assert(!hot[i]);
+        assert(streak[i] == (i % 2 ? 2 : 1));
+        assert(uploaded[i] == (i % 2 ? 0 : 999));
+        assert(written[i] == (i % 2 ? 7 : 0));
+        written[i] = 0;
     }
 }
 
