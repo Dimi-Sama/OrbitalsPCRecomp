@@ -263,42 +263,72 @@ typedef struct query_pool {
     _Atomic uint32_t in_use;
     _Atomic uint8_t busy[NQ];
     uint32_t next_slot;
+    uint8_t ready[NQ];   // replay thread: reset and not used since
     struct query_pool *next;
 } query_pool;
 typedef struct { query_pool *pool; uint32_t slot; } query_ref;
 static query_pool *g_query_pools;
 static uint64_t g_vis_acc;
 typedef struct { int kind; query_ref query; uint64_t addr; } qpost;   // kind 0 add a result, 1 reset, 2 report into addr
-static void q_post_run(void *arg) {
-    qpost *p = arg;
-    if (p->kind == 0) {
-        uint64_t v = 0;
-        query_ref query = p->query;
-        if (vkGetQueryPoolResults(g_vk.dev, query.pool->handle, query.slot, 1, sizeof v, &v, sizeof v, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) g_vis_acc += v;
-        atomic_store(&query.pool->busy[query.slot], 0);
-        atomic_fetch_sub(&query.pool->in_use, 1);
-    } else if (p->kind == 1) g_vis_acc = 0;
-    else {
-        // diagnostics: NXRT_VK_QUERY_ALL_VISIBLE=<s> reports every query as visible from <s> seconds of guest time on (occlusion
-        // culling off for the game; it renders much more), NXRT_VK_QUERY_STATS=1 logs every 250 ms the reports written and how many were 0
-        static int stats = -1, all_vis_logged; static uint64_t n_rep, n_zero, t_last, all_vis_at = UINT64_MAX;
-        if (stats < 0) { const char *e = getenv("NXRT_VK_QUERY_ALL_VISIBLE"); if (e && *e) all_vis_at = strtoull(e, NULL, 10) * 1000000000ull;
-                         e = getenv("NXRT_VK_QUERY_STATS"); stats = e && *e == '1'; }
-        uint64_t now = guest_ns(); int all_vis = now >= all_vis_at;
-        if (all_vis && !all_vis_logged) { all_vis_logged = 1; VKLOG("occlusion queries: every report says visible from now on (NXRT_VK_QUERY_ALL_VISIBLE)"); }
-        if (stats) { n_rep++; n_zero += g_vis_acc == 0;
-                     if (now - t_last >= 250000000ull) { VKLOG("occlusion queries: %llu reports, %llu of them 0", (unsigned long long)n_rep, (unsigned long long)n_zero); n_rep = n_zero = 0; t_last = now; } }
-        uint64_t rec[2] = {all_vis && g_vis_acc == 0 ? 4096 : g_vis_acc, nvn_timestamp_from_ns(now)};
-        dm_guest_write_prepare((void *)(uintptr_t)p->addr, sizeof rec);
-        memcpy((void *)(uintptr_t)p->addr, rec, sizeof rec);
+// The query work of one submission, in order. A frame of Orbitals can have 7,500 queries, so their results are read in groups and nothing is allocated per query.
+typedef struct { uint32_t n, cap; qpost *e; uint64_t *v; } qlist;
+static _Atomic(qlist *) g_ql_free[8];
+static qlist *g_ql; static uint64_t g_ql_seq;   // replay thread: the list of the recording g_ql_seq
+static void q_list_free(qlist *l) { if (l) { free(l->e); free(l->v); free(l); } }
+static void q_report(uint64_t addr) {
+    // diagnostics: NXRT_VK_QUERY_ALL_VISIBLE=<s> reports every query as visible from <s> seconds of guest time on (occlusion
+    // culling off for the game; it renders much more), NXRT_VK_QUERY_STATS=1 logs every 250 ms the reports written and how many were 0
+    static int stats = -1, all_vis_logged; static uint64_t n_rep, n_zero, t_last, all_vis_at = UINT64_MAX;
+    if (stats < 0) { const char *e = getenv("NXRT_VK_QUERY_ALL_VISIBLE"); if (e && *e) all_vis_at = strtoull(e, NULL, 10) * 1000000000ull;
+                     e = getenv("NXRT_VK_QUERY_STATS"); stats = e && *e == '1'; }
+    uint64_t now = guest_ns(); int all_vis = now >= all_vis_at;
+    if (all_vis && !all_vis_logged) { all_vis_logged = 1; VKLOG("occlusion queries: every report says visible from now on (NXRT_VK_QUERY_ALL_VISIBLE)"); }
+    if (stats) { n_rep++; n_zero += g_vis_acc == 0;
+                 if (now - t_last >= 250000000ull) { VKLOG("occlusion queries: %llu reports, %llu of them 0", (unsigned long long)n_rep, (unsigned long long)n_zero); n_rep = n_zero = 0; t_last = now; } }
+    uint64_t rec[2] = {all_vis && g_vis_acc == 0 ? 4096 : g_vis_acc, nvn_timestamp_from_ns(now)};
+    dm_guest_write_prepare((void *)(uintptr_t)addr, sizeof rec);
+    memcpy((void *)(uintptr_t)addr, rec, sizeof rec);
+}
+static void q_list_run(void *arg) {
+    qlist *l = arg; uint32_t nv = 0;
+    for (uint32_t i = 0; i < l->n;) {   // all results first, neighbouring slots of a pool in one call
+        if (l->e[i].kind) { i++; continue; }
+        query_ref q = l->e[i].query; uint32_t n = 1, end = i + 1;
+        for (uint32_t j = end; j < l->n; j++) if (!l->e[j].kind) { if (l->e[j].query.pool != q.pool || l->e[j].query.slot != q.slot + n) break; n++; end = j + 1; }
+        uint64_t *v = l->v + nv;
+        if (vkGetQueryPoolResults(g_vk.dev, q.pool->handle, q.slot, n, n * sizeof *v, v, sizeof *v, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+            for (uint32_t k = 0; k < n; k++) if (vkGetQueryPoolResults(g_vk.dev, q.pool->handle, q.slot + k, 1, sizeof *v, v + k, sizeof *v, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) v[k] = 0;   // a missing result adds nothing
+        for (uint32_t k = 0; k < n; k++) atomic_store(&q.pool->busy[q.slot + k], 0);
+        atomic_fetch_sub(&q.pool->in_use, n);
+        nv += n; i = end;
     }
-    free(p);
+    nv = 0;
+    for (uint32_t i = 0; i < l->n; i++) {
+        const qpost *p = &l->e[i];
+        if (p->kind == 0) g_vis_acc += l->v[nv++];
+        else if (p->kind == 1) g_vis_acc = 0;
+        else q_report(p->addr);
+    }
+    for (int i = 0; i < 8; i++) { qlist *none = NULL; if (atomic_compare_exchange_strong(&g_ql_free[i], &none, l)) return; }
+    q_list_free(l);
 }
 static void q_post(int kind, query_ref query, uint64_t addr) {
-    qpost *p = malloc(sizeof *p);
-    if (!p) nxrt_die("Vulkan could not allocate an occlusion query result");
-    *p = (qpost){kind, query, addr};
-    vks_post_fn(q_post_run, p);
+    uint64_t seq = vks_recording_seq_here(); int first = !g_ql || !seq || g_ql_seq != seq;
+    if (first) {
+        qlist *l = NULL; for (int i = 0; i < 8 && !l; i++) l = atomic_exchange(&g_ql_free[i], NULL);
+        if (!l && !(l = calloc(1, sizeof *l))) nxrt_die("Vulkan could not allocate an occlusion query result");
+        l->n = 0; g_ql = l; g_ql_seq = seq;
+    }
+    qlist *l = g_ql;
+    if (l->n == l->cap) {
+        uint32_t cap = l->cap ? l->cap * 2 : 1024; qpost *e = realloc(l->e, cap * sizeof *e); if (e) l->e = e;
+        uint64_t *v = realloc(l->v, cap * sizeof *v); if (v) l->v = v;
+        if (!e || !v) nxrt_die("Vulkan could not allocate an occlusion query result");
+        l->cap = cap;
+    }
+    l->e[l->n++] = (qpost){kind, query, addr};
+    // Posted with its first entry, so it runs before every effect posted after that. Outside a recording it runs at once
+    if (first) { if (!seq) g_ql = NULL; vks_post_fn(q_list_run, l); }
 }
 
 static query_pool *q_pool_create(void) {
@@ -330,7 +360,11 @@ static query_ref q_alloc(void) {
     pool->next_slot = (slot + 1) % NQ;
     atomic_fetch_add(&pool->in_use, 1);
     atomic_store(&pool->busy[slot], 1);
-    vkResetQueryPool(g_vk.dev, pool->handle, slot, 1);
+    if (!pool->ready[slot]) {   // the free slots after it too
+        uint32_t n = 1; while (n < 64 && slot + n < NQ && !pool->ready[slot + n] && !atomic_load(&pool->busy[slot + n])) n++;
+        vkResetQueryPool(g_vk.dev, pool->handle, slot, n); memset(pool->ready + slot, 1, n);
+    }
+    pool->ready[slot] = 0;
     return (query_ref){pool, slot};
 }
 
@@ -3091,7 +3125,8 @@ void vkr_shutdown(void) {
         vkDestroyQueryPool(g_vk.dev, pool->handle, NULL);
         free(pool);
     }
-    g_vis_acc = 0;
+    for (int i = 0; i < 8; i++) q_list_free(atomic_exchange(&g_ql_free[i], NULL));
+    g_ql = NULL; g_vis_acc = 0;
     if (g_gtp) { vkDestroyQueryPool(g_vk.dev, g_gtp, NULL); g_gtp = VK_NULL_HANDLE; }
     if (g_tqp) vkDestroyQueryPool(g_vk.dev, g_tqp, NULL);
     g_tqp = VK_NULL_HANDLE;
