@@ -19,16 +19,19 @@ void dm_guest_write_prepare(void *addr, size_t len);
 
 // ---------- Switches ----------
 typedef struct { char name[32]; int v; } sw_t;
-static sw_t g_sw[64]; static volatile LONG g_nsw; static SRWLOCK g_swl = SRWLOCK_INIT;
+enum { SW_MAX = 256 };   // every name the code asks for takes a place at its first use, and so does a name from "gamectl set"
+static sw_t g_sw[SW_MAX]; static volatile LONG g_nsw; static SRWLOCK g_swl = SRWLOCK_INIT;
 static sw_t *sw_find(const char *name) { for (LONG i = 0; i < g_nsw; i++) if (!strcmp(g_sw[i].name, name)) return &g_sw[i]; return NULL; }
 int vkc_int(const char *name, int def) {
     sw_t *s = sw_find(name);
     if (s) return s->v;
     AcquireSRWLockExclusive(&g_swl);
     s = sw_find(name);
-    if (!s && g_nsw < 64) { char e[64] = "NXRT_VK_"; size_t n = strlen(e); for (const char *p = name; *p && n < 62; p++) e[n++] = (char)toupper((unsigned char)*p); e[n] = 0;
+    if (!s && g_nsw < SW_MAX) { char e[64] = "NXRT_VK_"; size_t n = strlen(e); for (const char *p = name; *p && n < 62; p++) e[n++] = (char)toupper((unsigned char)*p); e[n] = 0;
         const char *v = getenv(e); sw_t *x = &g_sw[g_nsw]; snprintf(x->name, sizeof x->name, "%s", name); x->v = v ? atoi(v) : def; s = x; InterlockedIncrement(&g_nsw); }
+    static int full; int tell = !s && !full; if (tell) full = 1;
     ReleaseSRWLockExclusive(&g_swl);
+    if (tell) VKRED("switches: all %d places are taken, NXRT_VK_ settings from %s on are ignored", SW_MAX, name);
     return s ? s->v : def;
 }
 static void sw_set(const char *name, int v) { vkc_int(name, v); sw_t *s = sw_find(name); if (s) s->v = v; }
