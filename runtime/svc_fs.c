@@ -172,10 +172,16 @@ static void physics_ini(void){
 
 /* Before it draws a frame, the game waits for the visibility results (occlusion queries) of the frame before. The device then has to finish
    that frame first, and the renderer runs out of work meanwhile. With results one frame older the game goes on at once; something that comes
-   into view shows up one frame later. The section is not [SystemSettings], which the launcher writes. SWR_OCCLUSION_FRAMES=1 leaves the
-   game's own setting */
+   into view shows up one frame later. The section is not [SystemSettings], which the launcher writes. On Linux only: 7 % more FPS on a Steam
+   Deck, but nothing gained on a Windows PC (RTX 5070 Laptop), where the frames were less even. SWR_OCCLUSION_FRAMES=1 to 3 sets it anywhere,
+   1 is the game's own */
+#ifdef _WIN32
+enum { OCCLUSION_FRAMES=1 };
+#else
+enum { OCCLUSION_FRAMES=2 };
+#endif
 static void occlusion_ini(void){
-  const char* v=getenv("SWR_OCCLUSION_FRAMES"); int frames= v && atoi(v)>0? atoi(v) : 2; if(frames>3) frames=3;
+  const char* v=getenv("SWR_OCCLUSION_FRAMES"); int frames= v && atoi(v)>0? atoi(v) : OCCLUSION_FRAMES; if(frames>3) frames=3;
   char line[64]; snprintf(line,sizeof line,"r.NumBufferedOcclusionQueries=%d",frames);
   if(frames>1 && user_config_add("Engine.ini","[ConsoleVariables]",line))
     LOG("occlusion: the game uses visibility results that are up to %d frames old (Engine.ini)\n",frames); }

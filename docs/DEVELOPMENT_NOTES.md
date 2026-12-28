@@ -36,9 +36,10 @@ position with Unreal's own actor movement replication, which the game leaves off
 at 30 FPS and above. Below about 9 FPS physics slows down again (`svc_fs.c physics_ini`, `SWR_PHYSICS_SUBSTEPS=0`).
 
 **Visibility results one frame older.** Unreal asks the GPU which objects are hidden and waits for the answers of the previous frame before
-it draws the next one. The GPU had to finish that frame first, so the renderer thread ran out of work in every frame. `Engine.ini` now sets
+it draws the next one. The GPU had to finish that frame first, so the renderer thread ran out of work in every frame. On Linux, `Engine.ini` now sets
 `r.NumBufferedOcclusionQueries=2`: the game takes the answers of the frame before that one. Something that comes into view is drawn one frame
-later (`svc_fs.c occlusion_ini`, `SWR_OCCLUSION_FRAMES=1` for the game's own setting).
+later (`svc_fs.c occlusion_ini`, `SWR_OCCLUSION_FRAMES=1` for the game's own setting). Windows keeps the game's own: the same co-op scene
+without an FPS limit gained nothing on an RTX 5070 Laptop, and its 95th percentile frame took 23.5 instead of 20.7 ms.
 
 ## Audio
 
