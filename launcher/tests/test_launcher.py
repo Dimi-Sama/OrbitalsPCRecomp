@@ -319,6 +319,40 @@ class LocalStateTest(unittest.TestCase):
         _, env = core.launch_options(core.installation(self.native), run, self.root / "cache", self.profiles.settings)
         self.assertEqual(env["NXRT_VK_UPSCALE"], "fsr1")
 
+    def test_in_game_settings_survive_when_liftoff_ends_with_the_game(self):
+        def saved(after):
+            """The time of launcher.json, in seconds after the panel wrote its file"""
+            stamp = config.stat().st_mtime_ns + after * 10**9
+            os.utime(self.profiles.path, ns=(stamp, stamp))
+
+        core.import_missed_pc_settings(self.profiles)   # no session yet
+        runs = self.profiles.directory / "runs"
+        older, run = runs / "20261227-150000", runs / "20261227-160000"
+        for folder in (older, run):
+            folder.mkdir(parents=True)
+        core.import_missed_pc_settings(self.profiles)   # a session without a choice
+        self.assertEqual(self.profiles.settings, core.DEFAULT_SETTINGS)
+        (older / "orbitals-pc-settings.ini").write_text("[Settings]\nvolume=10\nvsync=0\n", encoding="ascii")
+        config = run / "orbitals-pc-settings.ini"
+        config.write_text("[Settings]\nvolume=65\n", encoding="ascii")
+
+        saved(-5)
+        restarted = core.Profiles(self.profiles.root)
+        core.import_missed_pc_settings(restarted)
+        self.assertEqual(restarted.settings, core.DEFAULT_SETTINGS | {"volume": 65})   # the last session only
+        self.assertEqual(core.Profiles(self.profiles.root).settings["volume"], 65)
+
+        restarted.update_active(settings={"volume": 30})   # changed in Liftoff afterwards: the old choice stays out
+        saved(5)
+        core.import_missed_pc_settings(restarted)
+        self.assertEqual(restarted.settings["volume"], 30)
+
+        config.write_bytes(b"not a settings file")
+        saved(-5)
+        with self.assertLogs(core.LOG, level="WARNING"):
+            core.import_missed_pc_settings(restarted)
+        self.assertEqual(restarted.settings["volume"], 30)
+
     def test_temporal_upscalers_and_frame_generation_reach_the_game(self):
         run = self.profiles.directory / "runs" / "session"
         run.mkdir(parents=True)
