@@ -14,7 +14,9 @@ ORIGINAL = "Original"
 GUS = "Orbitals/Saved/Config/Switch2/GameUserSettings.ini"
 ENGINE = "Orbitals/Saved/Config/Switch2/Engine.ini"
 RENDER_SCALE = {"960x540": "50", "1280x720": "66.6667", "1600x900": "83.3333"}
-RENDER_MODES = ("TV", "Portable", *RENDER_SCALE)
+# Handheld mode with a smaller 3D: F10's 540p, 720p and 900p (runtime key scene_resolution), which count from handheld's own 83 %. Its 1080p is "Portable" itself
+HANDHELD_SCENE = {"Portable 800x450": 540, "Portable 1067x600": 720, "Portable 1333x750": 900}
+RENDER_MODES = ("TV", "Portable", *HANDHELD_SCENE, *RENDER_SCALE)
 TV_RESOLUTIONS_BY_ASPECT = {
     "16:9": {"1080p (console)": 0, "1440p": 1440, "1620p": 1620, "1800p": 1800, "2160p (4K)": 2160},
     "16:10": {"1280×800": "1280x800", "1920×1200": "1920x1200", "2560×1600": "2560x1600"},
@@ -68,6 +70,8 @@ MODE_NOTES = {
     "TV": "TV 3D resolution: the game renders its 3D at 1920×1080 (2 × 960×1080 in co-op).",
     "Portable": "Handheld 3D resolution: the game renders its 3D at 1600×900 (2 × 800×900 in co-op), then the picture at 1080p. "
                 "Handheld resolution lowers both.",
+    **{mode: f"Handheld mode with the 3D at about {mode.split()[1].replace('x', '×')}: {height * 16 // 9}×{height} in the game's F10 menu, which counts from "
+             "the TV size. Handheld resolution 1280×800 lowers it further." for mode, height in HANDHELD_SCENE.items()},
     **{size: f"{size.replace('x', '×')} scene resolution with the TV profile. The HUD follows TV resolution." for size in RENDER_SCALE},
 }
 # Output sizes are the physical window/swapchain dimensions.
@@ -116,6 +120,11 @@ def effective_mode(preset, mode):
     return PRESET_MODE.get(preset, mode)
 
 
+def handheld(mode):
+    """Whether a 3D resolution runs the game in handheld mode (docked=0), where Handheld resolution applies."""
+    return mode == "Portable" or mode in HANDHELD_SCENE
+
+
 def launch_changes(settings):
     """(scalability groups, Orbitals.ini keys, overlay files {relative path: text}) of a session"""
     sg, ini = {}, {}
@@ -130,4 +139,6 @@ def launch_changes(settings):
     mode = effective_mode(settings.get("preset", "High"), settings.get("mode", "Portable"))
     if mode in RENDER_SCALE:
         files[ENGINE] = f"[SystemSettings]\nr.SecondaryScreenPercentage.GameViewport={RENDER_SCALE[mode]}\n"
+    if mode in HANDHELD_SCENE:
+        ini["scene_resolution"] = HANDHELD_SCENE[mode]
     return sg, ini, files

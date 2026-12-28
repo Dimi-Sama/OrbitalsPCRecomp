@@ -538,6 +538,11 @@ class LauncherWindowTest(LauncherWindow):
         app.flush()
         self.assertEqual(app.profiles.settings["handheld_resolution"], "1280×800 (Steam Deck)")
         self.assertEqual(app.profiles.settings["tv_resolution"], "3840×1080 (32:9)")
+        scene = self.row(app, "Internal 3D resolution")
+        scene.take("Portable 1067x600")   # as F10 saves its 720p: still handheld mode
+        self.assertEqual(scene.get(), "Portable 1067x600")
+        self.assertTrue(handheld.on)
+        self.assertFalse(resolution.on)
 
     def test_a_preset_and_the_rows_under_it(self):
         app = self.window()

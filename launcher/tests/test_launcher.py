@@ -270,6 +270,26 @@ class LocalStateTest(unittest.TestCase):
         self.assertEqual(env["SWR_AUDIO_VOLUME"], "65")
         self.assertEqual(env["NXRT_VK_PRESENT"], "immediate")
 
+    def test_in_game_3d_resolution_keeps_handheld_mode(self):
+        run = self.profiles.directory / "runs" / "session"
+        run.mkdir(parents=True)
+        game = core.installation(self.native)
+        deck = {"gfx_preset": "Low", "handheld_resolution": "1280×800 (Steam Deck)"}
+        self.profiles.update_active(settings=deck)
+        for height, preset, mode, scene in (
+            (1080, "Low", None, []), (0, "Low", None, []),   # what handheld mode has anyway: nothing changes
+            (720, "Custom", "Portable 1067x600", ["scene_resolution=720"]), (540, "Custom", "Portable 800x450", ["scene_resolution=540"]),
+            (900, "Custom", "Portable 1333x750", ["scene_resolution=900"]), (0, "Custom", "Portable", []),
+        ):
+            with self.subTest(height=height):
+                (run / "orbitals-pc-settings.ini").write_text(f"[Settings]\nscene_height={height}\n", encoding="ascii")
+                core.import_pc_settings(run, self.profiles)
+                settings = self.profiles.settings
+                self.assertEqual(settings, core.DEFAULT_SETTINGS | deck | {"gfx_preset": preset} | ({"mode": mode} if mode else {}))
+                self.assertIn("--docked=0", core.launch_options(game, run, self.root / "cache", settings)[0])
+                lines = core.apply_graphics(run, "", settings).splitlines()
+                self.assertEqual([line for line in lines if "_resolution" in line], [*scene, "handheld_resolution=1280x800"])
+
     def test_in_game_mouse_sensitivity_updates_the_next_launch(self):
         run = self.profiles.directory / "runs" / "session"
         run.mkdir(parents=True)

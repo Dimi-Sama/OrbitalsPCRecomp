@@ -938,7 +938,7 @@ def gpu_writeback_mode(settings):
 def launch_options(game, run, cache, settings):
     validate_settings(settings)
     args = [str(run / EXE), "--renderer=vulkan",
-            f"--docked={int(graphics.effective_mode(settings.get('gfx_preset', 'High'), settings['mode']) != 'Portable')}",
+            f"--docked={int(not graphics.handheld(graphics.effective_mode(settings.get('gfx_preset', 'High'), settings['mode'])))}",
             f"--fullscreen={int(settings['display'] == 'Borderless')}",
             f"--keyboard_player={settings['keyboard']}"]
     if settings["mouse_camera"] is not None:
@@ -2145,7 +2145,7 @@ def apply_graphics(run, text, settings):
         text = re.sub(rf"(?m)^\s*{re.escape(key)}\s*=.*$", "", text)
         text = text.rstrip() + f"\n{key}={value}\n"
     text = re.sub(r"(?m)^[ \t]*(?:display|handheld)_resolution[ \t]*=.*(?:\n|$)", "", text)
-    if graphics.effective_mode(options["preset"], options["mode"]) == "Portable":
+    if graphics.handheld(graphics.effective_mode(options["preset"], options["mode"])):
         key, resolution = "handheld_resolution", graphics.HANDHELD_RESOLUTIONS[settings["handheld_resolution"]]
     else:
         key, resolution = "display_resolution", graphics.TV_RESOLUTIONS[settings["tv_resolution"]]
@@ -2276,7 +2276,13 @@ def import_pc_settings(run, profiles):
     fps = {str(value): label for label, value in graphics.FPS_MODES.items()}
     if raw.get("fps") in fps:
         changes["fps"] = fps[raw["fps"]]
-    if raw.get("scene_height") in ("540", "720", "900", "1080"):
+    settings = DEFAULT_SETTINGS | profile["settings"]
+    mode = graphics.effective_mode(settings["gfx_preset"], settings["mode"])
+    if graphics.handheld(mode):   # stays in handheld mode, or its Handheld resolution would be lost. 0 (Launch setting) and 1080: the game's own 3D size there
+        chosen = {"0": "Portable", "1080": "Portable", **{str(height): name for name, height in graphics.HANDHELD_SCENE.items()}}.get(raw.get("scene_height"), mode)
+        if chosen != mode:
+            changes |= {"mode": chosen, "gfx_preset": "Custom"}
+    elif raw.get("scene_height") in ("540", "720", "900", "1080"):
         height = int(raw["scene_height"])
         changes["mode"] = "TV" if height == 1080 else f"{height * 16 // 9}x{height}"
         changes["gfx_preset"] = "Custom"
