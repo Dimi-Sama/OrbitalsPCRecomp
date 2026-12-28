@@ -1667,7 +1667,35 @@ static vkf_row *fl_draw(const p_draw *dw, const p_draw_idx *di) {
     else { r->a[0] = (uint32_t)di->count; r->a[1] = (uint32_t)di->instances; r->a[3] = (uint32_t)di->base_vertex; r->a[4] = (uint32_t)di->base_instance; }
     return r;
 }
+// ---------- Draws like the one before (NXRT_VK_DRAW_REUSE=0: every draw from scratch) ----------
+// Many draws differ from the one before only in the data they read. Unreal's occlusion boxes even only in the address of their vertex buffer: reset the counter, bind, draw,
+// report, 7,470 of the 10,366 draws of a frame in Orbitals' episode 6. walk() clears `same` at every record that is not one of those four, and `state` at every one that changes
+// more than buffers and textures. With `same` set, all but the vertex buffers is still bound in this command buffer and pass. With `state` set, the shaders, the
+// pipeline, the dynamic state and the vertex input are still right.
+static struct { int same, state; const void *s; VkCommandBuffer cb; uint64_t seq; p_draw_idx di; const vks_shader *sh[5]; VkPipelineLayout layout; VkViewport vp; VkPrimitiveTopology topo;
+                int prim, expand, use_zero; uint32_t used, tw, th; } g_last;
+_Static_assert(OP_COUNT_ <= 64, "one bit per record");
+#define SAME_DRAW_OPS (1ull << OP_RESET_COUNTER | 1ull << OP_BIND_VBUF1 | 1ull << OP_DRAW_IDX | 1ull << OP_REPORT_COUNTER)
+#define SAME_STATE_OPS (1ull << OP_BIND_VBUF | 1ull << OP_BIND_UBO | 1ull << OP_BIND_UBO_SMALL | 1ull << OP_BIND_SSBO | 1ull << OP_BIND_TEX | 1ull << OP_BIND_TEX1 | 1ull << OP_BIND_SAMP)
+static int reuse_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("NXRT_VK_DRAW_REUSE"); v = !e || atoi(e); } return v; }   // not vkc_int: its table of 64 names is full
+static int last_holds(void) { return P.open && !g_rt_unbound && g_last.s == (const void *)S && g_last.cb == vks_cb() && g_last.seq == vks_take_seq(); }
+static void query_begin(VkCommandBuffer cb) {
+    if (!S->vis_on || P.query.pool) return;
+    P.query = q_alloc();
+    vkCmdBeginQuery(cb, P.query.pool->handle, P.query.slot, 0);
+    g_st.queries++;
+}
+static int draw_same(const p_draw_idx *di) {
+    if (!g_last.same || S->render_skip || !last_holds() || memcmp(di, &g_last.di, sizeof *di)) return 0;
+    bind_vertex_buffers(g_last.cb, g_last.used, g_last.use_zero);
+    query_begin(g_last.cb);
+    vkCmdDrawIndexed(g_last.cb, (uint32_t)di->count, (uint32_t)(di->instances > 0 ? di->instances : 1), 0, di->base_vertex, (uint32_t)di->base_instance);
+    g_st.draws++;
+    if (g_rh_on) rh_note((uint32_t)g_last.vp.width, (uint32_t)fabsf(g_last.vp.height), g_last.tw, g_last.th);
+    return 1;
+}
 static void draw(const p_draw *dw, const p_draw_idx *di) {
+    int state = g_last.state; g_last.same = g_last.state = 0;
     vkf_row *fr = fl_draw(dw, di);
     if (S->render_skip) { g_st.draws_skipped++; if (fr) fr->flags |= FL_RC_SKIP; return; }
     if (di && !di->ind && di->count > 0) vkm_use_ahead(di->ibuf, (uint64_t)di->count * (di->itype == NVN_INDEX_TYPE_UNSIGNED_BYTE ? 1 : di->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? 2 : 4));
@@ -1682,14 +1710,18 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
         if (fr) { fr->mdi_cnt = cnt; if (!rd) fr->flags |= FL_MDI_UNREADABLE; }
         if (rd && (uint32_t)mdi_i >= cnt) { if (fr) fr->flags |= FL_MDI_CUT; return; }
         RED_ONCE(52, "an indirect-count multi-draw: its count is read from guest memory at replay (a count the GPU writes in the same submission is missed)"); }
-    VkPrimitiveTopology topo = vkp_topology(prim, &expand);
+    VkPrimitiveTopology topo; const vks_shader *sh[5] = {0}; VkPipelineLayout layout; VkViewport vp; VkCommandBuffer cb; uint32_t used, tw, th; int use_zero, rep = 1;
+    if (state && !fr && !ind && !mdi && !mesh && prim == g_last.prim && !g_nubk && !g_pd && !g_gt_on && last_holds()) {
+        cb = g_last.cb; memcpy(sh, g_last.sh, sizeof sh); layout = g_last.layout; vp = g_last.vp; topo = g_last.topo; expand = g_last.expand;
+        used = g_last.used; use_zero = g_last.use_zero; tw = g_last.tw; th = g_last.th; goto data;
+    }
+    topo = vkp_topology(prim, &expand);
     if (expand == VKP_EXPAND_UNSUPPORTED || expand == VKP_EXPAND_LINE_LOOP) {
         static int n; if (n++ < 4) VKRED("primitive type %d is not drawn", prim);
         if (fr) { fr->flags |= FL_UNSUPPORTED_PRIMITIVE; fr->primitive = (uint32_t)prim; }
         g_st.draws_skipped++; return;
     }
     if (S->poly.cull == NVN_FACE_FRONT_AND_BACK && !S->rast_discard) return;
-    const vks_shader *sh[5] = {0};
     for (int s = 0; s < 5; s++) if (S->bst[s]) sh[s] = prog_stage(S->bst[s], s);
     if (fr && (vkc_hidden(fr->vs) || vkc_hidden(fr->ps))) { fr->flags |= FL_HIDDEN; return; }
     if (!fr && vkc_any_hidden() && (vkc_hidden(vkf_key(sh[0] ? sh[0]->key : NULL)) || vkc_hidden(vkf_key(sh[1] ? sh[1]->key : NULL)))) return;
@@ -1716,9 +1748,9 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
         if (end) { PASS_END(); g_ubk_ends++; }
     }
     if (!P.open && !pass_begin()) { if (fr) fr->flags |= FL_MISSING_TARGET; g_st.skip_no_target++; g_st.draws_skipped++; return; }
-    uint32_t tw = P.any ? P.w : (uint32_t)(S->vp[0][0] + S->vp[0][2]), th = P.any ? P.h : (uint32_t)(S->vp[0][1] + S->vp[0][3]);
+    tw = P.any ? P.w : (uint32_t)(S->vp[0][0] + S->vp[0][2]); th = P.any ? P.h : (uint32_t)(S->vp[0][1] + S->vp[0][3]);
     VkRect2D sc; if (!scissor_rect(tw, th, &sc)) { if (!S->rast_discard) return; sc = (VkRect2D){{0, 0}, {tw, th}}; }
-    VkViewport vp = S->has_vp ? (VkViewport){S->vp[0][0], S->vp[0][1], S->vp[0][2], S->vp[0][3], S->dr[0], S->dr[1]} : (VkViewport){0, 0, (float)tw, (float)th, S->dr[0], S->dr[1]};
+    vp = S->has_vp ? (VkViewport){S->vp[0][0], S->vp[0][1], S->vp[0][2], S->vp[0][3], S->dr[0], S->dr[1]} : (VkViewport){0, 0, (float)tw, (float)th, S->dr[0], S->dr[1]};
     if (vp.width <= 0 || vp.height == 0) return;
     int flip = !g_origin_ll;
     { uint32_t sw; memcpy(&sw, S->vp_sw[0], 4);
@@ -1729,7 +1761,7 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
     if (upscale_mode() >= UPSCALE_FSR && P.di && P.hd) upscale_note_camera(sh[0], vp, P.di);
     if (upscale_mode() >= UPSCALE_FSR && P.di && P.hd) upscale_jitter_viewport(&vp, P.di);
     vp.minDepth = vp.minDepth < 0 ? 0 : vp.minDepth > 1 ? 1 : vp.minDepth; vp.maxDepth = vp.maxDepth < 0 ? 0 : vp.maxDepth > 1 ? 1 : vp.maxDepth;
-    VkCommandBuffer cb = vks_cb();
+    cb = vks_cb();
     // M6 phase B: target 0 blending with output 1 as its second source takes the dual-source variant (nvn_mtl.m pso_reads_src1 / fs_dual), an alpha function other than
     // ALWAYS the alpha test variant (nvn_mtl.m atest_key: no test when colour 0 goes to an integer target), with the function and reference as push constants (at_bind)
     int fsv = 0, atest = 0;
@@ -1781,9 +1813,7 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
     if (!g_vkp_dyn.a2c) k.a2c = S->ms.a2c != 0;
     if (!g_vkp_dyn.polygon_mode) k.poly = (uint8_t)S->poly.mode;
     if (!g_vkp_dyn.depth_clamp) k.depth_clamp = S->depth_clamp != 0 && g_vk.f10.depthClamp;
-    uint32_t used; int use_zero;
     if (!mesh) set_vertex_input(cb, sh[0], &k, &used, &use_zero);
-    VkPipelineLayout layout;
     VkPipeline pipe = vkp_graphics(&k, &layout);
     if (!pipe) { if (fr) fr->flags |= FL_MISSING_PIPELINE; g_st.skip_no_pipeline++; g_st.draws_skipped++; return; }
     if (pipe != g_last_pipe) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); g_last_pipe = pipe;
@@ -1840,6 +1870,7 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
     if (g_vkp_dyn.a2c) DS_U(cb, DS_A2C, a2c, S->ms.a2c != 0, vkCmdSetAlphaToCoverageEnableEXT(cb, (VkBool32)v_));
     if (g_vkp_dyn.polygon_mode) DS_U(cb, DS_POLY, poly, vkp_polygon_mode(S->poly.mode), vkCmdSetPolygonModeEXT(cb, (VkPolygonMode)v_));
     if (g_vkp_dyn.depth_clamp) DS_U(cb, DS_DCLAMP, dclamp, S->depth_clamp != 0 && g_vk.f10.depthClamp, vkCmdSetDepthClampEnableEXT(cb, (VkBool32)v_));
+data:
     bind_vertex_buffers(cb, used, use_zero);
     // the draw's base instance for c0 + 0x644 (an indirect draw's from its record in guest memory)
     g_draw_binst = (uint32_t)(dw ? dw->base_instance : di->base_instance);
@@ -1925,11 +1956,7 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
             S->stream[st].stride, S->stream[st].divisor, (unsigned long long)S->vbuf[st].address, (unsigned long long)S->vbuf[st].size, sh[0]->in[i].ct, v0, hx); }
     }
     if (vkq_on()) vkq_close(cb);
-    if (S->vis_on && !P.query.pool) {
-        P.query = q_alloc();
-        vkCmdBeginQuery(cb, P.query.pool->handle, P.query.slot, 0);
-        g_st.queries++;
-    }
+    query_begin(cb);
     // the draw
     if (g_temporal_frames) {
         temporal_capture_camera(sh[0], sh[1], vp);
@@ -1951,7 +1978,6 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
     if (vkq_on() && fr && !vkq_resetting()) vkq_begin(cb, fr->vs, fr->ps, dw ? (uint32_t)dw->count : (uint32_t)di->count, di ? di->base_vertex : dw->first, di ? di->ibuf : 0, (uint32_t)P_index(), fr->rt, !P.query.pool);
     // NXRT_VK_REPEAT=<vertex shader key>:<n> (test, the GPU freeze): that shader's direct draws are recorded n times in a row, same state, so a fault that
     // depends on one draw comes n times sooner (the picture changes where they blend)
-    int rep = 1;
     { static char rk[17]; static int rn = -1; if (rn < 0) { const char *e = getenv("NXRT_VK_REPEAT"); rn = 0; if (e && strlen(e) > 17 && e[16] == ':') { memcpy(rk, e, 16); rk[16] = 0; rn = atoi(e + 17); } }
       if (rn > 1 && sh[0] && !strcmp(sh[0]->key, rk)) rep = rn; }
     // NXRT_VK_DRAWLOG=KEY[,KEY...] (test, up to 8 shader keys): the first draw whose vertex or pixel shader has one of these keys is logged with its instances,
@@ -2014,6 +2040,11 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
     if (fr) fr->flags |= FL_DRAWN;
     g_st.draws++;
     if (g_rh_on) rh_note((uint32_t)vp.width, (uint32_t)fabsf(vp.height), tw, th);
+    if (di && !ind && !mdi && !swrites && !fr && rep == 1 && di->count > 0 && expand != VKP_EXPAND_QUADS && g_nwb < 240 && !g_pd && !g_temporal_frames && g_vk.has.checkpoints < 2 && !vkq_on() && !g_dl_on
+        && upscale_mode() < UPSCALE_FSR && reuse_on()) {
+        g_last.s = S; g_last.cb = cb; g_last.seq = vks_take_seq(); g_last.di = *di; memcpy(g_last.sh, sh, sizeof sh); g_last.layout = layout; g_last.vp = vp; g_last.topo = topo; g_last.prim = prim;
+        g_last.expand = expand; g_last.used = used; g_last.use_zero = use_zero; g_last.tw = tw; g_last.th = th; g_last.same = g_last.state = 1;
+    }
     (void)swrites;
     if (g_nwb >= 240) PASS_END();   // the write-back list is nearly full: record the copies now
 }
@@ -2671,6 +2702,7 @@ static int walk(const uint8_t *p, int depth, uint64_t *budget, const uint8_t **s
         if (h.op >= OP_COUNT_ || h.size < 8 || (h.size & 7) || (h.op != OP_END && h.size > (64u << 20))) { bad_record(p, h, "a malformed record"); return -1; }
         const uint8_t *a = p + 8;
         g_st.records++;
+        if (h.op > OP_CALL && !(1ull << h.op & SAME_DRAW_OPS)) { g_last.same = 0; if (!(1ull << h.op & SAME_STATE_OPS)) g_last.state = 0; }
         switch (h.op) {
         case OP_END: return 0;
         case OP_BEGIN: break;
@@ -2694,7 +2726,7 @@ static int walk(const uint8_t *p, int depth, uint64_t *budget, const uint8_t **s
         case OP_CLEAR_COLOR: clear_color((const p_clear_color *)a); break;
         case OP_CLEAR_DS: clear_ds((const p_clear_ds *)a); break;
         case OP_DRAW: { rt_unbind_apply(); PH0(); p_draw t; draw(draw_rec(a, h.size, &t), NULL); PH1(PH_DRAW); break; }
-        case OP_DRAW_IDX: { rt_unbind_apply(); PH0(); p_draw_idx t; draw(NULL, draw_idx_rec(a, h.size, &t)); PH1(PH_DRAW); break; }
+        case OP_DRAW_IDX: { rt_unbind_apply(); PH0(); p_draw_idx t; const p_draw_idx *di = draw_idx_rec(a, h.size, &t); if (!draw_same(di)) draw(NULL, di); PH1(PH_DRAW); break; }
         case OP_DISPATCH: { PH0(); dispatch((const p_dispatch *)a); PH1(PH_DISP); } maybe_split(); break;
         case OP_BARRIER: PASS_END(); g_st.barriers++; g_game_barrier = 1; break;
         case OP_COPY_B2T: copy_b2t((const p_copy_b2t *)a); break;
@@ -2834,7 +2866,7 @@ static void split_now_(void) {   // what is recorded so far goes to the GPU, rec
     { uint64_t c1[6] = {g_st.draws, g_st.dispatches, g_st.passes, g_st.copies, g_st.tex_copies, g_st.clears}; for (int i_ = 0; i_ < 6; i_++) g_sub.c0[i_] = c1[i_] - g_sub.c0[i_]; g_sub.wall = g_sub.wall ? now_ns() - g_sub.wall : 0; }
     subres *r = malloc(sizeof *r); *r = g_sub; memset(&g_sub, 0, sizeof g_sub); vks_post_fn(subres_done, r);
     vks_split();
-    P.valid = 0; P.open = 0; P.query = (query_ref){0}; g_last_pipe = VK_NULL_HANDLE; g_nwb = 0; ds_forget();
+    P.valid = 0; P.open = 0; P.query = (query_ref){0}; g_last.same = g_last.state = 0; g_last_pipe = VK_NULL_HANDLE; g_nwb = 0; ds_forget();
     sub_open_rest();
 }
 void vkr_sub_begin(void) {
@@ -2843,7 +2875,7 @@ void vkr_sub_begin(void) {
     g_split_t = now_ns(); g_split_ms = vkc_int("split_ms", 4);   // 4 ms: the GPU starts sooner on a long submission (co-op corridor 51.3 -> 53.0 FPS, p95 23.0 ms; 2 ms is no faster and worse at p95)
     memset(&g_sub, 0, sizeof g_sub); g_memo_sub++;   // the texture / sampler memo starts again with each submission
     vkm_wb_drop(g_wb, g_nwb);   // (none: the last submission's end wrote them back; a plan left over would hold the write-back ring)
-    P.valid = 0; P.open = 0; P.query = (query_ref){0}; g_last_pipe = VK_NULL_HANDLE; g_nwb = 0; g_nrtrb = 0; ds_forget();
+    P.valid = 0; P.open = 0; P.query = (query_ref){0}; g_last.same = g_last.state = 0; g_last_pipe = VK_NULL_HANDLE; g_nwb = 0; g_nrtrb = 0; ds_forget();
     if (!S) S = rs_get(0);
     g_rc_npend = 0; S->render_skip = 0;
     // the slot's reset is recorded (VUID-vkResetQueryPool-firstQuery-02741: a host reset may meet the slot's last use still running while loading floods the queue)
