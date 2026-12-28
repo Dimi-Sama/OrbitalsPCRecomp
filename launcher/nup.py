@@ -125,7 +125,8 @@ class ArchiveInfo:
             raise NupError("The NUP update does not match the base game title ID: the base game has no title ID.")
         expected = base.title_id + UPDATE_TITLE_OFFSET
         for package in updates:
-            if package.title_id != expected:
+            # Some dumps store the update under the base game's own ID (#86): the right files, only the +0x800 is missing.
+            if package.title_id not in (expected, base.title_id):
                 raise NupError(f"The NUP update does not match the base game title ID: the base game is {base.title_id:016X}, "
                                f"so its update should be {expected:016X}, but this one is {package.title_id:016X} "
                                f"({package.version_text}{', marked standalone' if package.standalone else ''}).")

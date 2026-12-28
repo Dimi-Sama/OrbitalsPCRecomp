@@ -262,6 +262,15 @@ class NupTest(unittest.TestCase):
             self.assertEqual(self.output.joinpath(*path).read_bytes(), expected)
         self.assertFalse((self.output / "romfs/dlc.txt").exists())
 
+    def test_installs_an_update_stored_under_the_base_games_own_id(self):
+        title = nup.ORBITALS_TITLE_IDS[0]
+        patch = {("exefs", "main"): b"updated", ("romfs", "new.txt"): b"new"}
+        self.archive.write_bytes(package_archive([(0, self.files, {}), (1, patch, {})], title_ids=(title, title)))
+        self.assertEqual(nup.describe(self.archive).problem(), "")
+        nup.extract_game(self.archive, self.output, lambda: zstd, lambda *_: None)
+        for path, expected in (self.files | patch).items():
+            self.assertEqual(self.output.joinpath(*path).read_bytes(), expected)
+
     def test_install_rejects_wrong_title_multiple_updates_and_case_collision(self):
         title = nup.ORBITALS_TITLE_IDS[0]
         base, patch = (0, self.files, {}), (1, {("romfs", "new.txt"): b"new"}, {})
