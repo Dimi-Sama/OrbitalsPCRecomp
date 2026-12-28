@@ -886,7 +886,9 @@ class Launcher:
                 self.refresh()   # also after a job without a demo: what it disabled is enabled again
                 self.action(lambda: complete(value))
             return
-        if isinstance(progress, NupProgress):
+        if isinstance(progress, str):   # launch: the step it is at
+            self.page_state.set(progress)
+        elif isinstance(progress, NupProgress):
             detail = f"{progress.done / 2**30:.2f} / {progress.total / 2**30:.2f} GiB" if progress.total else ""
             fraction = NUP_EXTRACTION_SHARE * progress.done / max(1, progress.total)
             self.progress.configure(value=100 * fraction)
@@ -963,7 +965,8 @@ class Launcher:
             if session is None:
                 return
             options["lan_session"] = session
-        self.background("Starting Orbitals…", lambda: launch(self.game, self.profiles, **options), self.started)
+        self.background(core.CHECKING_GAME, lambda: launch(self.game, self.profiles, notify=lambda text: self.events.put(("progress", text)), **options),
+                        self.started)
 
     def started(self, result):
         self.process, self.run = result

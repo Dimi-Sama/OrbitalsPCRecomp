@@ -2154,7 +2154,11 @@ def apply_graphics(run, text, settings):
     return text
 
 
-def launch(game, profiles, *, overrides=None, run=None, runtime_override=None, lan_session=None):
+CHECKING_GAME, STARTING_GAME = "Checking game files…", "Starting Orbitals…"
+
+
+def launch(game, profiles, *, overrides=None, run=None, runtime_override=None, lan_session=None, notify=lambda _: None):
+    """`notify` gets a short text for each step the player waits for."""
     from . import code_update
 
     settings = profiles.settings | (overrides or {})
@@ -2167,6 +2171,7 @@ def launch(game, profiles, *, overrides=None, run=None, runtime_override=None, l
                 raise
         code_update.recover(game.root)
         game = installation(game.root)
+        notify(CHECKING_GAME)   # it reads all of the recompiled code: several seconds from a microSD card
         if runtime_override is None:
             code_update.assert_launchable(game)
         else:
@@ -2179,6 +2184,7 @@ def launch(game, profiles, *, overrides=None, run=None, runtime_override=None, l
         if runtime_override is not None:
             code_update.assert_launchable(game, runtime=run / EXE)
             LOG.info("event=runtime_override")
+        notify(STARTING_GAME)
         args, env = launch_options(game, run, cache, settings)
         if lan_session is not None:
             lan_session.configure(run / EXE, game.root / DATA, game.ids["main"], env)

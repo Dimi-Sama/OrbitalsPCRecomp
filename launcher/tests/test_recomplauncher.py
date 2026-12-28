@@ -256,7 +256,8 @@ class RecompLauncherTest(unittest.TestCase):
             exe.write(f"\0{VERSION} abcdef1\0".encode("ascii"))
         core.Profiles(self.local).update(install=str(game_dir))
 
-        def launch(game, profiles, *, overrides):
+        def launch(game, profiles, *, overrides, notify):
+            notify("Checking game files…")
             self.assertEqual(game.root, game_dir)
             self.assertEqual(profiles.settings["tv_resolution"], "1080p (console)")
             self.assertEqual(overrides, {"tv_resolution": "3440×1440 (ultrawide)", "stretch_wide": True})
@@ -269,6 +270,7 @@ class RecompLauncherTest(unittest.TestCase):
                 patch.object(managed.code_update, "available_runtime", return_value=self.root / "no bundled runtime"):
             code, out = self.run_managed("--play", "--set=tv_resolution=3440×1440 (ultrawide)", "--set=stretch_wide=true")
         self.assertEqual(code, 0, out)
+        self.assertIn("Checking game files…", out)
         play.assert_called_once()
         self.assertEqual(core.Profiles(self.local).settings["tv_resolution"], "1080p (console)")
         self.assertFalse(core.Profiles(self.local).settings["stretch_wide"])
