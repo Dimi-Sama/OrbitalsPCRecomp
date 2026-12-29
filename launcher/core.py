@@ -28,7 +28,7 @@ from uuid import uuid4
 
 from module_build import staging_directory
 
-from . import VERSION, graphics, kit_update, lan, nup, nup_codec
+from . import VERSION, graphics, kit_update, lan, nup, nup_codec, nup_direct
 from .tasks import Stopped, Task
 
 REPO = Path(__file__).resolve().parent.parent
@@ -334,9 +334,23 @@ def require_supported_game(ids):
 
 
 def validate_romfs(romfs):
-    paks = romfs / PAK_DIR
-    if not all((paks / name).is_file() and (paks / name).stat().st_size for name in PAKS):
+    try:
+        complete = all(nup_direct.present(romfs, PAK_DIR / name) for name in PAKS)
+    except nup_direct.DirectError as error:
+        raise LauncherError(str(error)) from error
+    if not complete:
         raise LauncherError("Incomplete RomFS: the Orbitals-Switch2 and global containers are needed.")
+
+
+def check_nup_files(game):
+    """A game that reads its data from a NUP needs that file, and a runtime that can."""
+    try:
+        nup_direct.check(game.romfs)
+        if nup_direct.lacking(game.romfs) and not nup_direct.runtime_reads(game.exe):
+            raise LauncherError("This version of the game cannot read its data from your NUP. Extract the files in GAME FILES, "
+                                "or update the game.")
+    except nup_direct.DirectError as error:
+        raise LauncherError(str(error)) from error
 
 
 def display_version(root):
@@ -1209,6 +1223,10 @@ def prepare_shaders(game, profiles, on_progress=lambda event: None, task=None):
         raise LauncherError(f"This installation was made by {'version ' + old if old else 'an older version'}, which cannot prepare "
                             "shaders. Choose UPDATE THE GAME on the title screen first: it recompiles the game with this version and "
                             "keeps your saves. Then prepare the shaders.")
+    try:
+        nup_direct.check(game.romfs)
+    except nup_direct.DirectError as error:
+        raise LauncherError(str(error)) from error
     env = add_shader_toolchain(game, {key: value for key, value in os.environ.items() if not key.startswith(("SWR_", "NXRT_"))})
     cxx = None
     if not WINDOWS:
@@ -1972,7 +1990,16 @@ def publish_installation(stage, destination, empty_directory):
         raise
 
 
-def extract_install_data(archive, game_data, local, notify, task=None):
+@dataclass(frozen=True)
+class ByteProgress:
+    """A counted job on the game's files, without the title screen's demo."""
+    text: str
+    done: int
+    total: int
+
+
+def extract_install_data(archive, game_data, local, notify, task=None, direct=False):
+    """direct: the large files stay in the archive (nup_direct.py)."""
     last_progress = 0.0
 
     def extraction_progress(done, total):
@@ -1981,7 +2008,7 @@ def extract_install_data(archive, game_data, local, notify, task=None):
             task.check("NUP extraction stopped. The temporary data was removed. Choose Install to start again.")
         now = time.monotonic()
         if done in (0, total) or now - last_progress >= 0.1:
-            notify(NupProgress("Extracting and verifying game data", done, total))
+            notify(NupProgress("Verifying game data" if direct else "Extracting and verifying game data", done, total))
             last_progress = now
 
     def get_zstd():
@@ -1989,7 +2016,11 @@ def extract_install_data(archive, game_data, local, notify, task=None):
         return nup_codec.load_zstd(cache, lambda: notify(NupProgress("Preparing Zstandard")))
 
     notify(NupProgress("Checking the NUP archive"))
-    version = nup.extract_game(archive, game_data, get_zstd, extraction_progress, check_exefs=check_game_version)
+    stays = nup_direct.survey(archive)[0] if direct else None
+    version = nup.extract_game(archive, game_data, get_zstd, extraction_progress, check_exefs=check_game_version,
+                               leave={"romfs/" + name for name in stays.files} if stays else frozenset())
+    if stays and stays.files:
+        nup_direct.write(game_data / "romfs", stays)
     ids = build_ids(game_data / "exefs")
     require_supported_game(ids)
     validate_romfs(game_data / "romfs")
@@ -2014,8 +2045,9 @@ def copy_compatible_module(game, game_data, stage):
 
 
 def stage_install(source, destination=None, *, from_nup=False, install_dir=None, local=None, task=None,
-                  on_extract=lambda event: None, on_progress=lambda step, total, text: None, reuse_game=None, clang=False, upscaler_files=False):
+                  on_extract=lambda event: None, on_progress=lambda step, total, text: None, reuse_game=None, clang=False, upscaler_files=False, direct=False):
     """Run the existing installer in a temporary directory on the final installation volume.
+    direct: the game reads its large files from the NUP, which has to stay where it is.
     upscaler_files: also download the FSR / DLSS files next to the game (launcher/upscalers.py; a failure only leaves them out)."""
     source = Path(source).resolve()
     install_dir = Path(install_dir or REPO / "games").resolve()
@@ -2039,6 +2071,8 @@ def stage_install(source, destination=None, *, from_nup=False, install_dir=None,
             if from_nup:
                 info = source.stat()
                 identity.extend((info.st_ino, info.st_size, info.st_mtime_ns))
+                if direct:
+                    identity.append("direct")
         with instance_lock(install_dir), install_workspace(destination, ".orbitals-stage-", identity) as work:
             stage = work / "Orbitals"
             staged_game = None
@@ -2073,7 +2107,7 @@ def stage_install(source, destination=None, *, from_nup=False, install_dir=None,
                             if not stat.S_ISDIR(safe_entry(game_data).st_mode):
                                 raise LauncherError(f"Setup cannot use {game_data}.")
                             shutil.rmtree(game_data)
-                        extract_install_data(source, game_data, local, on_extract, task)
+                        extract_install_data(source, game_data, local, on_extract, task, direct)
                         if WINDOWS:
                             (work / "extracted").touch()
                     if task:
@@ -2174,6 +2208,7 @@ def launch(game, profiles, *, overrides=None, run=None, runtime_override=None, l
         notify(CHECKING_GAME)   # it reads all of the recompiled code: several seconds from a microSD card
         if runtime_override is None:
             code_update.assert_launchable(game)
+            check_nup_files(game)
         else:
             runtime_override = Path(runtime_override).resolve()
             if not runtime_override.is_file():

@@ -69,13 +69,29 @@ def run_tool(args, label):
     return [json.loads(l) for l in lines]
 
 
+def nup_files(romfs):
+    """the large files left in the player's NUP (launcher/nup_direct.py): path under ROMFS → (archive, offset, size)"""
+    try:
+        with open(os.path.join(romfs, '.nup-files'), encoding='utf-8') as f: lines = f.read().splitlines()
+    except FileNotFoundError:
+        return {}
+    if lines[:1] != ['LIFTOFF-NUP 1']: raise RuntimeError('the list of files read from the NUP was made by another version')
+    archive, out = next(l[8:] for l in lines if l.startswith('archive ')), {}
+    for l in lines:
+        if l.startswith('file '):
+            _, offset, size, name = l.split(' ', 3); out[name] = (archive, int(offset), int(size))
+    return out
+
+
 def containers(romfs):
-    """the IoStore containers (.utoc with their .ucas) under ROMFS"""
-    out = []
+    """the IoStore containers (.utoc with their .ucas) under ROMFS: name, .utoc, the file with the .ucas, its place in that file or None"""
+    out, inside = [], nup_files(romfs)
     for root, _, files in os.walk(romfs):
         for f in sorted(files):
-            if f.endswith('.utoc') and os.path.exists(os.path.join(root, f[:-5] + '.ucas')):
-                out.append((f[:-5], os.path.join(root, f), os.path.join(root, f[:-5] + '.ucas')))
+            if not f.endswith('.utoc'): continue
+            ucas = os.path.join(root, f[:-5] + '.ucas'); rel = os.path.relpath(ucas, romfs).replace(os.sep, '/')
+            if os.path.exists(ucas): out.append((f[:-5], os.path.join(root, f), ucas, None))
+            elif rel in inside: out.append((f[:-5], os.path.join(root, f), inside[rel][0], inside[rel][1:]))
     return out
 
 
@@ -83,14 +99,14 @@ def extract_and_decode(romfs, work, decoder):
     """steps 1 and 2: the folders of NVN2 pairs, one per container with shader code"""
     dec_sha = file_sha(decoder)
     pair_dirs = []
-    for name, toc, ucas in containers(romfs):
+    for name, toc, ucas, within in containers(romfs):
         ex = os.path.join(work, 'extract', name)
-        st = stamp_of(toc, ucas, extra='extract 1')
+        st = stamp_of(toc, ucas, extra=f'extract 1 {within}' if within else 'extract 1')
         if kept(ex, st):
             emit('extract', container=name, status='kept')
         else:
             shutil.rmtree(ex, ignore_errors=True); os.makedirs(os.path.dirname(ex), exist_ok=True)
-            res = run_tool([os.path.join(HERE, 'nxs_iostore.py'), 'extract', toc, ucas, ex], f'extracting {name}')
+            res = run_tool([os.path.join(HERE, 'nxs_iostore.py'), 'extract', toc, ucas, ex, *(['--within', *map(str, within)] if within else [])], f'extracting {name}')
             open(ex + '.stamp', 'w').write(st)
             emit('extract', container=name, status='done', shader_code=res[-1].get('shader_code', 0))
         report = json.load(open(os.path.join(ex, 'report.json'))) if os.path.exists(os.path.join(ex, 'report.json')) else {}

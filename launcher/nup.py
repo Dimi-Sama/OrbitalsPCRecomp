@@ -527,11 +527,12 @@ def extract_file(archive, destination, relative, extent, copy, zstd, report, sto
         raise NupError(f"NUP file failed its size or SHA-256 check ({relative.as_posix()}).")
 
 
-def extract_game(archive, destination, get_zstd, progress, *, with_update=True, check_exefs=None, workers=None):
-    """Write the verified game trees and return the installed game version."""
+def extract_game(archive, destination, get_zstd, progress, *, with_update=True, check_exefs=None, workers=None, leave=frozenset()):
+    """Write the verified game trees and return the installed game version. The files named in `leave` ("romfs/...") are only verified."""
     with archive.open("rb") as stream:
         plan = install_plan(stream, with_update=with_update)
-    directories, entries = plan.directories, plan.entries
+    directories = plan.directories
+    entries = [(relative, extent, copy and relative.as_posix() not in leave) for relative, extent, copy in plan.entries]
     main = Path("exefs/main")
     total = sum(entry.size for _, entry, _ in entries)
     bytes_to_write = sum(entry.size for _, entry, copy in entries if copy)

@@ -2,7 +2,9 @@
 
 The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
-## Unreleased
+## v0.2.2 — 2026-12-29
+
+[Release notes](docs/RELEASE_NOTES_v0.2.2.md)
 
 - **LAN co-op has a lobby.** One player selects Create a game, it shows up by itself on the other machine with the host's name, and one press joins it. Both compare a six-digit number and the games start together: no address or key to type. Loading screens and cutscenes now wait for both players.
 - When the host's game or connection is gone for a minute, the other player's game closes and Liftoff says why, instead of a black screen. Shorter cuts heal by themselves.
@@ -27,6 +29,7 @@ The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 - On Linux, the F10 settings say "Handheld resolution" in handheld mode ([#130](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/130), PR #131), and Liftoff closes when the system asks it to while its menu is open ([#132](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/132), PR #133; both thanks to @orbitaldecomper-code).
 - Advanced graphics switches are no longer ignored when there are more than 64 of them ([#128](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/128), PR #129; thanks to @orbitaldecomper-code).
 - A NUP whose update is stored under the base game's own title ID is accepted ([#86](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/86); thanks to alexanderberman for the report).
+- **Play from the NUP.** The game can read its large files from your NUP instead of keeping a second copy on the disk, which saves about 10 GB. Choose it during setup, or later in GAME FILES for an installed game. Liftoff tests the speed of the drive first and recommends extracting the files when it is too slow. The NUP has to stay where it is; if you move it, GAME FILES lets you choose its new place, and the files can be extracted again at any time. Not available for compressed NUPs, which are extracted as before, nor from RecompLauncher's own setup.
 - **Choose between Stable and Beta** in SETTINGS > Update channel. Stable, the default, never offers a test version. Beta offers the test versions of the next update, which are now made and published automatically.
 - Quiver's "Open the app's own launcher first" opens Liftoff instead of the game ([#88](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/88), PR #89; thanks to @orbitaldecomper-code).
 - On Linux and the Steam Deck, the check of the most used memory pages is spread over 240 frames instead of one, for fewer slow frames ([#90](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/90), PR #91; thanks to @orbitaldecomper-code).
