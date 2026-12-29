@@ -18,6 +18,7 @@ const char* g_runtime_version=SWR_RUNTIME_VERSION;
 #include "lan_link.h"
 #include "audio.h"
 #include "orbitals_buttons.h"
+#include "orbitals_prompts.h"
 #include <stdatomic.h>
 #include <sys/stat.h>
 static int g_opt_null_trap;   /* null_trap= in the ini */
@@ -80,9 +81,12 @@ static void rt_note_hint(u64 pc){
 done:
   pm_unlock(&g_hint_lock); }
 
+/* the files hold the addresses of the usual layout, whatever layout this module was compiled for */
+static u64 hints_shift(void){ return g_mod && g_mod->nmods? g_mod->mods[0].base-AS_LOW : 0; }
+
 void save_hints(void){
   if(!g_hints_dirty) return; FILE* f=fopen(g_hints_path,"w"); if(!f) return;
-  pm_lock(&g_hint_lock); for(int i=0;i<g_nhints;i++) fprintf(f,"%llx\n",(unsigned long long)g_hints[i]); g_hints_dirty=0; pm_unlock(&g_hint_lock); fclose(f); }
+  pm_lock(&g_hint_lock); for(int i=0;i<g_nhints;i++) fprintf(f,"%llx\n",(unsigned long long)(g_hints[i]-hints_shift())); g_hints_dirty=0; pm_unlock(&g_hint_lock); fclose(f); }
 
 static void load_hints(void){
   if(g_code_hi>g_code_lo) g_hint_bitmap=calloc((size_t)((g_code_hi-g_code_lo+31)/32),sizeof *g_hint_bitmap);
@@ -92,6 +96,7 @@ static void load_hints(void){
   while(fgets(line,sizeof line,f)){
     u64 pc=strtoull(line,NULL,16);
     if(!pc) continue;
+    pc+=hints_shift();
     if(!append_hint(pc)) break;
     u8 bit=0;
     _Atomic u8* slot=hint_slot(pc,&bit);
@@ -251,7 +256,7 @@ static const char* ini_get(const char* k, const char* def){ for(int i=0;i<g_ini_
 
 static void ini_apply(const char* k, const char* v){
     if(!strcmp(k,"docked")) g_opt_docked=atoi(v);
-    else if(!strncmp(k,"button_",7)) orbitals_buttons_ini(k,v);
+    else if(!strncmp(k,"button_",7)){ orbitals_buttons_ini(k,v); orbitals_prompts_ini(k,v); }
     else if(!strcmp(k,"display_resolution")){
       char* end;
       long height=strtol(v,&end,10);
@@ -265,6 +270,7 @@ static void ini_apply(const char* k, const char* v){
       if(!strcmp(v,"3840x1080")){ g_opt_display_w=3840; g_opt_display_h=1080; }
       if(!strcmp(v,"5120x1440")){ g_opt_display_w=5120; g_opt_display_h=1440; }
     }
+    else if(!strcmp(k,"handheld_resolution")){ extern void orbitals_handheld_ini(const char*); orbitals_handheld_ini(v); }
     else if(!strcmp(k,"fov")){ extern void orbitals_camera_fov_ini(int); orbitals_camera_fov_ini(atoi(v)); }
     else if(!strcmp(k,"ultrawide_fov")){ extern int g_opt_ultrawide_fov; g_opt_ultrawide_fov=atoi(v)!=0; }
     else if(!strncmp(k,"gyro",4)){ extern void orbitals_input_ini(const char*, const char*); orbitals_input_ini(k,v); }
@@ -356,6 +362,7 @@ typedef struct { const char* title; const IniOpt* o; } IniSec;
 static const IniOpt INI_DISPLAY[]={
   {"docked","0","1 = TV mode (1920x1080 / 1600x900 games), 0 = handheld mode (1280x720)"},
   {"display_resolution","0","TV resolution: 0 = default, 1440 / 1620 / 1800 / 2160 = 16:9, 1280x800 / 1920x1200 / 2560x1600 = 16:10, 2560x1080 / 3440x1440 / 3840x1080 / 5120x1440 = experimental ultrawide"},
+  {"handheld_resolution","0","Final picture in handheld mode (docked=0): 0 = default (1920x1080), 1280x800 = the Steam Deck's screen, faster and softer"},
   {"fov","100","Gameplay field of view in percent of the game's own: 70 to 150 (also in the F10 menu)"},
   {"ultrawide_fov","1","Wider than 16:9 (display_resolution): 1 = keep the vertical view and show more at the sides, 0 = the game's own (crops top and bottom)"},
   {"fullscreen","1","1 = start in fullscreen (F11 or Alt+Enter toggles it in game)"},
@@ -611,6 +618,11 @@ int swr_main(int argc, char** argv){
     backend_list_gamepads();
     return 0;
   }
+  if(argc==2 && !strcmp(argv[1],"--check-memory")){
+    extern int plat_identity_check(void);
+    puts("Orbitals memory check v1");
+    return plat_identity_check();
+  }
   split_path(argv[0]);
 #ifdef SWR_LAN_TEST_SIDECAR
   /* The optional test executable shares the installed game module and data. */
@@ -641,7 +653,7 @@ int swr_main(int argc, char** argv){
     const char* value=separator+1;
     backend_ini(key,value);
     if(!strcmp(key,"docked")) g_opt_docked=atoi(value);
-    if(!strcmp(key,"display_resolution")) ini_apply(key,value);
+    if(!strcmp(key,"display_resolution") || !strcmp(key,"handheld_resolution")) ini_apply(key,value);
     if(!strcmp(key,"fps_limit")){
       g_opt_fps=atoi(value);
       if(g_opt_fps!=30 && g_opt_fps<60 && g_opt_fps!=0) g_opt_fps=60;
@@ -676,7 +688,7 @@ int swr_main(int argc, char** argv){
     if(f){ u8 h[0x20]; if(fread(h,1,0x20,f)==0x20 && !memcmp(h,"META",4)){ u32 v; memcpy(&v,h+0x14,4); g_sysres_size=v; } fclose(f); }
     LOG("npdm: system resource %.1f MB\n",g_sysres_size/1048576.0); }
   services_init(); romfs_init();
-  for(u32 i=0;i<g_mod->nmods;i++) orbitals_buttons_install(&g_mod->mods[i]);
+  for(u32 i=0;i<g_mod->nmods;i++) orbitals_prompts_install(&g_mod->mods[i]);
   gpu_init();
   { extern void hle_install(void); hle_install(); }
   if (!native_lan_install()) fatal("Native LAN initialization failed. See the runtime log for details.");
@@ -729,7 +741,7 @@ int swr_main(int argc, char** argv){
 #if defined(_WIN32)
   TerminateProcess(GetCurrentProcess(),0);   /* don't join the guest threads */
 #endif
-  _exit(0);
+  plat_profile_flush(); _exit(0);
 }
 
 #if !defined(_WIN32)

@@ -3,21 +3,22 @@
 import os
 import queue
 import re
-import secrets
 import subprocess
 import threading
+import time
 import tkinter as tk
 import webbrowser
 from pathlib import Path
 from tkinter import filedialog, ttk
 
-from . import VERSION, code_update, core, cpu_level, desktop, dialogs, lan
+from . import VERSION, code_update, core, cpu_level, desktop, dialogs, kit_update, lan, lobby, nup_direct
 from .core import (DEFAULT_SETTINGS, LOG, REPO, WINDOWS, InstallationLinksMissing, LauncherError, NupProgress,
                    Profiles, check_update, detect_installation, download_update, finish_session, game_source, game_supported, UNSUPPORTED_GAME_TEXT,
                    inspect_install_destination, install_fraction, installation, json_bytes, latest_run, launch,
                    outdated_release, prepare_shaders, repair_installation, runtime_info, setup_log,
                    shader_preparation, shader_stop_available, source_lacks, stage_install, stored_path, validate_settings)
 from .demo import DemoScreen
+from .lobby_dialog import LobbyDialog
 from .look import BG, CYAN, INK, MUTED, PANEL, PEACH, ScrollPage, label, px, scale_to, theme
 from .navigation import Navigation, wanted
 from .neo import Card, HeaderStrip, TitleScreen
@@ -58,6 +59,7 @@ class Launcher:
         self.local = local
         self.runtime_override = runtime_override
         self.profiles = Profiles(local, kit=kit)
+        core.import_missed_pc_settings(self.profiles)
         self.game = None
         self.notice = None           # a Card the title screen shows until it is dismissed (a failure)
         self.update_info = self.update_kit = None; self.update_answer = ""; self.update_later = False
@@ -66,6 +68,8 @@ class Launcher:
         self.install_step = None     # of the installation that runs
         self.install_target = None
         self.install_compiler = tk.StringVar(root, "Clang")
+        self.install_direct = tk.BooleanVar(root, False)   # read the large files from the NUP instead of extracting them
+        self.size_offers = {}        # installation: GiB it could take less (size_offer)
         self.setup_open = self.closing = False
         self.job_bar = self.stop_button = None
         self.job = None
@@ -418,11 +422,22 @@ class Launcher:
 
     def update_result(self, quiet=False):
         """Runs on a worker thread: asks GitHub for the latest release and hands the answer to the Tk thread."""
+        channel = self.channel()
         try:
-            info, error = check_update(), None
+            info, error = check_update(channel=channel), None
         except LauncherError as err:
             info, error = None, str(err)
-        self.post(lambda: self.show_update(info, error, quiet))
+        self.post(lambda: self.show_update(info, error, quiet) if channel == self.channel() else None)
+
+    def channel(self):
+        return core.update_channel(self.profiles)
+
+    def set_channel(self, channel):
+        """What the other channel offered, or already downloaded, is not proposed any more."""
+        self.guard()
+        self.profiles.update(update_channel=channel)
+        self.update_info = self.update_kit = None
+        self.check_now()
 
     def show_update(self, info, error, quiet):
         """The answer: on the title screen when there is a newer version, and on the Tools page that asked."""
@@ -450,15 +465,21 @@ class Launcher:
 
     def update_ready(self, kit):
         self.update_kit = kit
-        self.update_answer = f"Version {self.update_info['latest']} is ready in {kit}."
+        self.update_answer = (f"Version {self.update_info['latest']} is ready. Liftoff restarts to install it." if self.in_place()
+                              else f"Version {self.update_info['latest']} is ready in {kit}.")
         self.page_state.set(self.update_answer)
         self.refresh()
+
+    def in_place(self):
+        """The downloaded kit replaces this one's files, instead of being a second folder."""
+        return self.update_kit is not None and Path(self.update_kit).parent.name == kit_update.WORK
 
     def open_update(self):
         self.guard()
         # The next process takes the same profile lock. Start it after mainloop
         # exits and releases the lock, including for a custom data directory.
-        self.next_kit = (self.update_kit, self.local, self.game, self.profiles.kit)
+        self.install_update = self.in_place()
+        self.next_kit = (REPO if self.install_update else self.update_kit, self.local, self.game, self.profiles.kit)
         self.close()
 
     def update_notes(self):
@@ -477,11 +498,15 @@ class Launcher:
         if self.notice:
             return self.notice
         if self.update_kit and not self.update_later:
+            if self.in_place():
+                return Card(f"Version {self.update_info['latest']} is ready", "Liftoff closes, replaces its own files in this folder and opens "
+                            "again. Your game, saves and settings stay where they are.",
+                            [("Restart and update", act(self.open_update)), ("Later", self.not_now)])
             return Card(f"Version {self.update_info['latest']} is ready", "Open the kit to check whether the installed game code can be reused.",
                         [("Open it", act(self.open_update)), ("Later", self.not_now)])
         if self.update_info and not self.update_later:
-            return Card(f"Version {self.update_info['latest']} is available", f"You have {VERSION}. It is checked (SHA-256) and unpacked "
-                        "beside this one; nothing is replaced.",
+            return Card(f"Version {self.update_info['latest']} is available", f"You have {VERSION}. It is downloaded and checked (SHA-256) "
+                        "first; your game and saves are not changed.",
                         [("Update", act(self.download_update)), ("What's new", act(self.update_notes)), ("Later", self.not_now)])
         old = self.old_game()
         if old:
@@ -490,7 +515,125 @@ class Launcher:
         if self.game and not shader_preparation(self.game, self.profiles) and not self.profiles.data.get("shader_prep_declined"):
             return Card("Shaders are not prepared", "The first session pauses for each new one. Preparing them all takes about 15 minutes, "
                         "once.", [("Prepare now", act(self.prepare_shaders)), ("Not now", act(self.skip_shaders))])
+        gib = self.size_offer()
+        if gib and not self.profiles.data.get("nup_direct_declined"):
+            return Card(f"The game can take {gib:.1f} GiB less", "It can read its data from your NUP instead of a second copy on the disk. "
+                        "Liftoff tests the speed first. You have to keep the NUP file then.",
+                        [("Test my NUP", act(self.use_nup)), ("Not now", act(self.skip_nup))])
         return None
+
+    # ---- playing from the NUP (nup_direct.py)
+    def size_offer(self):
+        """GiB the installed game could take less, with the NUP it was made from still there; 0 when there is nothing to offer."""
+        source = self.source()
+        if not (self.game and source and self.source_is_nup() and source.is_file()):
+            return 0
+        key = self.game.root, source, self.game.exe.stat().st_mtime_ns
+        if key not in self.size_offers:
+            try:
+                usable = nup_direct.removable(self.game) and bool(nup_direct.survey(source)[0].files)
+                self.size_offers = {key: nup_direct.removable(self.game) / 2**30 if usable else 0}
+            except (OSError, ValueError):
+                self.size_offers = {key: 0}
+        return self.size_offers[key]
+
+    def skip_nup(self):
+        self.profiles.update(nup_direct_declined=True)
+        self.refresh()
+
+    def test_nup(self, archive, folder, then):
+        """Measure the archive's drive, then ask what to do with the answer: then() runs if the player wants to read from it. folder: where
+        the extracted files are, or would be."""
+        def work():
+            direct, _ = nup_direct.survey(archive)
+            if not direct.files:
+                raise LauncherError("This NUP is compressed, so the game cannot be read from it. Extract the files instead.")
+            return nup_direct.measure(direct, check_stop=self.task.check)
+
+        def answer(speed):
+            LOG.info("event=nup_speed steady=%.0f loading=%.0f slow_ms=%.1f good=%s", speed.steady, speed.loading, speed.slow, speed.good)
+            if speed.good:
+                wanted = dialogs.choose(self.root, "Your NUP is fast enough", f"{speed.text}.\n\nThe game can read its data from it. Keep the "
+                                        "file where it is: without it the game does not start.", ("Read from the NUP", "Cancel")) == 0
+            elif nup_direct.same_drive(archive, folder):
+                wanted = dialogs.choose(self.root, "This drive is slow", f"{speed.text}.\n\nThe game can pause while it loads. Extracted files "
+                                        "would be on the same drive, so extracting does not help: a faster drive for the game does.",
+                                        ("Read from the NUP", "Cancel")) == 0
+            else:
+                wanted = dialogs.choose(self.root, "Your NUP is on a slow drive", f"{speed.text}.\n\nReading from it can cause long loading "
+                                        "times or pauses. We recommend extracting the files: it is more stable.",
+                                        ("Extract (recommended)", "Read from the NUP anyway")) == 1
+            if wanted:
+                then()
+
+        self.background("Testing the speed of your NUP…", work, answer, stoppable=True)
+
+    def choose_nup_file(self, title):
+        source = self.source() if self.source_is_nup() else None
+        return filedialog.askopenfilename(parent=self.root, title=title, filetypes=[("NUP archives", ("*.nup", "*.NUP"))],
+                                          initialdir=str(source.parent) if source and source.parent.is_dir() else None)
+
+    def use_nup(self):
+        """The installed game reads from the NUP from now on, and its extracted copy goes."""
+        self.guard()
+        source = self.source() if self.source_is_nup() else None
+        archive = source if source and source.is_file() else self.choose_nup_file("The NUP this game was made from")
+        if archive:
+            self.test_nup(Path(archive), self.game.romfs, lambda: self.leave_in_nup(Path(archive)))
+
+    def leave_in_nup(self, archive):
+        game = self.game
+
+        def work():
+            with core.instance_lock(game.root / code_update.LOCK):
+                return nup_direct.leave_in_archive(
+                    game, archive, self.counted_bytes("Checking the NUP"), lambda: self.task.check("Stopped. Nothing was changed."),
+                    lambda: self.task.finish_without_stop("Stopped. Nothing was changed."))
+
+        def done(freed):
+            self.set_source(archive, from_nup=True)
+            self.size_offers = {}
+            self.page_state.set(f"The game reads from your NUP now: {freed / 2**30:.1f} GiB freed.")
+            self.refresh()
+
+        self.background("Checking the NUP…", work, done, stoppable=True)
+
+    def counted_bytes(self, text):
+        last = 0.0
+
+        def report(done, total):
+            nonlocal last
+            now = time.monotonic()
+            if done in (0, total) or now - last >= 0.1:
+                last = now
+                self.events.put(("progress", core.ByteProgress(text, done, total)))
+
+        return report
+
+    def extract_from_nup(self):
+        """The other way: all of the files on the disk again."""
+        self.guard()
+        game = self.game
+
+        def work():
+            with core.instance_lock(game.root / code_update.LOCK):
+                nup_direct.extract_all(game, self.counted_bytes("Extracting"), lambda: self.task.check("Stopped. The game still reads from your NUP."))
+
+        def done(_):
+            self.size_offers = {}
+            self.page_state.set("The files are extracted: the game does not need your NUP any more.")
+            self.refresh()
+
+        self.background("Extracting…", work, done, stoppable=True)
+
+    def locate_nup(self):
+        self.guard()
+        archive = self.choose_nup_file("Where the NUP of this game is now")
+        if archive:
+            nup_direct.relocate(self.game.romfs, archive)
+            self.set_source(archive, from_nup=True)
+            self.page_state.set("The game reads from this NUP file now.")
+            self.refresh()
 
     def skip_shaders(self):
         self.profiles.update(shader_prep_declined=True)
@@ -728,7 +871,7 @@ class Launcher:
     def install_destination(self):
         return self.install_target or REPO / "games" / "Orbitals"
 
-    def start_install(self):
+    def start_install(self, tested=False):
         """Recompile the chosen copy and prepare a playable installation."""
         self.guard()
         source = self.source()
@@ -740,16 +883,20 @@ class Launcher:
                 self.set_game(existing)
             return
         from_nup = self.source_is_nup()
+        direct = from_nup and self.install_direct.get()
+        if direct and not tested:
+            self.test_nup(source, destination, lambda: self.start_install(tested=True))
+            return
         clang = self.install_compiler.get() == "Clang"
         self.install_step = 0 if from_nup else 1
         self.background("Checking the NUP archive…" if from_nup else "Installing…",
-                        lambda: stage_install(source, destination, from_nup=from_nup, local=self.local, clang=clang, upscaler_files=True,
+                        lambda: stage_install(source, destination, from_nup=from_nup, local=self.local, clang=clang, upscaler_files=True, **({"direct": True} if direct else {}),
                                               task=self.task if from_nup else None,
                                               reuse_game=self.game if from_nup else None,
                                               on_extract=lambda event: self.events.put(("progress", event)),
                                               on_progress=lambda s, n, t: self.events.put(("progress", (s, n, t)))),
                         self.installed, demo=NUP_DEMO if from_nup else "RECOMPILING ORBITALS",
-                        retry=self.start_install, stoppable=from_nup)
+                        retry=lambda: self.start_install(tested=True), stoppable=from_nup)
 
     def installed(self, game):
         self.set_game(game)
@@ -864,7 +1011,12 @@ class Launcher:
                 self.refresh()   # also after a job without a demo: what it disabled is enabled again
                 self.action(lambda: complete(value))
             return
-        if isinstance(progress, NupProgress):
+        if isinstance(progress, str):   # launch: the step it is at
+            self.page_state.set(progress)
+        elif isinstance(progress, core.ByteProgress):
+            self.progress.configure(value=100 * progress.done / max(1, progress.total))
+            self.page_state.set(f"{progress.text} · {progress.done / 2**30:.1f} / {progress.total / 2**30:.1f} GiB")
+        elif isinstance(progress, NupProgress):
             detail = f"{progress.done / 2**30:.2f} / {progress.total / 2**30:.2f} GiB" if progress.total else ""
             fraction = NUP_EXTRACTION_SHARE * progress.done / max(1, progress.total)
             self.progress.configure(value=100 * fraction)
@@ -906,27 +1058,11 @@ class Launcher:
         self.root.after(90, self.poll_job)
 
     def choose_lan(self):
-        choice = dialogs.choose(self.root, "LAN co-op",
-                                "Wait for both title screens, then select Play Local on each PC.",
-                                ("Host", "Join", "Cancel"))
-        if choice not in (0, 1):
-            return None
-        peer = dialogs.ask_text(self.root, "Other PC",
-                                "Enter the other PC's private IPv4 address.",
-                                check=lan.validate_peer)
-        if peer is None:
-            return None
-        host = choice == 0
-        key = dialogs.ask_text(self.root, "LAN session key",
-                               "Share this key privately with the other player." if host else "Enter the key shared by the host.",
-                               value=secrets.token_hex(16) if host else "",
-                               check=lan.validate_key, masked=not host)
-        if key is not None:
-            try:
-                return lan.Session.create("host" if host else "join", peer, key)
-            except ValueError as error:
-                raise LauncherError(str(error)) from error
-        return None
+        """The lobby, until both players are ready: the session to start the game with, or None."""
+        runtime = Path(self.runtime_override) if self.runtime_override else self.game.root / core.EXE
+        if not runtime.is_file() or not lan.supported(runtime):
+            raise LauncherError("The installed game has no LAN mode. Update it first.")
+        return LobbyDialog(self.root, lambda session: lobby.check_connection(runtime, session)).answer
 
     def play(self, *, lan_mode=False):
         self.guard()
@@ -957,7 +1093,8 @@ class Launcher:
             if session is None:
                 return
             options["lan_session"] = session
-        self.background("Starting Orbitals…", lambda: launch(self.game, self.profiles, **options), self.started)
+        self.background(core.CHECKING_GAME, lambda: launch(self.game, self.profiles, notify=lambda text: self.events.put(("progress", text)), **options),
+                        self.started)
 
     def started(self, result):
         self.process, self.run = result
@@ -974,7 +1111,7 @@ class Launcher:
         run = self.run
         self.process = self.run = None
         finish_session(run, code, self.profiles)
-        self.page_state.set("Session finished." if code == 0 else f"Unexpected stop · code {code}")
+        self.page_state.set("The LAN game is over: the host left." if code == 0 and lan.host_left(run) else "Session finished." if code == 0 else f"Unexpected stop · code {code}")
         if code:
             restore = (("Restore previous version", self.restore_game),) if self.game and code_update.can_restore(self.game.root) else ()
             self.fail("Orbitals stopped unexpectedly", f"Exit code {code}. The logs of this session are available for a report.",

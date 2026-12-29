@@ -1,0 +1,2 @@
+/* The icon of Orbitals.exe and of its window (backend_win32.c) */
+1 ICON "../launcher/assets/orbitals.ico"

@@ -16,7 +16,7 @@ BUILD = bytes.fromhex('0f8ef52cf4eee37628f366a539d5d6ad')
 def generated(kind='bl', build=BUILD):
     words = {TARGET: 0xd503237f, TARGET + 4: 0xd10243ff}
     mod = SimpleNamespace(name='main', base=0, build_id=build, text=(0, TARGET + 8), word=words.get)
-    prog = SimpleNamespace(dyn_calls=codegen.dynamic_call_targets([mod]), mod_of=lambda t: mod, decode=lambda x: (0, (kind, TARGET)) if x == 0x100 else (0, ('ret', 'c->x[30]')))
+    prog = SimpleNamespace(dyn_calls=codegen.dynamic_call_targets([mod]), mod_of=lambda t: mod, word=lambda x: 0, decode=lambda x: (0, (kind, TARGET)) if x == 0x100 else (0, ('ret', 'c->x[30]')))
     caller = codegen.Func(0x100, [0x100, 0x104], mod)
     caller.leaders = {0x100}
     target = codegen.Func(TARGET, [], mod)

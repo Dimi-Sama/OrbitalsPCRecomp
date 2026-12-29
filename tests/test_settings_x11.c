@@ -60,6 +60,7 @@ static void click(int x,int y){
 }
 
 int main(void){
+  unsetenv("GAMESCOPE_WAYLAND_DISPLAY");   /* the desktop first, also when the test itself runs in gamescope */
   char temp[]="/tmp/orbitals-pc-settings-XXXXXX";
   assert(mkdtemp(temp));
   snprintf(g_exedir,sizeof g_exedir,"%s/",temp);
@@ -161,6 +162,22 @@ int main(void){
   assert(strstr(saved,"window_height=720\n") && strstr(saved,"upscale=0\n") && strstr(saved,"volume=55\n"));
   unlink(pc_path);
   rmdir(temp);
+
+  /* In gamescope the panel is a window of its own, in the middle of the game's window, every time it opens. */
+  setenv("GAMESCOPE_WAYLAND_DISPLAY","gamescope-0",1);
+  XMoveWindow(dpy,win,30,20);
+  for(int i=0;i<2;i++){
+    pc_toggle();
+    XSync(dpy,False);
+    Window root=0,parent=0,*children=NULL;
+    unsigned count=0;
+    assert(pc_window && XQueryTree(dpy,pc_window,&root,&parent,&children,&count));
+    if(children) XFree(children);
+    assert(parent==root && XGetWindowAttributes(dpy,pc_window,&attrs) && attrs.override_redirect);
+    assert(attrs.x==30+(g_ww-pc_width)/2 && attrs.y==20+(g_wh-pc_height)/2 && attrs.width==pc_width);
+    pc_toggle();
+    assert(!pc_window);
+  }
   XDestroyWindow(dpy,win);
   XCloseDisplay(dpy);
   puts("X11 PC settings input, rollback and persistence: ok");

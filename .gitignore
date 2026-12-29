@@ -48,5 +48,8 @@ __pycache__/
 !tools/nxshader/xlate_bin/*.dll
 !tools/nxshader/fixes/Ryujinx.Graphics.Shader.dll
 !tools/nxshader/xlate_bin/dmsh_xlate
+# the Windows runtime needs them: without, a build has no sound (Opus) or video (OpenH264)
+!runtime/opus/win/libopus.a
+!runtime/oh264/win/libopenh264.a
 /issue11-local/
 /issue11-results/

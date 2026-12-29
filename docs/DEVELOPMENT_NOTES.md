@@ -13,10 +13,33 @@ old clock for comparisons). Checked: logos to title 1.53–1.57× sooner (1.63 e
 
 ## Frame pacing
 
-The game moves its clock by its present interval (vblanks at 60 Hz) each frame, so a frame is not shown before that much time has passed
-since the previous one (`nvn_glue.c swr_present_pace`, `SWR_PACE=0` turns it off). In the 30 FPS reference mode the game's clock moves
-two vblanks a frame whatever interval it last set; without that, its 60 FPS mode ran at about 30 FPS, half speed. `ue_fps=60` is the
-experimental mode: real frames at the normal game speed.
+A frame is not shown before the game's present interval (vblanks at 60 Hz) has passed since the previous one, as on the console
+(`nvn_glue.c swr_present_pace`, `SWR_PACE=0` turns it off). The interval sets the frame rate, not the speed of the game: Unreal measures
+each frame with the system tick, which follows real time. Measured in the engine room of 1.0.5: at 20, 30 and 60 FPS the world clock
+runs at 0.998–1.000× real time, with frames of 50, 33.3 and 16.7 ms.
+
+## Gameplay at other frame rates than 30
+
+The world clock is right at any frame rate, but the game was made for 30 FPS and two things depended on it. Both corrections are in the
+runtime; the generated game code is unchanged.
+
+**The circuit drone of "Rewire Circuits"** moved by a fixed distance each frame. For the same half second of beam it went 144 units at
+60 FPS, 70 at 30 and 45 at 20. It now moves by elapsed time, in steps of at most a thirtieth of a second, each with its share of the
+speed: 66–72 units at 20, 30 and 60 FPS. Steps rather than one longer move, because the game only checks what the drone touches where it
+lands. A frame longer than 0.1 s counts as 0.1 s (`runtime/orbitals_motion.h`, `SWR_TIMED_MOTION=0`).
+
+In a LAN session each machine also moved its own drone, and nothing brought the two together again. The host now replicates its drone's
+position with Unreal's own actor movement replication, which the game leaves off for this actor.
+
+**Physics below 30 FPS.** The game keeps Unreal's limit of 1/30 s of physics a frame, without sub-steps: at 20 FPS its physics ran at
+0.66× the world clock. `Engine.ini` now turns on Unreal's sub-steps, at most three of 36.5 ms: 1.00× at 20 FPS, and still a single step
+at 30 FPS and above. Below about 9 FPS physics slows down again (`svc_fs.c physics_ini`, `SWR_PHYSICS_SUBSTEPS=0`).
+
+**Visibility results one frame older.** Unreal asks the GPU which objects are hidden and waits for the answers of the previous frame before
+it draws the next one. The GPU had to finish that frame first, so the renderer thread ran out of work in every frame. On Linux, `Engine.ini` now sets
+`r.NumBufferedOcclusionQueries=2`: the game takes the answers of the frame before that one. Something that comes into view is drawn one frame
+later (`svc_fs.c occlusion_ini`, `SWR_OCCLUSION_FRAMES=1` for the game's own setting). Windows keeps the game's own: the same co-op scene
+without an FPS limit gained nothing on an RTX 5070 Laptop, and its 95th percentile frame took 23.5 instead of 20.7 ms.
 
 ## Audio
 

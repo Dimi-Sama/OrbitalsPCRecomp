@@ -20,6 +20,7 @@ from configparser import ConfigParser, Error as ConfigError
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,7 +28,7 @@ from uuid import uuid4
 
 from module_build import staging_directory
 
-from . import VERSION, graphics, lan, nup, nup_codec
+from . import VERSION, graphics, kit_update, lan, nup, nup_codec, nup_direct
 from .tasks import Stopped, Task
 
 REPO = Path(__file__).resolve().parent.parent
@@ -43,11 +44,25 @@ SAVE_KINDS = {"user", "system", "device", "bcat", "cache", "temp"}
 SAVE_NAMES = {"AutoSave", "OrbInputUserSettings", "ProfileSave", "SharedGameSettings"}
 ISSUES_URL = "https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues"
 FOV_CHOICES = tuple(range(70, 151, 5))   # camera field of view in percent of the game's own (runtime key fov)
+
+
+def steam_deck():
+    try:
+        return Path("/sys/devices/virtual/dmi/id/product_name").read_text().strip() in ("Jupiter", "Galileo")
+    except OSError:
+        return False
+
+
+def default_fps():
+    """On the Steam Deck, co-op misses the second vblank when the game's render thread also translates NVN: 20 FPS instead of 25."""
+    return "30 (async replay)" if steam_deck() else "30 (reference)"
+
+
 DEFAULT_SETTINGS = {
     "mode": "Portable", "display": "Windowed", "size": "1280x720",
     "upscale": "Standard", "upscale_quality": "Quality", "frame_generation": False, "stretch_wide": False, "vsync": True, "volume": 100, "keyboard": 1, "wb_gpu": None,
     "mouse_camera": None, "mouse_sensitivity": None, "vibration": True, "fps_counter": False, "fps_counter_corner": "Top left",
-    "fps": "30 (reference)", "gfx_preset": "High", "tv_resolution": "1080p (console)", "fov": 100,
+    "fps": default_fps(), "gfx_preset": "High", "tv_resolution": "1080p (console)", "handheld_resolution": "1080p (console)", "fov": 100,
     "button_layout": "Automatic", "gyro": "Off", "gyro_sensitivity_x": 1.5, "gyro_sensitivity_y": 1.5,
     "gyro_button": "Touchpad click", "gyro_button_mode": "Hold to pause", "gyro_calibrate": False,
     "sync_target_fence": False, "completion_wake": False, "fps_unlocked": False,
@@ -319,9 +334,23 @@ def require_supported_game(ids):
 
 
 def validate_romfs(romfs):
-    paks = romfs / PAK_DIR
-    if not all((paks / name).is_file() and (paks / name).stat().st_size for name in PAKS):
+    try:
+        complete = all(nup_direct.present(romfs, PAK_DIR / name) for name in PAKS)
+    except nup_direct.DirectError as error:
+        raise LauncherError(str(error)) from error
+    if not complete:
         raise LauncherError("Incomplete RomFS: the Orbitals-Switch2 and global containers are needed.")
+
+
+def check_nup_files(game):
+    """A game that reads its data from a NUP needs that file, and a runtime that can."""
+    try:
+        nup_direct.check(game.romfs)
+        if nup_direct.lacking(game.romfs) and not nup_direct.runtime_reads(game.exe):
+            raise LauncherError("This version of the game cannot read its data from your NUP. Extract the files in GAME FILES, "
+                                "or update the game.")
+    except nup_direct.DirectError as error:
+        raise LauncherError(str(error)) from error
 
 
 def display_version(root):
@@ -923,7 +952,7 @@ def gpu_writeback_mode(settings):
 def launch_options(game, run, cache, settings):
     validate_settings(settings)
     args = [str(run / EXE), "--renderer=vulkan",
-            f"--docked={int(graphics.effective_mode(settings.get('gfx_preset', 'High'), settings['mode']) != 'Portable')}",
+            f"--docked={int(not graphics.handheld(graphics.effective_mode(settings.get('gfx_preset', 'High'), settings['mode'])))}",
             f"--fullscreen={int(settings['display'] == 'Borderless')}",
             f"--keyboard_player={settings['keyboard']}"]
     if settings["mouse_camera"] is not None:
@@ -1194,6 +1223,10 @@ def prepare_shaders(game, profiles, on_progress=lambda event: None, task=None):
         raise LauncherError(f"This installation was made by {'version ' + old if old else 'an older version'}, which cannot prepare "
                             "shaders. Choose UPDATE THE GAME on the title screen first: it recompiles the game with this version and "
                             "keeps your saves. Then prepare the shaders.")
+    try:
+        nup_direct.check(game.romfs)
+    except nup_direct.DirectError as error:
+        raise LauncherError(str(error)) from error
     env = add_shader_toolchain(game, {key: value for key, value in os.environ.items() if not key.startswith(("SWR_", "NXRT_"))})
     cxx = None
     if not WINDOWS:
@@ -1293,6 +1326,7 @@ def validate_settings(settings):
             or settings["mouse_sensitivity"] is not None and (
                 type(settings["mouse_sensitivity"]) is not int or not 10 <= settings["mouse_sensitivity"] <= 500)
             or settings["tv_resolution"] not in graphics.TV_RESOLUTIONS
+            or settings["handheld_resolution"] not in graphics.HANDHELD_RESOLUTIONS
             or type(settings["fov"]) is not int or settings["fov"] not in FOV_CHOICES
             or settings["fps"] not in graphics.FPS_MODES
             or settings["button_layout"] not in BUTTON_LAYOUTS or settings["gyro"] not in GYRO_MODES
@@ -1308,9 +1342,12 @@ def validate_settings(settings):
 
 
 # Update check: the public repository's releases on GitHub ("owner/name"; empty until the repository is published: no request then).
-# Only GET https://api.github.com/repos/<owner/name>/releases/latest is made, on demand or at start when the player enables it;
+# Only GET https://api.github.com/repos/<owner/name>/releases/latest is made, on demand or at start when the player enables it (GitHub
+# never answers a pre-release there); the beta channel, chosen in Settings, reads the list of releases (/releases) instead;
 # with auto-update on, the release's archive for this platform is downloaded, checked against the release's SHA256SUMS.txt and
-# unpacked beside this kit (download_update); the player's game is then recompiled by the new kit (outdated_release).
+# unpacked in this kit's .liftoff-update, and replaces this kit's own files when the launcher restarts (kit_update.py). A kit without
+# a list of its files (a source checkout) gets the new one beside it instead (download_update). The player's game is then recompiled
+# by the new kit when it needs it (outdated_release).
 UPDATE_REPOSITORY = "Dimi-Sama/OrbitalsPCRecomp"
 RELEASES_URL = f"https://github.com/{UPDATE_REPOSITORY}/releases"
 MANAGED = os.environ.get("RECOMPLAUNCHER") == "1"
@@ -1328,8 +1365,28 @@ def version_tuple(text):
     return base + (0, int(rc[0]) if rc else 0)
 
 
-def check_update(current=VERSION, repository=None, opener=None):
+CHANNELS = {"stable": "Stable", "beta": "Beta"}
+RELEASE_TAG = re.compile(r"v\d+(?:\.\d+){1,3}(?:-beta\.\d+)?")
+
+
+def update_channel(profiles, current=VERSION):
+    """The player's choice; without one, a beta kit follows the betas and every other kit the stable releases."""
+    chosen = profiles.data.get("update_channel")
+    return chosen if chosen in CHANNELS else "beta" if "-beta." in current else "stable"
+
+
+def newest_release(releases):
+    """The highest version of a list of releases, betas included, among those complete for this platform."""
+    def complete(release):
+        tag = str(release["tag_name"])
+        names = {asset.get("name") for asset in release.get("assets") or ()}
+        return not release.get("draft") and RELEASE_TAG.fullmatch(tag) and {kit_archive(tag.lstrip("v")), "SHA256SUMS.txt"} <= names
+    return max(filter(complete, releases), key=lambda release: version_tuple(release["tag_name"]))
+
+
+def check_update(current=VERSION, repository=None, opener=None, channel="stable"):
     """{"latest", "url", "newer", "notes"} of the repository's latest release, or None when no repository is configured.
+    The stable channel never sees a pre-release. The beta channel takes the newest version of both kinds.
     Raises LauncherError when GitHub cannot be reached or answers something unexpected."""
     if MANAGED:
         raise LauncherError(MANAGED_TEXT)
@@ -1340,22 +1397,25 @@ def check_update(current=VERSION, repository=None, opener=None):
         raise LauncherError("Invalid update repository (expected: owner/name).")
     import urllib.error
     import urllib.request
-    request = urllib.request.Request(f"https://api.github.com/repos/{repository}/releases/latest",
+    beta = channel == "beta"
+    request = urllib.request.Request(f"https://api.github.com/repos/{repository}/releases{'?per_page=30' if beta else '/latest'}",
                                      headers={"Accept": "application/vnd.github+json", "User-Agent": f"OrbitalsPCRecomp-Launcher/{current}"})
     try:
         with (opener or urllib.request.urlopen)(request, timeout=8) as response:
-            data = json.loads(response.read(1 << 20).decode("utf-8"))
+            data = json.loads(response.read((8 if beta else 1) << 20).decode("utf-8"))
+        if beta:
+            data = newest_release(data)
         tag, url = str(data["tag_name"]), str(data["html_url"])
     except urllib.error.HTTPError as err:
         err.close()
         if err.code in (401, 403, 404):
             raise LauncherError("GitHub could not show a release to the launcher. Use Open releases and sign in to GitHub for private previews.") from err
         raise LauncherError("Cannot check for updates (GitHub unreachable or unexpected answer).") from err
-    except (OSError, ValueError, KeyError, TypeError) as err:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as err:
         raise LauncherError("Cannot check for updates (GitHub unreachable or unexpected answer).") from err
     if not url.startswith("https://github.com/"):
         raise LauncherError("Unexpected update answer.")
-    LOG.info("event=update_check latest=%s", tag)
+    LOG.info("event=update_check channel=%s latest=%s", channel, tag)
     assets = {}
     for asset in data.get("assets") or ():
         try:
@@ -1382,8 +1442,8 @@ def _fetch(url, opener, timeout=30):
 
 def download_update(info, parent=None, on_progress=lambda done, total: None, opener=None, platform=None, task=None):
     """Download the new kit of `info` (check_update), check its SHA-256 against the release's SHA256SUMS.txt and unpack it in
-    `parent` (default: the folder holding this kit). Returns the new kit's folder; an existing one is reused, nothing is
-    overwritten, and this kit, the game and the saves are left as they are."""
+    `parent` (default: this kit's .liftoff-update/new when it can be updated in place, else the folder holding this kit). Returns
+    the new kit's folder; a complete one is reused, and this kit, the game and the saves are left as they are."""
     if MANAGED:
         raise LauncherError(MANAGED_TEXT)
     version = info["latest"].lstrip("vV")
@@ -1391,10 +1451,19 @@ def download_update(info, parent=None, on_progress=lambda done, total: None, ope
     assets = info.get("assets") or {}
     if name not in assets or "SHA256SUMS.txt" not in assets:
         raise LauncherError(f"The release {info['latest']} has no {name} with its SHA256SUMS.txt: download it from the release page.")
-    parent = Path(parent or REPO.parent).resolve()
-    target = parent / f"OrbitalsPCRecomp-{version}"
-    if (target / "launcher" / "__main__.py").is_file():
-        return target
+    in_place = parent is None and kit_update.supported(REPO)
+    if in_place:
+        parent = REPO.resolve() / kit_update.WORK
+        target = parent / "new"
+        if kit_update.ready(REPO, version):
+            return target
+        kit_update.forget(REPO.resolve())
+        parent.mkdir(exist_ok=True)
+    else:
+        parent = Path(parent or REPO.parent).resolve()
+        target = parent / f"OrbitalsPCRecomp-{version}"
+        if (target / "launcher" / "__main__.py").is_file():
+            return target
     if os.path.lexists(target):
         raise LauncherError("The update folder already exists. Move it before downloading the update.")
     stopped = "The download was stopped. Nothing was changed."
@@ -1439,6 +1508,9 @@ def download_update(info, parent=None, on_progress=lambda done, total: None, ope
         root = inner[0] if len(inner) == 1 and inner[0].is_dir() else staging
         if not (root / "launcher" / "__main__.py").is_file():
             raise LauncherError("The downloaded archive is not an Orbitals PC Recomp kit.")
+        if in_place and (kit_update.listed(root) is None or kit_update.problems(root)):
+            raise LauncherError("The update's files are not complete after unpacking (an antivirus can remove one). Nothing was changed. "
+                                "Try again, or download it from the release page.")
         if os.path.lexists(target):
             raise LauncherError("The update folder appeared during the download. It was kept as it is.")
         root.rename(target)
@@ -1477,6 +1549,10 @@ def launch_kit(kit, local=None, game=None, portable=None):
         args += ["--game-dir", str(game.root)]
     if portable is not None:
         args += ["--portable-kit", str(portable)]
+    if not WINDOWS and Path(kit).resolve() == REPO.resolve():
+        # The same process: an AppImage unmounts its Python when the program it started ends, and Steam follows that program
+        os.chdir(kit)
+        os.execv(sys.executable, args)
     subprocess.Popen(args, cwd=kit, **options)
 
 
@@ -1618,6 +1694,7 @@ def install_from_files(game_data, install_dir=None, on_progress=lambda step, tot
     check_game_version(game_data / "exefs")
     install_dir = Path(install_dir or REPO / "games").resolve()
     game_dir = Path(game_dir).resolve() if game_dir is not None else install_dir / "Orbitals"
+    native_windows = command is None and WINDOWS
     native_linux = command is None and not WINDOWS and sys.platform.startswith("linux")
     if command is None:
         if WINDOWS:
@@ -1665,6 +1742,9 @@ def install_from_files(game_data, install_dir=None, on_progress=lambda step, tot
     if object_cache is not None:
         env.update(ORBITALS_OBJECT_CACHE=str(object_cache), ORBITALS_NO_COPY_DATA="1")
     env["SWR_REUSE_INSTALLED"] = "1" if reuse_installed else "0"
+    env.pop("SWR_CODE_LAYOUT", None)
+    if native_windows and windows_memory_preflight() == "high":
+        env["SWR_CODE_LAYOUT"] = "high"
     env.pop("SWR_CFLAGS", None)
     if cflags:   # the processor level (cpu_level.py); switchrecomp records it in the module's manifest
         env["SWR_CFLAGS"] = " ".join(cflags)
@@ -1825,6 +1905,52 @@ def check_windows_delete_access(path):
     kernel.CloseHandle(handle)
 
 
+MEMORY_CHECK = "Orbitals memory check v1"
+MEMORY_CHECK_TRIES = 17     # as many processes as one start of the game: what blocks the range can change from one to the next
+
+
+def windows_memory_preflight(runtime=None):
+    """The layout the game code has to be compiled for on this PC (#85): "high" where Windows gives the game nothing below 2 GB, "low"
+    (the usual one) everywhere else. Stops before the long compilation when neither can work.
+
+    Only the runtime's own answer stops an installation: a missing or older runtime, or one that cannot run, is not judged."""
+    runtime = Path(runtime or REPO / "bin/runtime_win64_win32.exe")
+    try:
+        with runtime.open("rb") as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            # Older binaries treat unknown arguments as a request to start the game.
+            if data.find(MEMORY_CHECK.encode("ascii")) < 0:
+                return "low"
+        lines, high = [], False
+        for _ in range(MEMORY_CHECK_TRIES):
+            result = subprocess.run([str(runtime), "--check-memory"], cwd=runtime.parent, capture_output=True, encoding="utf-8",
+                                    errors="replace", timeout=10, stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+            lines = result.stdout.splitlines()
+            if result.returncode != 1 or len(lines) < 2 or lines[0] != MEMORY_CHECK or not lines[1].startswith("blocked "):
+                return "low"
+            high = high or "high ok" in lines
+    except (OSError, ValueError, subprocess.SubprocessError):
+        LOG.warning("event=memory_check_unavailable", exc_info=True)
+        return "low"
+    error, used = lines[1].removeprefix("blocked "), [line.removeprefix("used ") for line in lines[2:] if line.startswith("used ")]
+    LOG.error("event=memory_check_blocked error=%s used=%s", error, "; ".join(used) or "nothing listed")
+    if high:
+        LOG.info("event=memory_layout layout=high")
+        return "high"
+    found = "In the way:\n" + "\n".join(used[:8]) if used else "Windows does not say what is in the way."
+    raise LauncherError("Windows cannot give the game the memory addresses it needs on this PC, so it would not start. "
+                        f"Nothing was compiled.\n\n{found}\n(Windows error {error})\n\nRestart the PC and try again. If it "
+                        "still fails, report it with this message.")
+
+
+@lru_cache(maxsize=None)
+def needs_high_layout():
+    """windows_memory_preflight, asked once per run of the launcher: whether an installed module of the usual layout can't start here."""
+    try:
+        return WINDOWS and windows_memory_preflight() == "high"
+    except LauncherError:
+        return False
+
+
 def windows_install_preflight(destination, work, existing=()):
     """Probe a move from staging into the final parent on the actual volume."""
     try:
@@ -1864,7 +1990,16 @@ def publish_installation(stage, destination, empty_directory):
         raise
 
 
-def extract_install_data(archive, game_data, local, notify, task=None):
+@dataclass(frozen=True)
+class ByteProgress:
+    """A counted job on the game's files, without the title screen's demo."""
+    text: str
+    done: int
+    total: int
+
+
+def extract_install_data(archive, game_data, local, notify, task=None, direct=False):
+    """direct: the large files stay in the archive (nup_direct.py)."""
     last_progress = 0.0
 
     def extraction_progress(done, total):
@@ -1873,7 +2008,7 @@ def extract_install_data(archive, game_data, local, notify, task=None):
             task.check("NUP extraction stopped. The temporary data was removed. Choose Install to start again.")
         now = time.monotonic()
         if done in (0, total) or now - last_progress >= 0.1:
-            notify(NupProgress("Extracting and verifying game data", done, total))
+            notify(NupProgress("Verifying game data" if direct else "Extracting and verifying game data", done, total))
             last_progress = now
 
     def get_zstd():
@@ -1881,7 +2016,11 @@ def extract_install_data(archive, game_data, local, notify, task=None):
         return nup_codec.load_zstd(cache, lambda: notify(NupProgress("Preparing Zstandard")))
 
     notify(NupProgress("Checking the NUP archive"))
-    version = nup.extract_game(archive, game_data, get_zstd, extraction_progress, check_exefs=check_game_version)
+    stays = nup_direct.survey(archive)[0] if direct else None
+    version = nup.extract_game(archive, game_data, get_zstd, extraction_progress, check_exefs=check_game_version,
+                               leave={"romfs/" + name for name in stays.files} if stays else frozenset())
+    if stays and stays.files:
+        nup_direct.write(game_data / "romfs", stays)
     ids = build_ids(game_data / "exefs")
     require_supported_game(ids)
     validate_romfs(game_data / "romfs")
@@ -1906,8 +2045,9 @@ def copy_compatible_module(game, game_data, stage):
 
 
 def stage_install(source, destination=None, *, from_nup=False, install_dir=None, local=None, task=None,
-                  on_extract=lambda event: None, on_progress=lambda step, total, text: None, reuse_game=None, clang=False, upscaler_files=False):
+                  on_extract=lambda event: None, on_progress=lambda step, total, text: None, reuse_game=None, clang=False, upscaler_files=False, direct=False):
     """Run the existing installer in a temporary directory on the final installation volume.
+    direct: the game reads its large files from the NUP, which has to stay where it is.
     upscaler_files: also download the FSR / DLSS files next to the game (launcher/upscalers.py; a failure only leaves them out)."""
     source = Path(source).resolve()
     install_dir = Path(install_dir or REPO / "games").resolve()
@@ -1931,6 +2071,8 @@ def stage_install(source, destination=None, *, from_nup=False, install_dir=None,
             if from_nup:
                 info = source.stat()
                 identity.extend((info.st_ino, info.st_size, info.st_mtime_ns))
+                if direct:
+                    identity.append("direct")
         with instance_lock(install_dir), install_workspace(destination, ".orbitals-stage-", identity) as work:
             stage = work / "Orbitals"
             staged_game = None
@@ -1939,6 +2081,7 @@ def stage_install(source, destination=None, *, from_nup=False, install_dir=None,
                     with tempfile.TemporaryFile(dir=destination):
                         pass  # check write access to the selected folder before running the build
                 if WINDOWS:
+                    windows_memory_preflight()
                     windows_install_preflight(destination, work, [destination] if empty_directory is not None else [])
                     # Code updates and game-data repairs also need local junctions on this volume.
                     for folder in (work, install_dir):
@@ -1964,7 +2107,7 @@ def stage_install(source, destination=None, *, from_nup=False, install_dir=None,
                             if not stat.S_ISDIR(safe_entry(game_data).st_mode):
                                 raise LauncherError(f"Setup cannot use {game_data}.")
                             shutil.rmtree(game_data)
-                        extract_install_data(source, game_data, local, on_extract, task)
+                        extract_install_data(source, game_data, local, on_extract, task, direct)
                         if WINDOWS:
                             (work / "extracted").touch()
                     if task:
@@ -2035,14 +2178,21 @@ def apply_graphics(run, text, settings):
     for key, value in ini.items():
         text = re.sub(rf"(?m)^\s*{re.escape(key)}\s*=.*$", "", text)
         text = text.rstrip() + f"\n{key}={value}\n"
-    text = re.sub(r"(?m)^[ \t]*display_resolution[ \t]*=.*(?:\n|$)", "", text)
-    resolution = graphics.TV_RESOLUTIONS[settings["tv_resolution"]]
-    if resolution and graphics.effective_mode(options["preset"], options["mode"]) != "Portable":
-        text = text.rstrip() + f"\ndisplay_resolution={resolution}\n"
+    text = re.sub(r"(?m)^[ \t]*(?:display|handheld)_resolution[ \t]*=.*(?:\n|$)", "", text)
+    if graphics.handheld(graphics.effective_mode(options["preset"], options["mode"])):
+        key, resolution = "handheld_resolution", graphics.HANDHELD_RESOLUTIONS[settings["handheld_resolution"]]
+    else:
+        key, resolution = "display_resolution", graphics.TV_RESOLUTIONS[settings["tv_resolution"]]
+    if resolution:
+        text = text.rstrip() + f"\n{key}={resolution}\n"
     return text
 
 
-def launch(game, profiles, *, overrides=None, run=None, runtime_override=None, lan_session=None):
+CHECKING_GAME, STARTING_GAME = "Checking game files…", "Starting Orbitals…"
+
+
+def launch(game, profiles, *, overrides=None, run=None, runtime_override=None, lan_session=None, notify=lambda _: None):
+    """`notify` gets a short text for each step the player waits for."""
     from . import code_update
 
     settings = profiles.settings | (overrides or {})
@@ -2055,8 +2205,10 @@ def launch(game, profiles, *, overrides=None, run=None, runtime_override=None, l
                 raise
         code_update.recover(game.root)
         game = installation(game.root)
+        notify(CHECKING_GAME)   # it reads all of the recompiled code: several seconds from a microSD card
         if runtime_override is None:
             code_update.assert_launchable(game)
+            check_nup_files(game)
         else:
             runtime_override = Path(runtime_override).resolve()
             if not runtime_override.is_file():
@@ -2067,6 +2219,7 @@ def launch(game, profiles, *, overrides=None, run=None, runtime_override=None, l
         if runtime_override is not None:
             code_update.assert_launchable(game, runtime=run / EXE)
             LOG.info("event=runtime_override")
+        notify(STARTING_GAME)
         args, env = launch_options(game, run, cache, settings)
         if lan_session is not None:
             lan_session.configure(run / EXE, game.root / DATA, game.ids["main"], env)
@@ -2164,7 +2317,13 @@ def import_pc_settings(run, profiles):
     fps = {str(value): label for label, value in graphics.FPS_MODES.items()}
     if raw.get("fps") in fps:
         changes["fps"] = fps[raw["fps"]]
-    if raw.get("scene_height") in ("540", "720", "900", "1080"):
+    settings = DEFAULT_SETTINGS | profile["settings"]
+    mode = graphics.effective_mode(settings["gfx_preset"], settings["mode"])
+    if graphics.handheld(mode):   # stays in handheld mode, or its Handheld resolution would be lost. 0 (Launch setting) and 1080: the game's own 3D size there
+        chosen = {"0": "Portable", "1080": "Portable", **{str(height): name for name, height in graphics.HANDHELD_SCENE.items()}}.get(raw.get("scene_height"), mode)
+        if chosen != mode:
+            changes |= {"mode": chosen, "gfx_preset": "Custom"}
+    elif raw.get("scene_height") in ("540", "720", "900", "1080"):
         height = int(raw["scene_height"])
         changes["mode"] = "TV" if height == 1080 else f"{height * 16 // 9}x{height}"
         changes["gfx_preset"] = "Custom"
@@ -2191,6 +2350,20 @@ def import_pc_settings(run, profiles):
     if temporal or "upscale" in changes:
         LOG.info("event=pc_upscale_settings spatial=%s temporal=%s",
                  changes.get("upscale", "unchanged"), temporal or "unchanged")
+
+
+def import_missed_pc_settings(profiles):
+    """The choices from the F10 panel of the last session, if Liftoff ended together with the game and could not read them (finish_session).
+    Steam ends both that way in Gaming Mode. Every import writes launcher.json, so a newer file in the session has not been read yet."""
+    try:
+        run = latest_run(profiles)
+        if run is None or (run / "orbitals-pc-settings.ini").stat().st_mtime_ns <= profiles.path.stat().st_mtime_ns:
+            return
+        import_pc_settings(run, profiles)
+    except FileNotFoundError:
+        return
+    except (ConfigError, KeyError, LauncherError, OSError, UnicodeError):
+        LOG.warning("event=pc_settings_import_failed")
 
 
 def finish_session(run, code, profiles=None):

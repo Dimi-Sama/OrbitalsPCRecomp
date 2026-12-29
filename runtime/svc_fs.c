@@ -14,7 +14,8 @@
 #define FS_EXISTS   RC(2,2)
 
 /* ============================================================ RomFS virtual */
-typedef struct { char* path; u64 off, size; int logged; } RFile;
+/* host: the file that is opened, base: where the data starts in it (0 but for a file read inside the player's NUP) */
+typedef struct { char* path; u64 off, size; int logged; char* host; u64 base; } RFile;
 
 static char g_romdir[1200];
 /* A temporary LAN overlay can have a shorter root than the extracted RomFS. */
@@ -38,7 +39,7 @@ static PMutex g_romlock;
 
 typedef struct DNode { char* name; int parent; int first_child, next_sib, first_file; u32 off; } DNode;
 
-typedef struct FNode { char* name; int parent, next_sib; u32 off; u64 size; char* host; } FNode;
+typedef struct FNode { char* name; int parent, next_sib; u32 off; u64 size; char* host; char* path; u64 base; } FNode;   /* path: NULL = host */
 
 static DNode* dn; static int ndn, capdn; static FNode* fn; static int nfn, capfn;
 
@@ -46,7 +47,11 @@ static int add_dir(const char* name, int parent){ if(ndn==capdn){ capdn=capdn?ca
   DNode* d=&dn[ndn]; d->name=strdup(name); d->parent=parent; d->first_child=-1; d->next_sib=-1; d->first_file=-1; return ndn++; }
 
 static int add_file(const char* name, int parent, u64 size, const char* host){ if(nfn==capfn){ capfn=capfn?capfn*2:1024; fn=realloc(fn,sizeof(FNode)*capfn); }
-  FNode* f=&fn[nfn]; f->name=strdup(name); f->parent=parent; f->next_sib=-1; f->size=size; f->host=strdup(host); return nfn++; }
+  FNode* f=&fn[nfn]; f->name=strdup(name); f->parent=parent; f->next_sib=-1; f->size=size; f->host=strdup(host); f->path=NULL; f->base=0; return nfn++; }
+
+/* another file on the disk is served in its place */
+static void file_replace(int f, const char* host, u64 size){
+  free(fn[f].host); free(fn[f].path); fn[f].host=strdup(host); fn[f].path=NULL; fn[f].base=0; fn[f].size=size; }
 
 static int cmpname(const void* a, const void* b){ return strcmp(*(char* const*)a,*(char* const*)b); }
 
@@ -66,6 +71,12 @@ static const char* ue_cmdline_host(const char* host, u64* size){
   LOG("RomFS: UECommandLine.txt served with: %s %s\n",text,g_ue_extra_args);
   return out; }
 
+/* The large files of the game can stay in the player's NUP, where they are stored as they are (launcher/nup_direct.py): romfs/.nup-files
+   names the archive and says where each one starts. A file that is in the folder too is read from the folder. The launcher looks for the
+   first line in this program before it leaves files in the NUP */
+#define NUP_FILES ".nup-files"
+__attribute__((used)) static const char NUP_MARK[]="LIFTOFF-NUP 1";   /* used: a compiler may turn the comparison into numbers */
+
 static void scan(const char* host, int di){
   PDir d; if(plat_dir_open(&d,host)) return;
   char** names=NULL; int* isdir=NULL; u64* sizes=NULL; int n=0, cap=0;
@@ -81,7 +92,7 @@ static void scan(const char* host, int di){
     for(int k=0;k<m;k++){ int i=0; while(names[i]!=idx[k]) i++;
       char p[2048]; snprintf(p,sizeof p,"%s/%s",host,names[i]);
       if(pass==0){ int c=add_dir(names[i],di); if(lastd<0) dn[di].first_child=c; else dn[lastd].next_sib=c; lastd=c; scan(p,c); }
-      else { const char* hp=p; u64 sz=sizes[i];
+      else { const char* hp=p; u64 sz=sizes[i]; if(di==0 && !strcmp(names[i],NUP_FILES)) continue;
         if(di==0 && g_ue_extra_args[0] && !strcmp(names[i],"UECommandLine.txt")) hp=ue_cmdline_host(p,&sz);
         int f=add_file(names[i],di,sz,hp); if(lastf<0) dn[di].first_file=f; else fn[lastf].next_sib=f; lastf=f; } }
     free(idx);
@@ -106,7 +117,7 @@ static int overlay(const char* host, int di, int* has_layout_ini){
     } else {
       int f=dn[di].first_file, last=-1;
       while(f>=0 && strcmp(fn[f].name,d.name)){ last=f; f=fn[f].next_sib; }
-      if(f>=0){ free(fn[f].host); fn[f].host=strdup(p); fn[f].size=d.size; }
+      if(f>=0){ file_replace(f,p,d.size); }
       else { f=add_file(d.name,di,d.size,p); if(last<0) dn[di].first_file=f; else fn[last].next_sib=f; }
       if(has_layout_ini && d.size && !strcmp(p+g_overlay_len,"/Orbitals/Saved/Config/Switch2/Game.ini"))
         *has_layout_ini=1;
@@ -124,6 +135,111 @@ static void romfs_overlay(const char* path, int* has_layout_ini){
   LOG("RomFS: overlay %s, %d files\n",path,n);
 }
 
+/* Settings of the engine, read from the user's config files (Orbitals/Saved/Config/Switch2). A section is added to a copy of the file served
+   so far (next to the exe), if any. A section the player already has there stays as it is. 1: added */
+static int dir_child(int di, const char* name, int add){
+  int c=dn[di].first_child, last=-1;
+  while(c>=0 && strcmp(dn[c].name,name)){ last=c; c=dn[c].next_sib; }
+  if(c<0 && add){ c=add_dir(name,di); if(last<0) dn[di].first_child=c; else dn[last].next_sib=c; }
+  return c; }
+static int user_config_add(const char* file, const char* section, const char* lines){
+  int di=dir_child(0,"Orbitals",0); if(di<0) return 0;   /* not this game */
+  static const char* parts[]={"Saved","Config","Switch2"}; for(int i=0;i<3;i++) di=dir_child(di,parts[i],1);
+  int f=dn[di].first_file, last=-1; while(f>=0 && strcmp(fn[f].name,file)){ last=f; f=fn[f].next_sib; }
+  char* text=NULL; size_t n=0;
+  if(f>=0){
+    FILE* in=plat_fopen(fn[f].host,"rb"); text=malloc((size_t)fn[f].size+1);
+    if(in && text) n=fread(text,1,(size_t)fn[f].size,in);
+    if(in) fclose(in);
+    if(!in || !text || n!=fn[f].size){ free(text); return 0; }
+    text[n]=0; if(strstr(text,section)){ free(text); return 0; }
+  }
+  char out[1400]; snprintf(out,sizeof out,"%s%.*s.runtime.ini",g_exedir,(int)strcspn(file,"."),file);
+  FILE* o=plat_fopen(out,"wb"); if(!o){ free(text); return 0; }
+  char add[512]; int m=snprintf(add,sizeof add,"\n%s\n%s\n",section,lines);
+  int ok= (!n || fwrite(text,1,n,o)==n) && fwrite(add,1,(size_t)m,o)==(size_t)m; if(fclose(o)) ok=0; free(text);
+  if(!ok) return 0;
+  if(f>=0){ file_replace(f,out,n+(size_t)m); }
+  else { f=add_file(file,di,(u64)m,out); if(last<0) dn[di].first_file=f; else fn[last].next_sib=f; }
+  return 1; }
+
+/* The game's sound engine (Wwise) can mix on several worker threads, but the game leaves it at one: in co-op that thread alone needs most
+   of the time the sound lasts, and a slow or busy core cuts the sound (#36). SWR_AUDIO_WORKERS=1 leaves the game's own setting */
+static void audio_workers_ini(void){
+  extern int plat_ncpu(void); const char* v=getenv("SWR_AUDIO_WORKERS");
+  int workers= v && atoi(v)>0? atoi(v) : plat_ncpu()<4? 2 : 4; if(workers>8) workers=8;
+  char line[64]; snprintf(line,sizeof line,"AdvancedSettings=(MaxNumJobWorkers=%d)",workers);
+  if(workers>1 && user_config_add("Game.ini","[/Script/AkAudio.AkSwitch2InitializationSettings]",line))
+    LOG("audio: the game mixes its sound on up to %d threads (Game.ini)\n",workers); }
+
+/* The game lets its physics move by 33.3 ms a frame at most. Below 30 FPS the rest of the frame is lost: at 20 FPS objects fall and roll at
+   two thirds of their speed while the players keep theirs. With the engine's sub-steps a longer frame becomes several steps. The limit of one
+   step is a little over a thirtieth of a second, so frames at 30 FPS and more still take exactly one, as before; the three steps cover frames
+   down to 9 FPS. SWR_PHYSICS_SUBSTEPS=0 leaves the game's own setting */
+static void physics_ini(void){
+  const char* v=getenv("SWR_PHYSICS_SUBSTEPS"); if(v && *v=='0') return;
+  if(user_config_add("Engine.ini","[/Script/Engine.PhysicsSettings]","bSubstepping=True\nMaxSubstepDeltaTime=0.036500\nMaxSubsteps=3"))
+    LOG("physics: frames longer than 36.5 ms are simulated in several steps (Engine.ini)\n"); }
+
+/* Before it draws a frame, the game waits for the visibility results (occlusion queries) of the frame before. The device then has to finish
+   that frame first, and the renderer runs out of work meanwhile. With results one frame older the game goes on at once; something that comes
+   into view shows up one frame later. The section is not [SystemSettings], which the launcher writes. On Linux only: 7 % more FPS on a Steam
+   Deck, but nothing gained on a Windows PC (RTX 5070 Laptop), where the frames were less even. SWR_OCCLUSION_FRAMES=1 to 3 sets it anywhere,
+   1 is the game's own */
+#ifdef _WIN32
+enum { OCCLUSION_FRAMES=1 };
+#else
+enum { OCCLUSION_FRAMES=2 };
+#endif
+static void occlusion_ini(void){
+  const char* v=getenv("SWR_OCCLUSION_FRAMES"); int frames= v && atoi(v)>0? atoi(v) : OCCLUSION_FRAMES; if(frames>3) frames=3;
+  char line[64]; snprintf(line,sizeof line,"r.NumBufferedOcclusionQueries=%d",frames);
+  if(frames>1 && user_config_add("Engine.ini","[ConsoleVariables]",line))
+    LOG("occlusion: the game uses visibility results that are up to %d frames old (Engine.ini)\n",frames); }
+
+static void nup_fail(const char* archive, const char* why){
+  char m[1800]; snprintf(m,sizeof m,"The game reads its data from your NUP file, and %s:\n\n%s\n\n"
+    "Put the file back, or open Liftoff to choose where it is now.",why,archive);
+  LOG("RomFS: NUP: %s (%s)\n",why,archive);
+#if defined(_WIN32)
+  extern void win_fatal_box(const char*); win_fatal_box(m);
+#else
+  plat_message(m,1,1);
+#endif
+  exit(1); }
+
+static void nup_files(const char* dir){
+  char list[1300], p[2048]; snprintf(list,sizeof list,"%s/" NUP_FILES,dir);
+  FILE* f=plat_fopen(list,"rb"); if(!f) return;
+  static char line[4096], archive[2048]; u64 length=0, bytes=0; int first=1, checked=0, files=0;
+  while(fgets(line,sizeof line,f)){
+    line[strcspn(line,"\r\n")]=0;
+    if(first){ first=0; if(strcmp(line,NUP_MARK)) nup_fail(list,"its list of files was made by another version"); }
+    else if(!strncmp(line,"archive ",8)) snprintf(archive,sizeof archive,"%s",line+8);
+    else if(!strncmp(line,"size ",5)) length=strtoull(line+5,NULL,10);
+    else if(!strncmp(line,"header ",7)){   /* holds the checksum of the archive's table of contents */
+      u64 have=plat_file_size(archive); if(!have) nup_fail(archive,"the file is not there any more");
+      unsigned char h[256]; size_t n=strlen(line+7)/2; FILE* a= n && n<=sizeof h? plat_fopen(archive,"rb") : NULL;
+      if(!a) nup_fail(archive,"the file cannot be opened");
+      int same= have==length && fread(h,1,n,a)==n; fclose(a);
+      for(size_t i=0;same && i<n;i++){ unsigned v=0; same= sscanf(line+7+2*i,"%2x",&v)==1 && v==h[i]; }
+      if(!same) nup_fail(archive,"it is not the file the game was set up with");
+      checked=1; }
+    else if(!strncmp(line,"file ",5)){
+      char* e; u64 at=strtoull(line+5,&e,10), size=strtoull(e,&e,10); if(*e!=' ' || !checked || !size || at>length || size>length-at) nup_fail(list,"its list of files is damaged");
+      char* rel=e+1; int di=0; char* cut;
+      snprintf(p,sizeof p,"%s/%s",dir,rel);
+      while((cut=strchr(rel,'/'))){ *cut=0; di=dir_child(di,rel,1); rel=cut+1; }
+      int k=dn[di].first_file, last=-1; while(k>=0 && strcmp(fn[k].name,rel)){ last=k; k=fn[k].next_sib; }
+      if(k>=0) continue;
+      k=add_file(rel,di,size,archive); fn[k].path=strdup(p); fn[k].base=at;
+      if(last<0) dn[di].first_file=k; else fn[last].next_sib=k;
+      files++; bytes+=size; }
+  }
+  fclose(f);
+  if(!checked) nup_fail(list,"its list of files is damaged");
+  LOG("RomFS: %d files (%.1f MB) read inside the NUP\n",files,(double)bytes/1048576.0); }
+
 static u32 rhash(u32 parent, const char* s){ u32 h=parent^123456789u; for(;*s;s++){ h=(h>>5)|(h<<27); h^=(u8)*s; } return h; }
 
 static u32 hcount(u32 n){ if(n<3) return 3; if(n<19) return n|1; u32 c=n; while(!(c%2)||!(c%3)||!(c%5)||!(c%7)||!(c%11)||!(c%13)||!(c%17)) c++; return c; }
@@ -133,12 +249,16 @@ static int rf_cmp(const void* a, const void* b){ const RFile* x=a,*y=b; return x
 static void romfs_build(const char* dir){
   add_dir("",0); dn[0].parent=0; snprintf(g_romdir,sizeof g_romdir,"%s",dir);
   scan(dir,0);
+  nup_files(dir);
   { char o[1200]; snprintf(o,sizeof o,"%sromfs_overlay",g_datadir);
     romfs_overlay(o,NULL); }
   romfs_overlay(getenv("SWR_ROMFS_EXTRA_OVERLAY"),NULL);
   int layout_mounted=0;
   romfs_overlay(orbitals_layout_overlay(),&layout_mounted);
   orbitals_layout_overlay_mounted(layout_mounted);
+  audio_workers_ini();
+  physics_ini();
+  occlusion_ini();
   /* table offsets */
   u32 doff=0; for(int i=0;i<ndn;i++){ dn[i].off=doff; doff+=0x18+((strlen(dn[i].name)+3)&~3u); }
   u32 foff=0; for(int i=0;i<nfn;i++){ fn[i].off=foff; foff+=0x20+((strlen(fn[i].name)+3)&~3u); }
@@ -154,7 +274,7 @@ static void romfs_build(const char* dir){
   for(int i=0;i<nfn;i++){ fn[i].size=fn[i].size; data=(data+0xF)&~0xFull;
     /* an empty file has the same offset as the next one, if we list it romfs_read finds it instead and reads the
        real file back as padding (zeros). it never gets read anyway */
-    if(fn[i].size){ rfiles[nrfiles].path=fn[i].host; rfiles[nrfiles].off=rdata_off+data; rfiles[nrfiles].size=fn[i].size; nrfiles++; }
+    if(fn[i].size){ rfiles[nrfiles].path=fn[i].path? fn[i].path : fn[i].host; rfiles[nrfiles].host=fn[i].host; rfiles[nrfiles].base=fn[i].base; rfiles[nrfiles].off=rdata_off+data; rfiles[nrfiles].size=fn[i].size; nrfiles++; }
     u8* e=rmeta+fmt+fn[i].off; u32 w[2]={dn[fn[i].parent].off, fn[i].next_sib>=0? fn[fn[i].next_sib].off : 0xFFFFFFFFu};
     memcpy(e,w,8); memcpy(e+8,&data,8); memcpy(e+16,&fn[i].size,8);
     u32 h=rhash(dn[fn[i].parent].off,fn[i].name)%fhc; u32 nl=(u32)strlen(fn[i].name);
@@ -278,12 +398,12 @@ int romfs_read(u64 off, void* dst, u64 size){
       }
     }
     movie_note(f,off,n);
-    FILE* fp=rf_open(f->path);
+    FILE* fp=rf_open(f->host);
     /* SWR_TRACE_BK2=1: reads of Bink movies, the first 300 one by one (time, offset in the file, size, host time), then
        one summary a second, to see what a movie start waits for */
     static int tr_bk2=-1; if(tr_bk2<0){ const char* e=getenv("SWR_TRACE_BK2"); tr_bk2= e && *e>='1' && *e<='2' ? *e-'0' : 0; }
     u64 t_rd= tr_bk2? plat_ns() : 0;
-    if(!fp || romfs_host_read(fp,d,n,off-f->off)<(int)n){ memset(d,0,n); }
+    if(!fp || romfs_host_read(fp,d,n,f->base+(off-f->off))<(int)n){ memset(d,0,n); }
     /* SWR_TRACE_UCAS=s0-s1: every read of an IoStore container (.ucas) between s0 and s1 seconds (offset in the container, size),
        to find which package the game asks for at a given moment (tools/claude_laptop/ucas_map.py maps offsets to chunks) */
     { static int on=-1; static double w0, w1; static u64 t0;

@@ -157,3 +157,12 @@ semantic changes outside those blocks and declarations. Add any
 new generator input to the fingerprint. The launcher keeps existing objects under `Orbitals_build/objects-v1`, keyed by
 the generated C, compiler, compiler flags and effective headers. Deleting that folder makes the next rebuild cold.
 Custom `SWR_CFLAGS` and native CPU tuning are recorded and use a cold object build.
+
+## Automatic betas
+
+Work goes to `dev`. `git push origin dev:beta` then publishes a beta: `.github/workflows/beta.yml` runs the launcher tests, builds both runtimes,
+the archives and the AppImage (`tools/release/build_kits.sh`), and publishes them as a pre-release. A failed step publishes nothing.
+
+The coming version is chosen by hand in `.github/beta-version` (for example `0.2.2`); only the beta number is counted, from the tags
+(`tools/release/beta.py`). Once v0.2.2 is out, the workflow stops with an error until that file names the next version. The notes are the Unreleased part of `CHANGELOG.md`. The upscaler modules are those of the latest stable release; the workflow
+stops when their sources have changed since. Stable releases are still made by hand from `main`.

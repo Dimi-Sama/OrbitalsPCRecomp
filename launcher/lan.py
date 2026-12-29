@@ -15,6 +15,22 @@ def validate_peer(peer):
     scope(IPv4Address(peer.strip()))
 
 
+def supported(runtime):
+    """Whether this runtime has the LAN mode."""
+    with runtime.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as binary:
+        return binary.find(b"--check-lan") != -1
+
+
+def host_left(run):
+    """Whether the game closed because the host ended the session or was lost (runtime/main.c)."""
+    try:
+        with (run / "Orbitals.log").open("rb") as log:
+            log.seek(max(0, log.seek(0, 2) - 65536))
+            return b"LAN: returning joiner to launcher" in log.read()
+    except OSError:
+        return False
+
+
 @dataclass(frozen=True)
 class Session:
     role: str
@@ -31,11 +47,14 @@ class Session:
 
     def configure(self, runtime, data, build_id, env):
         check_build(build_id[:32], self.role, check=False)
-        with runtime.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as binary:
-            if binary.find(b"--check-lan") == -1:
-                raise ValueError("Install the LAN test runtime before starting LAN co-op.")
+        if not supported(runtime):
+            raise ValueError("Install the LAN test runtime before starting LAN co-op.")
         overlay = runtime.parent / OVERLAY
         make_overlay(overlay, data, self.role == "host", self.local, self.peer)
-        env.update(SWR_LAN_ROLE=self.role, SWR_LAN_BIND=self.local, SWR_LAN_PEER=self.peer,
-                   SWR_LAN_PORT=str(PORT), SWR_LAN_KEY=self.key, SWR_HOST_THREAD_STACK_MB="256",
-                   SWR_ROMFS_EXTRA_OVERLAY=str(overlay))
+        env.update(self.environment(), SWR_ROMFS_EXTRA_OVERLAY=str(overlay))
+        for name in ("SWR_LAN_SYNC", "SWR_LAN_WAIT_WORLD"):   # whoever loads faster waits for the other; a side without it is not waited for
+            env.setdefault(name, "1")
+
+    def environment(self):
+        return {"SWR_LAN_ROLE": self.role, "SWR_LAN_BIND": self.local, "SWR_LAN_PEER": self.peer, "SWR_LAN_PORT": str(PORT),
+                "SWR_LAN_KEY": self.key, "SWR_HOST_THREAD_STACK_MB": "256"}

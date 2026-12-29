@@ -256,7 +256,8 @@ class RecompLauncherTest(unittest.TestCase):
             exe.write(f"\0{VERSION} abcdef1\0".encode("ascii"))
         core.Profiles(self.local).update(install=str(game_dir))
 
-        def launch(game, profiles, *, overrides):
+        def launch(game, profiles, *, overrides, notify):
+            notify("Checking game files…")
             self.assertEqual(game.root, game_dir)
             self.assertEqual(profiles.settings["tv_resolution"], "1080p (console)")
             self.assertEqual(overrides, {"tv_resolution": "3440×1440 (ultrawide)", "stretch_wide": True})
@@ -269,9 +270,21 @@ class RecompLauncherTest(unittest.TestCase):
                 patch.object(managed.code_update, "available_runtime", return_value=self.root / "no bundled runtime"):
             code, out = self.run_managed("--play", "--set=tv_resolution=3440×1440 (ultrawide)", "--set=stretch_wide=true")
         self.assertEqual(code, 0, out)
+        self.assertIn("Checking game files…", out)
         play.assert_called_once()
         self.assertEqual(core.Profiles(self.local).settings["tv_resolution"], "1080p (console)")
         self.assertFalse(core.Profiles(self.local).settings["stretch_wide"])
+
+    def test_play_uses_the_panel_choices_of_a_session_that_ended_with_liftoff(self):
+        self.prepare_fixture()
+        profiles = core.Profiles(self.local)
+        run = profiles.directory / "runs" / "20261227-160000"
+        run.mkdir(parents=True)
+        (run / "orbitals-pc-settings.ini").write_text("[Settings]\nvolume=65\n", encoding="ascii")
+        os.utime(profiles.path, (0, 0))
+        with patch.object(managed, "play", side_effect=lambda args, game, profiles: profiles.settings["volume"]):
+            code, out = self.run_managed("--play")
+        self.assertEqual(code, 65, out)
 
     def test_prepare_and_play_use_the_same_lock(self):
         with core.instance_lock(self.local):
@@ -279,7 +292,7 @@ class RecompLauncherTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("already open", out)
 
-    def test_quiver_can_play_with_data_and_settings_alone(self):
+    def test_quiver_chooses_between_liftoff_and_the_game_with_the_play_flag(self):
         os.environ.pop("RECOMPLAUNCHER")
         os.environ.pop("RECOMPLAUNCHER_VERSION")
         game_dir = self.root / "Liftoff installation"
@@ -292,12 +305,24 @@ class RecompLauncherTest(unittest.TestCase):
         (run / "Orbitals.log").write_text("Fixture", encoding="utf-8")
         process = SimpleNamespace(wait=lambda: 0)
 
-        for data_args in (["--data", str(self.data)], [f"--data={self.data}"]):
-            with (self.subTest(data_args=data_args),
-                  patch.object(sys, "argv", ["launcher", *data_args, "--set=gfx_preset=High"]),
+        def start(*args, **variables):
+            with (patch.object(sys, "argv", ["launcher", *args, "--set=gfx_preset=High"]),
+                  patch.dict(os.environ, variables),
                   patch.object(managed.code_update, "kit_differs", return_value=False),
-                  patch.object(managed, "launch", return_value=(process, run)) as launch):
+                  patch("launcher.__main__.liftoff", return_value=0) as liftoff,
+                  patch.object(managed, "launch", return_value=(process, run)) as launch,
+                  contextlib.redirect_stdout(io.StringIO())):
                 self.assertEqual(launcher_main(), 0)
+            return liftoff, launch
+
+        for data_args in (["--data", str(self.data)], [f"--data={self.data}"]):
+            with self.subTest("Open the app's own launcher first", data_args=data_args):
+                liftoff, launch = start(*data_args)
+                launch.assert_not_called()
+                liftoff.assert_called_once_with(["--data-dir", str(self.local), "--game-dir", str(game_dir)])
+            with self.subTest("Go straight into the app", data_args=data_args):
+                liftoff, launch = start("--play", *data_args, RECOMPLAUNCHER="1")
+                liftoff.assert_not_called()
                 launch.assert_called_once()
                 self.assertEqual(launch.call_args.args[0].root, game_dir)
                 self.assertEqual(launch.call_args.kwargs["overrides"], {"gfx_preset": "High"})
@@ -349,6 +374,9 @@ class RecompLauncherTest(unittest.TestCase):
         manifest = json.loads((core.REPO / "recomplauncher.json").read_text(encoding="utf-8"))
         seen = set()
         for row in manifest["settings"]:
+            if row["id"] == "lan":   # a mode of --play, not a setting
+                self.assertEqual([choice["args"] for choice in row["choices"]], [[], ["--lan"]])
+                continue
             for choice in row.get("choices", []):
                 for text in choice["args"]:
                     key, value = managed.setting(text.removeprefix("--set="))
@@ -362,6 +390,55 @@ class RecompLauncherTest(unittest.TestCase):
             self.assertIn(key, seen)
         upscale = next(row for row in manifest["settings"] if row["id"] == "upscale")
         self.assertTrue({"--set=upscale=FSR temporal", "--set=upscale=DLSS"} <= {a for c in upscale["choices"] for a in c["args"]})
+
+    def test_lan_opens_the_lobby_first_and_starts_the_game_with_its_session(self):
+        self.prepare_fixture()
+        session, run = object(), self.root / "run"
+        run.mkdir()
+        (run / "Orbitals.log").write_bytes(b"LAN: returning joiner to launcher")
+        for version in ("test", ""):   # RecompLauncher, Quiver
+            with self.subTest(version=version), patch.dict(os.environ, {"RECOMPLAUNCHER_VERSION": version}), \
+                    patch.object(managed.code_update, "kit_differs", return_value=False), \
+                    patch("launcher.lobby_window.choose_session", return_value=session) as lobby, patch.object(managed, "finish_session"), \
+                    patch.object(managed, "launch", return_value=(SimpleNamespace(wait=lambda: 0), run)) as launch:
+                code, out = self.run_managed("--play", "--set=keyboard=2", "--lan")
+                self.assertEqual(code, 0, out)
+                self.assertIs(launch.call_args.kwargs["lan_session"], session)
+                self.assertEqual(launch.call_args.kwargs["overrides"], {"keyboard": 2})
+                self.assertIn("The host left", out)
+                lobby.return_value = None
+                launch.reset_mock()
+                code, out = self.run_managed("--play", "--lan")
+                self.assertEqual(code, 0, out)
+                self.assertIn("cancelled", out)
+                launch.assert_not_called()
+                self.run_managed("--play")
+                self.assertNotIn("lan_session", launch.call_args.kwargs)
+                self.assertEqual(lobby.call_count, 2)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.run_managed("--prepare", "--lan")
+
+    def test_lan_without_tk_says_what_to_install(self):
+        self.prepare_fixture()
+        with patch.dict(sys.modules, {"launcher.lobby_window": None}), patch.object(managed, "launch") as launch:
+            code, out = self.run_managed("--play", "--lan")
+        self.assertEqual(code, 1, out)
+        self.assertIn("Python with Tk", out)
+        launch.assert_not_called()
+
+    def test_lan_needs_a_supported_game_with_the_lan_mode(self):
+        from launcher import lobby_window
+        self.prepare_fixture()
+        game = core.installation(self.game)
+        with patch.object(lobby_window, "LobbyWindow") as window:
+            with patch.object(lobby_window, "game_supported", return_value=False), self.assertRaisesRegex(core.LauncherError, "1.0.5"):
+                lobby_window.choose_session(game, None)
+            with patch.object(lobby_window, "game_supported", return_value=True):
+                with self.assertRaisesRegex(core.LauncherError, "no LAN mode"):
+                    lobby_window.choose_session(game, None)
+                with (self.game / core.EXE).open("ab") as exe:
+                    exe.write(b"\0--check-lan\0")
+                self.assertIs(lobby_window.choose_session(game, None), window.return_value.choose.return_value)
 
     def test_button_layout_manifest_choices_apply_to_both_frontends_for_one_session(self):
         self.prepare_fixture()

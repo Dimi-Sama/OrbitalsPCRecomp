@@ -1,5 +1,24 @@
 # Button layouts
 
+## Automatic: each player's own buttons
+
+`button_layout=auto` (the default) shows each player the prompts of what they play with: a PlayStation, Xbox or Nintendo controller, or the
+keyboard and mouse. A player with both a controller and the keyboard sees the one used last. Prompts already on screen change with it. In LAN
+co-op each machine tells the other what its player uses. The code is `runtime/orbitals_prompts.c`; it replaces the hooks described below and
+needs no recompilation. `SWR_PROMPT_DEVICES=1,4` fixes the devices for a test (1 PlayStation, 2 Xbox, 3 Nintendo, 4 keyboard).
+
+- A keyboard prompt shows the key of Liftoff's own layout (`keyboard_layout`), not the PC version's. Keys without a picture in the game's files
+  are drawn as an empty key with their letter.
+- Where the game only has room for a picture (an icon inside a text, the ring around a held button), a letter key keeps the controller's icon.
+  So does the left stick, which is four keys.
+- The controller drawings of the join screen stay Nintendo ones.
+- When the first controller at start is a PlayStation or Xbox one, menus confirm with the bottom button. That is Shift on the keyboard, and the
+  keyboard player's prompts say so.
+
+Tests: `python3 -m unittest tests.test_prompts`.
+
+## One layout for both players
+
 Orbitals.ini supports two opt-in settings (restart after changing them):
 
 ```ini
@@ -7,7 +26,7 @@ button_layout=playstation
 button_accept_bottom=1
 ```
 
-`button_layout` accepts `nintendo` (default), `xbox`, or `playstation`. Nintendo
+`button_layout` accepts `nintendo`, `xbox`, or `playstation`. Nintendo
 installs no button hooks and creates no overlay. `button_accept_bottom` defaults
 to `0`; with Xbox or PlayStation, `1` uses bottom accept and right back without
 moving jump from the bottom button. Other runtime defaults are unchanged.

@@ -4,6 +4,8 @@
 enum PcRow { PC_DISPLAY, PC_SIZE, PC_TV, PC_VSYNC, PC_FPS, PC_SCENE, PC_UPSCALE, PC_TEMPORAL, PC_FOV, PC_COUNTER, PC_CORNER, PC_VOLUME, PC_KEYBOARD, PC_MOUSE, PC_MSENS, PC_VIBRATION, PC_QUIT, PC_ROWS };   /* keep actions after all saved preferences */
 static const char *const pc_keys[] = {"borderless","window_height","tv_resolution","vsync","fps","scene_height","upscale","temporal","fov","fps_counter","fps_counter_corner","volume","keyboard","mouse","mouse_sensitivity","vibration"};
 static const char *const pc_labels[] = {"Window mode","Window resolution","TV resolution","VSync","Frame rate","3D resolution","Upscaling filter","Temporal upscaler","Field of view","FPS counter","Counter position","Master volume","Keyboard player","Right stick","Mouse sensitivity","Vibration","Quit game"};
+/* handheld mode draws at its own resolution: "TV" would be wrong there. The name is the one of Liftoff's setting */
+static const char *pc_label(int row){ return row==PC_TV && !g_opt_docked ? "Handheld resolution" : pc_labels[row]; }
 static int pc_saved[PC_ROWS];   /* -1 until a row was saved (pc_load sets them) */
 static int pc_fps;   /* 0 = 30 reference, 30 = 30 async, 60 = 60 experimental (SWR_PRESENT_INTERVAL / SWR_ASYNC_SUBMIT) */
 static const int pc_frame_rates[]={0,30,60};
@@ -107,13 +109,20 @@ static void pc_save(enum PcRow row,int value){
   else WARN("settings panel: could not save %s\n",pc_keys[row]);
 }
 
+/* gamescope (the Steam Deck's Gaming Mode) shows the game's picture directly, past Xwayland. A window inside the game's window ends that until
+   it closes. When it came a second time, Xwayland 24.1.14 crashed and took the game with it. So the panel is a window of its own there, which
+   gamescope draws over the game */
+static int pc_own_window(void){ const char* v=getenv("GAMESCOPE_WAYLAND_DISPLAY"); return v && *v; }
+
 static void pc_position(void){
   if(!pc_window) return;
   pc_width=g_ww>456?g_ww-32:g_ww;
   pc_height=g_wh>354?g_wh-24:g_wh;
   if(pc_width>640) pc_width=640;
   if(pc_height>500) pc_height=500;
-  XMoveResizeWindow(dpy,pc_window,(g_ww-pc_width)/2,(g_wh-pc_height)/2,pc_width,pc_height);
+  int x=(g_ww-pc_width)/2, y=(g_wh-pc_height)/2; Window child;
+  if(pc_own_window()) XTranslateCoordinates(dpy,win,DefaultRootWindow(dpy),x,y,&x,&y,&child);
+  XMoveResizeWindow(dpy,pc_window,x,y,pc_width,pc_height);
 }
 
 static int pc_row_y(int row){ return (row+1)*pc_height/(PC_ROWS+3); }
@@ -211,7 +220,7 @@ static void pc_paint_confirmation(void){
   char value[64], message[128];
   if(pc_display.row==PC_SIZE) snprintf(value,sizeof value,"%d x %d",pc_display.value*16/9,pc_display.value);
   else pc_value(pc_display.row,value,sizeof value);
-  snprintf(message,sizeof message,"%s: %s",pc_labels[pc_display.row],value);
+  snprintf(message,sizeof message,"%s: %s",pc_label(pc_display.row),value);
   XDrawString(dpy,pc_window,pc_gc,18,pc_height/2-30,message,(int)strlen(message));
   u64 now=plat_ns(), seconds=pc_display.deadline>now?(pc_display.deadline-now+999999999)/1000000000:0;
   snprintf(message,sizeof message,"Reverting automatically in %llu s.",(unsigned long long)seconds);
@@ -232,7 +241,7 @@ static void pc_paint_confirmation(void){
 static void pc_paint_choices(void){
   int current=pc_current_choice(pc_row);
   XSetForeground(dpy,pc_gc,0x8be4c1);
-  XDrawString(dpy,pc_window,pc_gc,14,pc_row_y(0)-5,pc_labels[pc_row],(int)strlen(pc_labels[pc_row]));
+  XDrawString(dpy,pc_window,pc_gc,14,pc_row_y(0)-5,pc_label(pc_row),(int)strlen(pc_label(pc_row)));
   for(int i=0;i<pc_choice_count(pc_row);i++){
     int y=pc_row_y(i), height=pc_row_y(i+1)-y, middle=y+height/2+4;
     XSetForeground(dpy,pc_gc,i==pc_choice?0x293b44:0x1d2834);
@@ -260,7 +269,7 @@ static void pc_paint(void){
     XSetForeground(dpy,pc_gc,i==pc_row?0x293b44:0x1d2834);
     XFillRectangle(dpy,pc_window,pc_gc,10,y,pc_width>20?pc_width-20:0,height>1?height-1:0);
     XSetForeground(dpy,pc_gc,0xeff4f6);
-    XDrawString(dpy,pc_window,pc_gc,18,middle,pc_labels[i],(int)strlen(pc_labels[i]));
+    XDrawString(dpy,pc_window,pc_gc,18,middle,pc_label(i),(int)strlen(pc_label(i)));
     char value[64];
     pc_value(i,value,sizeof value);
     XSetForeground(dpy,pc_gc,pc_enabled(i)?0x8be4c1:0xa8b9c2);
@@ -275,9 +284,9 @@ static void pc_paint(void){
   }
   XSetForeground(dpy,pc_gc,0xa8b9c2);
   static const char keys[]="Enter / South opens a list   Esc / East closes settings";
-  static const char restart[]="TV resolution changes last for this session.";
+  char restart[64]; int restart_n=snprintf(restart,sizeof restart,"%s changes last for this session.",pc_label(PC_TV));
   XDrawString(dpy,pc_window,pc_gc,14,pc_row_y(PC_ROWS)+14,keys,sizeof keys-1);
-  XDrawString(dpy,pc_window,pc_gc,14,pc_row_y(PC_ROWS+1)+14,restart,sizeof restart-1);
+  XDrawString(dpy,pc_window,pc_gc,14,pc_row_y(PC_ROWS+1)+14,restart,restart_n);
   XFlush(dpy);
 }
 
@@ -401,8 +410,13 @@ static void pc_toggle(void){
     XFlush(dpy);
     return;
   }
-  pc_window=XCreateSimpleWindow(dpy,win,0,0,1,1,1,0x8be4c1,0x121a26);
+  pc_window=XCreateSimpleWindow(dpy,pc_own_window()?DefaultRootWindow(dpy):win,0,0,1,1,1,0x8be4c1,0x121a26);
   if(!pc_window) return;
+  if(pc_own_window()){
+    XSetWindowAttributes own={.override_redirect=True};
+    XChangeWindowAttributes(dpy,pc_window,CWOverrideRedirect,&own);
+    XSetTransientForHint(dpy,pc_window,win);
+  }
   pc_gc=XCreateGC(dpy,pc_window,0,NULL);
   if(!pc_gc){ XDestroyWindow(dpy,pc_window); pc_window=0; return; }
   pc_cursor=XCreateFontCursor(dpy,XC_left_ptr);

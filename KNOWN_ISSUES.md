@@ -1,4 +1,10 @@
-# Known issues — v0.2.1
+# Known issues — v0.2.2
+
+## Open in v0.2.2
+
+- **Small freezes the first time you see an area** ([#55](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/55)): shorter than before, not gone. Loading a level can still hold one picture for 1 to 3 seconds.
+- **Sound** ([#36](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/36)): the fixes of v0.2.2 are not yet confirmed by the reporters.
+- **A game that reads its data from your NUP** cannot be opened by an older Liftoff. Extract the files in GAME FILES before you go back to one. Compressed NUPs and RecompLauncher's own setup always extract the files.
 
 ## Open in v0.2.0
 
@@ -17,7 +23,7 @@
 - **A flash when the second player gets a camera after a cutscene** with DLSS was addressed (the upscaler's history restarts on a camera cut) but is not confirmed on the reporter's PC.
 - **Heavy co-op scenes can fall below 60 FPS on fast CPUs** (about 5,900 draws and 15 to 18 ms of translation per frame measured on a 7800X3D with an RTX 5080). The translation thread, not the GPU, is the limit. A profile (`profile=1`) of such a scene would help.
 - The title screen no longer offers to recompile the game code by itself; **Tools** can still do it.
-- LAN co-op is experimental ([docs/NATIVE_LAN.md](docs/NATIVE_LAN.md)). Liftoff's **LAN CO-OP** page only links the two PCs (host or join, the other PC's IPv4 address, a key): the synchronised loading and cutscenes, the lobby discovery and the Smooth profile are in the command-line LAN launcher (`tools/native_lan`). RecompLauncher and Quiver start the game without LAN.
+- **LAN co-op is experimental** ([docs/NATIVE_LAN.md](docs/NATIVE_LAN.md)). v0.2.2's lobby and frame-rate changes were tested between a Windows PC and a Steam Deck with scripted players, not yet in a complete game between two people. The Smooth profile stays in the command-line LAN launcher (`tools/native_lan`).
 
 Earlier open issues of v0.1.7 below still apply unless marked fixed.
 

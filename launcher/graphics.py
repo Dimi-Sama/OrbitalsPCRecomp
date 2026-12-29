@@ -14,7 +14,9 @@ ORIGINAL = "Original"
 GUS = "Orbitals/Saved/Config/Switch2/GameUserSettings.ini"
 ENGINE = "Orbitals/Saved/Config/Switch2/Engine.ini"
 RENDER_SCALE = {"960x540": "50", "1280x720": "66.6667", "1600x900": "83.3333"}
-RENDER_MODES = ("TV", "Portable", *RENDER_SCALE)
+# Handheld mode with a smaller 3D: F10's 540p, 720p and 900p (runtime key scene_resolution), which count from handheld's own 83 %. Its 1080p is "Portable" itself
+HANDHELD_SCENE = {"Portable 800x450": 540, "Portable 1067x600": 720, "Portable 1333x750": 900}
+RENDER_MODES = ("TV", "Portable", *HANDHELD_SCENE, *RENDER_SCALE)
 TV_RESOLUTIONS_BY_ASPECT = {
     "16:9": {"1080p (console)": 0, "1440p": 1440, "1620p": 1620, "1800p": 1800, "2160p (4K)": 2160},
     "16:10": {"1280×800": "1280x800", "1920×1200": "1920x1200", "2560×1600": "2560x1600"},
@@ -22,6 +24,7 @@ TV_RESOLUTIONS_BY_ASPECT = {
     "32:9": {"3840×1080 (32:9)": "3840x1080", "5120×1440 (32:9)": "5120x1440"},
 }
 TV_RESOLUTIONS = {label: value for choices in TV_RESOLUTIONS_BY_ASPECT.values() for label, value in choices.items()}
+HANDHELD_RESOLUTIONS = {"1080p (console)": 0, "1280×800 (Steam Deck)": "1280x800"}   # the final picture in handheld mode (runtime key handheld_resolution)
 
 
 def tv_aspect_ratio(resolution):
@@ -44,7 +47,8 @@ PRESET_MODE = {"High": "TV", "Low": "Portable", "Performance": "1280x720"}   # t
 PRESETS = {"High": {}, "Low": {}, "Performance": {}}
 PRESET_NOTES = {
     "High": "High: the game's own rendering, 3D at 1920×1080 (2 × 960×1080 in co-op). Recommended.",
-    "Low": "Low: 3D at 1600×900 (2 × 800×900 in co-op), the game's own handheld resolution; HUD and final picture stay 1080p. "
+    "Low": "Low: 3D at 1600×900 (2 × 800×900 in co-op), the game's own handheld resolution; HUD and final picture stay 1080p "
+           "unless Handheld resolution is changed. "
            "Helps slower GPUs; no change on a GPU that is already fast enough.",
     "Performance": "Performance: 3D at 1280×720 (2 × 640×720 in co-op); HUD and final picture stay at the output size. "
                    "Same effects as High, fewer pixels: faster on handhelds and smaller GPUs. The picture is softer than High.",
@@ -64,7 +68,10 @@ FPS_WARNINGS = {
 }
 MODE_NOTES = {
     "TV": "TV 3D resolution: the game renders its 3D at 1920×1080 (2 × 960×1080 in co-op).",
-    "Portable": "Handheld 3D resolution: the game renders its 3D at 1600×900 (2 × 800×900 in co-op), then the picture at 1080p.",
+    "Portable": "Handheld 3D resolution: the game renders its 3D at 1600×900 (2 × 800×900 in co-op), then the picture at 1080p. "
+                "Handheld resolution lowers both.",
+    **{mode: f"Handheld mode with the 3D at about {mode.split()[1].replace('x', '×')}: {height * 16 // 9}×{height} in the game's F10 menu, which counts from "
+             "the TV size. Handheld resolution 1280×800 lowers it further." for mode, height in HANDHELD_SCENE.items()},
     **{size: f"{size.replace('x', '×')} scene resolution with the TV profile. The HUD follows TV resolution." for size in RENDER_SCALE},
 }
 # Output sizes are the physical window/swapchain dimensions.
@@ -113,6 +120,11 @@ def effective_mode(preset, mode):
     return PRESET_MODE.get(preset, mode)
 
 
+def handheld(mode):
+    """Whether a 3D resolution runs the game in handheld mode (docked=0), where Handheld resolution applies."""
+    return mode == "Portable" or mode in HANDHELD_SCENE
+
+
 def launch_changes(settings):
     """(scalability groups, Orbitals.ini keys, overlay files {relative path: text}) of a session"""
     sg, ini = {}, {}
@@ -127,4 +139,6 @@ def launch_changes(settings):
     mode = effective_mode(settings.get("preset", "High"), settings.get("mode", "Portable"))
     if mode in RENDER_SCALE:
         files[ENGINE] = f"[SystemSettings]\nr.SecondaryScreenPercentage.GameViewport={RENDER_SCALE[mode]}\n"
+    if mode in HANDHELD_SCENE:
+        ini["scene_resolution"] = HANDHELD_SCENE[mode]
     return sg, ini, files

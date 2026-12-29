@@ -36,7 +36,7 @@ RT = os.path.join(HERE, 'runtime')
 DEFAULT_CHUNK = 30000
 DEFAULT_OPT = '2'
 RUNTIME_SRC = ['plat', 'mem', 'kernel', 'ipc', 'svc_core', 'audio', 'svc_hid', 'svc_fs', 'svc_vi', 'nvdrv', 'svc_ns2', 'sm86', 'gpu', 'gpu_engines',
-               'gpu_3d', 'loader', 'main', 'nvn_hook', 'nvn_glue', 'orbitals_settings', 'orbitals_input', 'orbitals_buttons']
+               'gpu_3d', 'loader', 'main', 'nvn_hook', 'nvn_glue', 'orbitals_settings', 'orbitals_input', 'orbitals_buttons', 'orbitals_prompts']
 # portable compilers next to us: tcc\, the GCC package (gcc\), w64devkit
 CC_DIRS = [os.path.join(HERE, *d) for d in (('tcc',), ('tools', 'tcc'), ('gcc', 'bin'), ('gcc', 'Library', 'bin'),
                                              ('w64devkit', 'bin'))]
@@ -378,8 +378,7 @@ def module_cflags(cc, opt, target_win, extra_flags=()):
     # Clang through the kit's zig: caps on LLVM's time in very large functions, the same code out (Longshot's ir_unit_flags, #62).
     # -6 % compile time on the generated code; FPS on the scripted route unchanged
     if is_zig(cc):
-        if target_win:
-            flags.append('-g0')  # omit CodeView records from the generated game objects
+        flags.append('-g0')  # omit debug records from the generated game objects
         # The SLP vectorizer took a quarter of the optimizer's time on the generated code, whose vector code is already explicit
         flags.append('-fno-slp-vectorize')
         flags += ['-mllvm', '-rotation-max-header-size=0', '-mllvm', '-cgpp-huge-func=1000', '-mllvm', '-grow-region-complexity-budget=1000']
@@ -469,6 +468,20 @@ def bundled_hints_path(main_build_id_hex):
     return os.path.join(BUNDLED_HINTS, 'main-%s.hints' % main_build_id_hex)
 
 
+# ---- The high layout (#85): some PCs (Windows 11 26H2) give a program nothing below 2 GB, where the game is usually compiled to run ----
+# SWR_CODE_LAYOUT=high compiles it for 0x80000000. Everything kept in files (hints, discovered functions, a module's inputs) holds the
+# addresses of the usual layout, so that they serve both. nxloader.py itself is part of the module contract and stays as it is.
+LOW_CODE, HIGH_CODE = nxloader.CODE_BASE, 0x80000000
+
+
+def code_shift():
+    return nxloader.CODE_BASE - LOW_CODE
+
+
+def shifted(entries):
+    return [entry + code_shift() for entry in entries]
+
+
 def bundled_hints(mods):
     """The kit's list for the executable in mods (nothing when the kit has none for that build)."""
     for m in mods:
@@ -536,16 +549,16 @@ def prepare_analysis(recorded, mods, cache_path, say):
     if found is None:
         t0 = time.time()
         say('Looking for functions the analysis misses...')
-        prog = DiscoveryProgram(mods, recorded)
+        prog = DiscoveryProgram(mods, shifted(recorded))
         prog.analyze(say)
-        found = discover_entries(prog, mods)
+        found = [entry - code_shift() for entry in discover_entries(prog, mods)]
         write_discovered(cache_path, key, found)
         say('Discovered functions: %d (%.0fs)' % (len(found), time.time() - t0))
     else:
         say('Discovered functions: %d (cached)' % len(found))
     hints = sorted(set(recorded) | set(found))
     if prog is not None:
-        prog.restart(hints)
+        prog.restart(shifted(hints))
     return hints, prog
 
 
@@ -580,7 +593,7 @@ def write_discovered(path, key, entries):
 
 def generation_environment():
     flags = [name for name in ('SWR_A64_NO_INLINE_SIMD', 'SWR_NO_BUILTIN_PATCHES', 'SWR_NO_HOST_ROUTINES', 'SWR_NO_FUSED_FLAGS') if os.environ.get(name)]
-    return {'generation_flags': flags} if flags else {}
+    return ({'generation_flags': flags} if flags else {}) | ({'code_base': nxloader.CODE_BASE} if code_shift() else {})
 
 
 def generation_inputs(source, title, chunk, interp_only, hints, romfs=None):
@@ -660,6 +673,8 @@ def module_compiler_environment(cc, opt, target_win, flags, compiler):
 def compatible_inputs(saved, expected):
     """Whether a module built from `saved` still serves where `expected` would be built now: equal inputs, or the same ones with or without
     the faster Clang (fast_clang), whose key can't be made again once it is absent or changed. The module was verified with it."""
+    if 'code_base' not in expected:   # a module of the high layout runs on every PC, the usual one only where Windows gives its addresses
+        saved = {name: value for name, value in saved.items() if name != 'code_base'}
     if saved == expected:
         return True
     was, now = saved.get('compiler'), expected['compiler']
@@ -698,7 +713,8 @@ def installed_objects(cache, target_win, game, compiler):
         return None, None
     saved = module_build.read_manifest(Path(cache).parent.parent / ('Orbitals_code.dll' if target_win else 'Orbitals_code.so'))
     key = reusable_objects(saved, cache) if saved else None
-    if (not key or saved['inputs'].get('game') != game or saved['inputs']['options'].get('target') != ('win64' if target_win else 'linux')
+    if (not key or saved['inputs'].get('code_base', LOW_CODE) != nxloader.CODE_BASE
+            or saved['inputs'].get('game') != game or saved['inputs']['options'].get('target') != ('win64' if target_win else 'linux')
             or saved['inputs']['compiler'].get('driver_sha256') != compiler.get('driver_sha256')):
         return None, None
     return key, saved['inputs']['hints']
@@ -986,6 +1002,15 @@ def release_id():
     return _re.sub(r'[^\w.\- ]', '', rid)[:80]
 
 
+def app_icon(cc, out):
+    """the icon as an object to link, with the windres beside the compiler; without one Windows shows its default icon"""
+    cc = os.path.abspath(shutil.which(cc) or cc)   # windres runs in runtime/ and hands the compiler's path to cmd.exe
+    head, name = os.path.split(cc)
+    windres = shutil.which(os.path.join(head, re.sub(r'(?i)(gcc|g\+\+|cc)(\.exe)?$', 'windres', name))) or shutil.which('windres')
+    if not windres or not os.path.isfile(os.path.join(HERE, 'launcher', 'assets', 'orbitals.ico')): return False
+    return not subprocess.run([windres, '--preprocessor=' + cc, '--preprocessor-arg=-E', '--preprocessor-arg=-xc-header', 'app_icon.rc', os.path.abspath(out)], cwd=RT).returncode
+
+
 def build_runtime(cc, out, target_win, backend, say, opt='2'):
     if is_tcc(cc):
         # bcn, SPIRV-Cross and OpenH264 are C++
@@ -1061,7 +1086,10 @@ def build_runtime(cc, out, target_win, backend, say, opt='2'):
     else:
         cmd += ['-lpthread', '-ldl', '-lm', '-rdynamic']
         if backend == 'x11': cmd += ['-lX11', '-lGL']
+    icon = out + '.icon.o'
+    if target_win and backend == 'win32' and app_icon(cc, icon): cmd += [icon]
     err = run_cc(cmd, cc)
+    if os.path.isfile(icon): os.remove(icon)
     if err: raise SystemExit('Runtime build failed:\n' + err[-4000:])
 
 
@@ -1180,6 +1208,8 @@ def main():
     ap.add_argument('-q', '--quiet', action='store_true')
     a = ap.parse_args()
     a.jobs = compile_jobs(a.jobs)
+    if os.environ.get('SWR_CODE_LAYOUT') == 'high':
+        nxloader.CODE_BASE = HIGH_CODE
     say = (lambda m: None) if a.quiet else (lambda m: print(m, flush=True))
     target_win = a.target == 'win64' or (a.target == 'auto' and sys.platform.startswith('win'))
     backend = a.backend if a.backend != 'auto' else ('win32' if target_win else 'x11')
@@ -1260,7 +1290,7 @@ def main():
         hints, prog = prepare_analysis(hints, mods, base + '.discovered', say)
     inputs = generation_inputs(a.input, title, a.chunk, a.interp_only, hints, romfs)
     if prog is None:
-        prog = codegen.Program(mods, hints)
+        prog = codegen.Program(mods, shifted(hints))
     if a.interp_only:
         prog.funcs = {}; prog.extra_entries = set()
     else:

@@ -44,7 +44,8 @@ check='import sys, tkinter; assert sys.version_info >= (3, 12); tkinter.Tcl()'
 if [[ "${1:-}" == "--prepare" ]] ||
    [[ "${1:-}" == "--play" && ( "${RECOMPLAUNCHER:-}" != 1 || -n "${RECOMPLAUNCHER_VERSION:-}" ) ]]; then
   headless=1
-  check='import sys; assert sys.version_info >= (3, 12)'
+  # LAN co-op opens its lobby in a window: that needs Tk
+  [[ " $* " == *" --lan "* ]] || check='import sys; assert sys.version_info >= (3, 12)'
 fi
 
 py=""

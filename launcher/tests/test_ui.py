@@ -26,6 +26,7 @@ PAGES = ("Home", "Saves", "Graphics", "Controls", "Settings", "Files", "Tools")
 
 
 HOVERED = rows.Row.hovered
+UPDATE_RESULT = Launcher.update_result
 
 
 class LauncherWindow(unittest.TestCase):
@@ -118,6 +119,14 @@ class LauncherWindowTest(LauncherWindow):
         self.build(native)
 
 
+    def test_panel_choices_of_a_session_that_ended_with_liftoff_are_there(self):
+        profiles = core.Profiles(self.root / "local")
+        run = profiles.directory / "runs" / "20261227-160000"
+        run.mkdir(parents=True)
+        (run / "orbitals-pc-settings.ini").write_text("[Settings]\nvolume=65\n", encoding="ascii")
+        os.utime(profiles.path, (0, 0))
+        self.assertEqual(self.window().profiles.settings["volume"], 65)
+
     def test_title_entries_are_enabled_again_after_any_job(self):
         app = self.window()
         done = []
@@ -129,6 +138,30 @@ class LauncherWindowTest(LauncherWindow):
         go_on.set()
         self.until(lambda: done)
         self.assertTrue(self.title(app).entries[0].enabled, "PLAY after it")
+
+    def test_play_says_what_it_waits_for(self):
+        app = self.window()
+        checked, started = threading.Event(), threading.Event()
+        self.addCleanup(started.set); self.addCleanup(checked.set)
+
+        def launch(game, profiles, *, notify):
+            notify("Checking game files…")
+            checked.wait(20)
+            notify("Starting Orbitals…")
+            started.wait(20)
+            raise core.LauncherError("no game in this test")
+
+        with patch.object(ui, "launch", side_effect=launch), patch.object(ui, "game_supported", return_value=True), \
+                patch.object(ui, "shader_preparation", return_value={"validated": 1}), patch.object(app, "old_game", return_value=False), \
+                patch.object(dialogs, "error") as error:
+            app.play()
+            self.assertEqual(app.page_state.get(), "Checking game files…")
+            self.spin(0.3)
+            self.assertEqual(app.page_state.get(), "Checking game files…")
+            checked.set()
+            self.until(lambda: app.page_state.get() == "Starting Orbitals…")
+            started.set()
+            self.until(lambda: error.called)
 
     def controllers(self, app, *names):
         """As if these were connected, also for the watch that asks every second."""
@@ -191,6 +224,24 @@ class LauncherWindowTest(LauncherWindow):
         self.assertEqual(app.card().title, "Shaders are not prepared")
         app.skip_shaders()
         self.assertIsNone(app.card())
+
+    def test_another_channel_forgets_the_offered_update(self):
+        app = self.window()
+        app.set_channel("beta")
+        app.show_update({"latest": "v9.0.0-beta.1", "newer": True, "url": "https://github.com/x", "notes": "", "assets": {}}, None, True)
+        self.assertEqual(app.card().title, "Version v9.0.0-beta.1 is available")
+        app.set_channel("stable")
+        self.assertIsNone(app.update_info)
+        self.assertEqual((app.channel(), app.profiles.data["update_channel"]), ("stable", "stable"))
+        late = []
+        with (patch.object(app, "post", late.append), patch.object(app, "show_update") as show,
+              patch.object(ui, "check_update", return_value={"latest": "v9.0.0-beta.1"}) as check):
+            app.profiles.update(update_channel="beta")
+            UPDATE_RESULT(app)
+            self.assertEqual(check.call_args.kwargs, {"channel": "beta"})
+            app.profiles.update(update_channel="stable")   # changed while GitHub was answering
+            late[0]()
+            show.assert_not_called()
 
     def test_the_title_screen_never_pushes_a_recompilation(self):
         app = self.window()
@@ -508,8 +559,21 @@ class LauncherWindowTest(LauncherWindow):
         aspect.take("32:9")
         self.assertEqual(resolution.get(), "3840×1080 (32:9)")
 
+        handheld = self.row(app, "Handheld resolution")
+        self.assertFalse(handheld.on)
         self.row(app, "Preset").take("Low")
         self.assertFalse(aspect.on)
+        self.assertFalse(resolution.on)
+        self.assertTrue(handheld.on)
+        self.assertEqual(handheld.get(), "1080p (console)")
+        handheld.take("1280×800 (Steam Deck)")
+        app.flush()
+        self.assertEqual(app.profiles.settings["handheld_resolution"], "1280×800 (Steam Deck)")
+        self.assertEqual(app.profiles.settings["tv_resolution"], "3840×1080 (32:9)")
+        scene = self.row(app, "Internal 3D resolution")
+        scene.take("Portable 1067x600")   # as F10 saves its 720p: still handheld mode
+        self.assertEqual(scene.get(), "Portable 1067x600")
+        self.assertTrue(handheld.on)
         self.assertFalse(resolution.on)
 
     def test_a_preset_and_the_rows_under_it(self):

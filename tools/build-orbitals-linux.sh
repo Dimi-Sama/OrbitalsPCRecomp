@@ -55,6 +55,11 @@ runtime="$repo/bin/runtime_linux_x11"
 if [[ -x "$runtime" ]] && "$python" -B switchrecomp.py --check-runtime "$runtime"; then
     echo '[3/5] Using the Linux runtime included in the archive'
 else
+    if ! command -v gcc >/dev/null; then   # Clang compiles the game's code only; the source archive has no runtime (#48)
+        echo 'This folder has no usable Linux runtime, and building one needs GCC, even with Clang selected.' >&2
+        echo 'Download the Linux archive or the AppImage from the Releases page, not "Source code": the runtime is included.' >&2
+        exit 2
+    fi
     echo '[3/5] Building the Vulkan layer and Linux runtime'
     "$python" -B tools/build_nvn.py --linux --jobs "$jobs"
     "$python" -B switchrecomp.py --build-runtime --target linux --backend x11 --cc gcc

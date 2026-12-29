@@ -4,6 +4,7 @@ on:
   push:
     branches: [dev, main, "release/**"]
   pull_request:
+  workflow_call:   # beta.yml: no beta without these
 
 permissions:
   contents: read

@@ -232,7 +232,7 @@ def create_report(fields, include, profiles, game=None, run=None, *, selected_sa
         source = profiles.settings
         files["config/settings.json"] = json_bytes({
             key: source.get(key) for key in ("gfx_preset", "mode", "display", "size", "upscale", "vsync", "volume", "keyboard", "fps",
-                                             "tv_resolution", "stretch_wide", "button_layout", "wb_gpu",
+                                             "tv_resolution", "handheld_resolution", "stretch_wide", "button_layout", "wb_gpu",
                                              "sync_target_fence", "completion_wake", "fps_unlocked",
                                              "wb_base_device", "precise_fma", "no_dcc", "pass_barrier_every")
         })

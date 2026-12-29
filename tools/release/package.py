@@ -63,6 +63,13 @@ def platform_files(files, programs, binaries):
     return result
 
 
+def with_list(files, version):
+    """The kit plus kit-files.json, the list launcher/kit_update.py updates a folder from."""
+    names = {path: sha(data) for path, _, data in sorted(files)}
+    text = json.dumps({'version': version, 'files': names}, ensure_ascii=False, indent=0) + '\n'
+    return files + [('kit-files.json', 0o644, text.encode('utf-8'))]
+
+
 def source_files(ref):
     """(path, mode, bytes) of the public tree, as git archive would write them"""
     data = git('archive', '--format=tar', ref)
@@ -143,12 +150,14 @@ def main():
             if os.path.isfile(lic): extra.append(('bin/SDL3-LICENSE.txt', 0o644, open(lic, 'rb').read()))
         extra += own_modules(a.upscalers, ('liftoff_dlss.dll',))
         files = platform_files(src, ['Orbitals-Launcher.bat'], ['Orbitals.exe', 'Orbitals_code.dll']) + extra
+        files = with_list(files, a.version)
         audit('the Windows kit', files)
         nm = f'OrbitalsPCRecomp-{a.version}-windows-x64.zip'; outs.append(write_zip(nm, files)); record(nm, files)
     if a.linux_runtime:
         files = platform_files(src, ['AppRun', 'Orbitals-Launcher.sh', 'OrbitalsPCRecomp-x86_64.AppImage'], ['Orbitals', 'Orbitals_code.so'])
         files.append(('bin/runtime_linux_x11', 0o755, open(a.linux_runtime, 'rb').read()))
         files += own_modules(a.upscalers, ('liftoff_dlss.so', 'libliftoff_fg.so'))
+        files = with_list(files, a.version)
         audit('the Linux kit', files)
         nm = f'OrbitalsPCRecomp-{a.version}-linux-x64.tar.gz'; outs.append(write_tgz(nm, files)); record(nm, files)
     json.dump(manifest, open(os.path.join(a.out, 'MANIFEST.json'), 'w'), indent=1)

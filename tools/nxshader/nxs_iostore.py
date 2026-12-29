@@ -373,14 +373,26 @@ def write_chunks(toc, toc_size, ucas, ucas_size, folder, max_bytes):
     return report
 
 
-def extract(toc_path, ucas_path, out, max_bytes):
+class Within:
+    """a .ucas that is stored as it is inside a larger file (the player's NUP)"""
+
+    def __init__(self, stream, start):
+        self.stream, self.start = stream, start
+        stream.seek(start)
+
+    def seek(self, offset): self.stream.seek(self.start + offset)
+
+    def read(self, size): return self.stream.read(size)
+
+
+def extract(toc_path, ucas_path, out, max_bytes, within=None):
     def fail(error):
         # OSError text names the path; report its kind only.
         if isinstance(error, Rejected): emit('extract_error', category=error.category, reason=str(error))
         else: emit('extract_error', category='io', reason=type(error).__name__)
         return 1
     try:
-        if not toc_path.lower().endswith('.utoc') or not ucas_path.lower().endswith('.ucas'):
+        if not toc_path.lower().endswith('.utoc') or not (within or ucas_path.lower().endswith('.ucas')):
             raise Rejected('expected a .utoc and a .ucas file')
         if not (os.path.isfile(toc_path) and os.path.isfile(ucas_path)):
             raise Rejected('not a readable file')
@@ -395,8 +407,12 @@ def extract(toc_path, ucas_path, out, max_bytes):
     try:
         staging = tempfile.mkdtemp(prefix='.nxs_extract-', dir=parent)
         with open(toc_path, 'rb') as toc, open(ucas_path, 'rb') as ucas:
-            report = write_chunks(toc, os.fstat(toc.fileno()).st_size, ucas, os.fstat(ucas.fileno()).st_size,
-                                  staging, max_bytes)
+            size = os.fstat(ucas.fileno()).st_size
+            if within:
+                start, length = within
+                if start + length > size: raise Malformed('the .ucas lies outside the archive')
+                ucas, size = Within(ucas, start), length
+            report = write_chunks(toc, os.fstat(toc.fileno()).st_size, ucas, size, staging, max_bytes)
         # Rename rather than replace any output that appeared meanwhile.
         C.retry_shared_file(lambda: os.rename(staging, out))
         staging = None
@@ -589,12 +605,13 @@ def main(argv=None):
     s.add_argument('ucas')
     s.add_argument('out')
     s.add_argument('--max-bytes', type=byte_limit, default=MAX_TOTAL, help='limit on the total chunk bytes')
+    s.add_argument('--within', type=int, nargs=2, metavar=('OFFSET', 'SIZE'), help='the .ucas is this part of the file UCAS')
     s = sub.add_parser('payloads', help='verify an extraction and report its shader library layout')
     s.add_argument('folder')
     a = p.parse_args(argv)
     if a.command == 'inventory': return inventory(a.toc)
     if a.command == 'coverage': return coverage(a.dir_a, a.dir_b)
-    if a.command == 'extract': return extract(a.toc, a.ucas, a.out, a.max_bytes)
+    if a.command == 'extract': return extract(a.toc, a.ucas, a.out, a.max_bytes, a.within)
     return payloads(a.folder)
 
 

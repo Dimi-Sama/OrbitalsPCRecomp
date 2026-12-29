@@ -263,42 +263,72 @@ typedef struct query_pool {
     _Atomic uint32_t in_use;
     _Atomic uint8_t busy[NQ];
     uint32_t next_slot;
+    uint8_t ready[NQ];   // replay thread: reset and not used since
     struct query_pool *next;
 } query_pool;
 typedef struct { query_pool *pool; uint32_t slot; } query_ref;
 static query_pool *g_query_pools;
 static uint64_t g_vis_acc;
 typedef struct { int kind; query_ref query; uint64_t addr; } qpost;   // kind 0 add a result, 1 reset, 2 report into addr
-static void q_post_run(void *arg) {
-    qpost *p = arg;
-    if (p->kind == 0) {
-        uint64_t v = 0;
-        query_ref query = p->query;
-        if (vkGetQueryPoolResults(g_vk.dev, query.pool->handle, query.slot, 1, sizeof v, &v, sizeof v, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) g_vis_acc += v;
-        atomic_store(&query.pool->busy[query.slot], 0);
-        atomic_fetch_sub(&query.pool->in_use, 1);
-    } else if (p->kind == 1) g_vis_acc = 0;
-    else {
-        // diagnostics: NXRT_VK_QUERY_ALL_VISIBLE=<s> reports every query as visible from <s> seconds of guest time on (occlusion
-        // culling off for the game; it renders much more), NXRT_VK_QUERY_STATS=1 logs every 250 ms the reports written and how many were 0
-        static int stats = -1, all_vis_logged; static uint64_t n_rep, n_zero, t_last, all_vis_at = UINT64_MAX;
-        if (stats < 0) { const char *e = getenv("NXRT_VK_QUERY_ALL_VISIBLE"); if (e && *e) all_vis_at = strtoull(e, NULL, 10) * 1000000000ull;
-                         e = getenv("NXRT_VK_QUERY_STATS"); stats = e && *e == '1'; }
-        uint64_t now = guest_ns(); int all_vis = now >= all_vis_at;
-        if (all_vis && !all_vis_logged) { all_vis_logged = 1; VKLOG("occlusion queries: every report says visible from now on (NXRT_VK_QUERY_ALL_VISIBLE)"); }
-        if (stats) { n_rep++; n_zero += g_vis_acc == 0;
-                     if (now - t_last >= 250000000ull) { VKLOG("occlusion queries: %llu reports, %llu of them 0", (unsigned long long)n_rep, (unsigned long long)n_zero); n_rep = n_zero = 0; t_last = now; } }
-        uint64_t rec[2] = {all_vis && g_vis_acc == 0 ? 4096 : g_vis_acc, nvn_timestamp_from_ns(now)};
-        dm_guest_write_prepare((void *)(uintptr_t)p->addr, sizeof rec);
-        memcpy((void *)(uintptr_t)p->addr, rec, sizeof rec);
+// The query work of one submission, in order. A frame of Orbitals can have 7,500 queries, so their results are read in groups and nothing is allocated per query.
+typedef struct { uint32_t n, cap; qpost *e; uint64_t *v; } qlist;
+static _Atomic(qlist *) g_ql_free[8];
+static qlist *g_ql; static uint64_t g_ql_seq;   // replay thread: the list of the recording g_ql_seq
+static void q_list_free(qlist *l) { if (l) { free(l->e); free(l->v); free(l); } }
+static void q_report(uint64_t addr) {
+    // diagnostics: NXRT_VK_QUERY_ALL_VISIBLE=<s> reports every query as visible from <s> seconds of guest time on (occlusion
+    // culling off for the game; it renders much more), NXRT_VK_QUERY_STATS=1 logs every 250 ms the reports written and how many were 0
+    static int stats = -1, all_vis_logged; static uint64_t n_rep, n_zero, t_last, all_vis_at = UINT64_MAX;
+    if (stats < 0) { const char *e = getenv("NXRT_VK_QUERY_ALL_VISIBLE"); if (e && *e) all_vis_at = strtoull(e, NULL, 10) * 1000000000ull;
+                     e = getenv("NXRT_VK_QUERY_STATS"); stats = e && *e == '1'; }
+    uint64_t now = guest_ns(); int all_vis = now >= all_vis_at;
+    if (all_vis && !all_vis_logged) { all_vis_logged = 1; VKLOG("occlusion queries: every report says visible from now on (NXRT_VK_QUERY_ALL_VISIBLE)"); }
+    if (stats) { n_rep++; n_zero += g_vis_acc == 0;
+                 if (now - t_last >= 250000000ull) { VKLOG("occlusion queries: %llu reports, %llu of them 0", (unsigned long long)n_rep, (unsigned long long)n_zero); n_rep = n_zero = 0; t_last = now; } }
+    uint64_t rec[2] = {all_vis && g_vis_acc == 0 ? 4096 : g_vis_acc, nvn_timestamp_from_ns(now)};
+    dm_guest_write_prepare((void *)(uintptr_t)addr, sizeof rec);
+    memcpy((void *)(uintptr_t)addr, rec, sizeof rec);
+}
+static void q_list_run(void *arg) {
+    qlist *l = arg; uint32_t nv = 0;
+    for (uint32_t i = 0; i < l->n;) {   // all results first, neighbouring slots of a pool in one call
+        if (l->e[i].kind) { i++; continue; }
+        query_ref q = l->e[i].query; uint32_t n = 1, end = i + 1;
+        for (uint32_t j = end; j < l->n; j++) if (!l->e[j].kind) { if (l->e[j].query.pool != q.pool || l->e[j].query.slot != q.slot + n) break; n++; end = j + 1; }
+        uint64_t *v = l->v + nv;
+        if (vkGetQueryPoolResults(g_vk.dev, q.pool->handle, q.slot, n, n * sizeof *v, v, sizeof *v, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+            for (uint32_t k = 0; k < n; k++) if (vkGetQueryPoolResults(g_vk.dev, q.pool->handle, q.slot + k, 1, sizeof *v, v + k, sizeof *v, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) v[k] = 0;   // a missing result adds nothing
+        for (uint32_t k = 0; k < n; k++) atomic_store(&q.pool->busy[q.slot + k], 0);
+        atomic_fetch_sub(&q.pool->in_use, n);
+        nv += n; i = end;
     }
-    free(p);
+    nv = 0;
+    for (uint32_t i = 0; i < l->n; i++) {
+        const qpost *p = &l->e[i];
+        if (p->kind == 0) g_vis_acc += l->v[nv++];
+        else if (p->kind == 1) g_vis_acc = 0;
+        else q_report(p->addr);
+    }
+    for (int i = 0; i < 8; i++) { qlist *none = NULL; if (atomic_compare_exchange_strong(&g_ql_free[i], &none, l)) return; }
+    q_list_free(l);
 }
 static void q_post(int kind, query_ref query, uint64_t addr) {
-    qpost *p = malloc(sizeof *p);
-    if (!p) nxrt_die("Vulkan could not allocate an occlusion query result");
-    *p = (qpost){kind, query, addr};
-    vks_post_fn(q_post_run, p);
+    uint64_t seq = vks_recording_seq_here(); int first = !g_ql || !seq || g_ql_seq != seq;
+    if (first) {
+        qlist *l = NULL; for (int i = 0; i < 8 && !l; i++) l = atomic_exchange(&g_ql_free[i], NULL);
+        if (!l && !(l = calloc(1, sizeof *l))) nxrt_die("Vulkan could not allocate an occlusion query result");
+        l->n = 0; g_ql = l; g_ql_seq = seq;
+    }
+    qlist *l = g_ql;
+    if (l->n == l->cap) {
+        uint32_t cap = l->cap ? l->cap * 2 : 1024; qpost *e = realloc(l->e, cap * sizeof *e); if (e) l->e = e;
+        uint64_t *v = realloc(l->v, cap * sizeof *v); if (v) l->v = v;
+        if (!e || !v) nxrt_die("Vulkan could not allocate an occlusion query result");
+        l->cap = cap;
+    }
+    l->e[l->n++] = (qpost){kind, query, addr};
+    // Posted with its first entry, so it runs before every effect posted after that. Outside a recording it runs at once
+    if (first) { if (!seq) g_ql = NULL; vks_post_fn(q_list_run, l); }
 }
 
 static query_pool *q_pool_create(void) {
@@ -330,7 +360,11 @@ static query_ref q_alloc(void) {
     pool->next_slot = (slot + 1) % NQ;
     atomic_fetch_add(&pool->in_use, 1);
     atomic_store(&pool->busy[slot], 1);
-    vkResetQueryPool(g_vk.dev, pool->handle, slot, 1);
+    if (!pool->ready[slot]) {   // the free slots after it too
+        uint32_t n = 1; while (n < 64 && slot + n < NQ && !pool->ready[slot + n] && !atomic_load(&pool->busy[slot + n])) n++;
+        vkResetQueryPool(g_vk.dev, pool->handle, slot, n); memset(pool->ready + slot, 1, n);
+    }
+    pool->ready[slot] = 0;
     return (query_ref){pool, slot};
 }
 
@@ -1532,7 +1566,7 @@ static void ds_begin(VkCommandBuffer cb) {   // a draw's state goes into cb: wha
     uint64_t seq = vks_take_seq();
     if (g_ds.cb != cb || g_ds.seq != seq) { g_ds.cb = cb; g_ds.seq = seq; ds_forget(); g_ds.on = vkc_int("dyn_dedupe", 1); }
 }
-static inline int ds_same(VkCommandBuffer cb, int slot, void *have, const void *want, size_t n) {   // 1: already set to this in cb (ds_begin first); else records it as set
+static inline __attribute__((always_inline)) int ds_same(VkCommandBuffer cb, int slot, void *have, const void *want, size_t n) {   // 1: already set to this in cb (ds_begin first); else records it as set. Inlined: n is a constant, so the comparison becomes a few instructions
     (void)cb;
     if (g_ds.on && (g_ds.valid >> slot & 1) && !memcmp(have, want, n)) { g_n_ds_skip++; return 1; }
     g_n_ds_set++;
@@ -1633,9 +1667,94 @@ static vkf_row *fl_draw(const p_draw *dw, const p_draw_idx *di) {
     else { r->a[0] = (uint32_t)di->count; r->a[1] = (uint32_t)di->instances; r->a[3] = (uint32_t)di->base_vertex; r->a[4] = (uint32_t)di->base_instance; }
     return r;
 }
+// ---------- Draws like the one before (NXRT_VK_DRAW_REUSE=0: every draw from scratch) ----------
+// Many draws differ from the one before only in the data they read. Unreal's occlusion boxes even only in the address of their vertex buffer: reset the counter, bind, draw,
+// report, 7,470 of the 10,366 draws of a frame in Orbitals' episode 6. walk() clears `same` at every record that is not one of those four, and `state` at every one that changes
+// more than buffers and textures. With `same` set, all but the vertex buffers is still bound in this command buffer and pass. With `state` set, the shaders, the
+// pipeline, the dynamic state and the vertex input are still right.
+static struct { int same, state; const void *s; VkCommandBuffer cb; uint64_t seq; p_draw_idx di; const vks_shader *sh[5]; VkPipelineLayout layout; VkViewport vp; VkPrimitiveTopology topo;
+                int prim, expand, use_zero; uint32_t used, tw, th; } g_last;
+_Static_assert(OP_COUNT_ <= 64, "one bit per record");
+#define SAME_DRAW_OPS (1ull << OP_RESET_COUNTER | 1ull << OP_BIND_VBUF1 | 1ull << OP_DRAW_IDX | 1ull << OP_REPORT_COUNTER)
+#define SAME_STATE_OPS (1ull << OP_BIND_VBUF | 1ull << OP_BIND_UBO | 1ull << OP_BIND_UBO_SMALL | 1ull << OP_BIND_SSBO | 1ull << OP_BIND_TEX | 1ull << OP_BIND_TEX1 | 1ull << OP_BIND_SAMP)
+static int reuse_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("NXRT_VK_DRAW_REUSE"); v = !e || atoi(e); } return v; }   // not vkc_int: its table of 64 names is full
+static int last_holds(void) { return P.open && !g_rt_unbound && g_last.s == (const void *)S && g_last.cb == vks_cb() && g_last.seq == vks_take_seq(); }
+static void query_begin(VkCommandBuffer cb) {
+    if (!S->vis_on || P.query.pool) return;
+    P.query = q_alloc();
+    vkCmdBeginQuery(cb, P.query.pool->handle, P.query.slot, 0);
+    g_st.queries++;
+}
+static int draw_same(const p_draw_idx *di) {
+    if (!g_last.same || S->render_skip || !last_holds() || memcmp(di, &g_last.di, sizeof *di)) return 0;
+    bind_vertex_buffers(g_last.cb, g_last.used, g_last.use_zero);
+    query_begin(g_last.cb);
+    vkCmdDrawIndexed(g_last.cb, (uint32_t)di->count, (uint32_t)(di->instances > 0 ? di->instances : 1), 0, di->base_vertex, (uint32_t)di->base_instance);
+    g_st.draws++;
+    if (g_rh_on) rh_note((uint32_t)g_last.vp.width, (uint32_t)fabsf(g_last.vp.height), g_last.tw, g_last.th);
+    return 1;
+}
+// A draw's pipeline key from the binding state S and the targets T: the fragment shader's variant (sh[1] is replaced by it) and what is not dynamic here. The blend
+// state a draw sets dynamically comes out with it. Used by draw() with the open pass and by ahead_scan() with the targets a later draw will have
+static inline __attribute__((always_inline)) void draw_key(const typeof(P) *T, const vks_shader *sh[5], VkPrimitiveTopology topo, vkp_gkey *k, int *fsv_out, int *atest_out, int *logic_out,
+                                                           VkBool32 ben[8], VkColorBlendEquationEXT beq[8], VkColorComponentFlags wm[8]) {
+    // M6 phase B: target 0 blending with output 1 as its second source takes the dual-source variant (nvn_mtl.m pso_reads_src1 / fs_dual), an alpha function other than
+    // ALWAYS the alpha test variant (nvn_mtl.m atest_key: no test when colour 0 goes to an integer target), with the function and reference as push constants (at_bind)
+    int fsv = 0, atest = 0;
+    if (sh[1] && T->ncolor && T->cv[0] && (S->chmask.mask & 0xf) && (S->color.blend_en & 1) && (sh[1]->out_mask & 2) && g_vk.f10.dualSrcBlend) {
+        blend_st b0 = vkp_adv_blend(S->blend[0]);
+        if (vkp_blend_is_src1(b0.src_rgb) || vkp_blend_is_src1(b0.dst_rgb) || vkp_blend_is_src1(b0.src_a) || vkp_blend_is_src1(b0.dst_a)) fsv |= VKSH_FS_DUAL;
+    }
+    if (sh[1] && S->color.alpha_func && S->color.alpha_func != NVN_ALPHA_FUNC_ALWAYS && (sh[1]->out_mask & 1) && !(T->ncolor && T->cv[0] && fmt_int_kind(T->cf[0]))) fsv |= VKSH_FS_ALPHA;
+    if (sh[1]) for (int i = 0; i < T->ncolor && i < 8; i++)   // a float colour into an integer target: the variant writes its bits as integers (vkspv_int_outputs)
+        if (T->cv[i] && (sh[1]->out_mask >> i & 1) && sh[1]->out_ct[i] == VKS_CT_FLOAT) {
+            int kind = fmt_int_kind(T->cf[i]);
+            if (kind) fsv |= VKSH_FS_INT | (kind == 1 ? 1 << (8 + i) : 1 << (16 + i));
+        }
+    if (fsv) { sh[1] = vksh_fs_variant(sh[1], fsv); atest = sh[1]->alpha; }
+    if (g_id_on && sh[1]) sh[1] = vksh_id_variant(sh[1]);
+    // pipeline: what is not dynamic here
+    memset(k, 0, sizeof *k);
+    for (int s = 0; s < 5; s++) k->sh[s] = sh[s];
+    k->ncolor = (uint8_t)T->ncolor; for (int i = 0; i < T->ncolor; i++) k->cfmt[i] = T->cv[i] ? (uint32_t)T->cf[i] : 0;
+    k->dfmt = T->dv ? (uint32_t)T->df : 0; k->has_depth = (uint8_t)T->hd; k->has_stencil = (uint8_t)T->hs; k->samples = T->samples;
+    k->topo_class = g_vkp_dyn.topo_unrestricted ? VKP_TOPO_ANY : (uint8_t)vkp_topology_class(topo);
+    k->depth_m1 = !g_depth_zero;
+    const vks_shader *fs = sh[1];
+    for (int i = 0; i < T->ncolor; i++) {
+        uint32_t m = (S->chmask.mask >> (4 * i)) & 0xf;
+        if (!T->cv[i] || !fs || !(fs->out_mask >> i & 1)) m = 0;   // an output the shader does not write: Maxwell leaves the target as it was (nvn_mtl.m pso_desc)
+        blend_st bl = vkp_adv_blend(S->blend[i]);
+        int en = m && (S->color.blend_en >> i & 1) && (fmt_features(T->cf[i], 0) & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT);
+        if (en && (vkp_blend_is_src1(bl.src_rgb) || vkp_blend_is_src1(bl.dst_rgb) || vkp_blend_is_src1(bl.src_a) || vkp_blend_is_src1(bl.dst_a))) {
+            if (i == 0 && fs && fs->dual) { static int n; if (!n++) VKLOG("dual-source blending: shader %s's output 1 is target 0's second source", fs->key); }
+            else {   // an unwritten second source counts as zero, as nvn_mtl.m blend_zero_src1
+                RED_ONCE(54, "dual-source blending (shader %s, target %d): the second source counts as zero (%s)", fs ? fs->key : "-", i, !fs || !(fs->out_mask & 2) ? "the shader does not write output 1" :
+                         !g_vk.f10.dualSrcBlend ? "the device has no dual-source blending" : i ? "only target 0 blends with a second source" : "no dual-source variant");
+                bl.src_rgb = vkp_blend_zero_src1(bl.src_rgb); bl.dst_rgb = vkp_blend_zero_src1(bl.dst_rgb); bl.src_a = vkp_blend_zero_src1(bl.src_a); bl.dst_a = vkp_blend_zero_src1(bl.dst_a);
+            }
+        }
+        if (m && fs && fs->out_ct[i] == VKS_CT_FLOAT && fmt_int_kind(T->cf[i])) RED_ONCE(55, "shader %s writes float colour %d into an integer target (nvn_mtl.m fs_uint): the values are undefined", fs->key, i);
+        ben[i] = en; wm[i] = m;
+        beq[i] = (VkColorBlendEquationEXT){vkp_blend_factor(bl.src_rgb), vkp_blend_factor(bl.dst_rgb), vkp_blend_op(bl.eq_rgb), vkp_blend_factor(bl.src_a), vkp_blend_factor(bl.dst_a), vkp_blend_op(bl.eq_a)};
+        k->att[i] = (vkp_att){(uint8_t)(g_vkp_dyn.blend_enable ? 0 : en), (uint8_t)(g_vkp_dyn.blend_eq ? 0 : beq[i].srcColorBlendFactor), (uint8_t)(g_vkp_dyn.blend_eq ? 0 : beq[i].dstColorBlendFactor),
+                             (uint8_t)(g_vkp_dyn.blend_eq ? 0 : beq[i].srcAlphaBlendFactor), (uint8_t)(g_vkp_dyn.blend_eq ? 0 : beq[i].dstAlphaBlendFactor),
+                             (uint8_t)(g_vkp_dyn.blend_eq ? 0 : beq[i].colorBlendOp), (uint8_t)(g_vkp_dyn.blend_eq ? 0 : beq[i].alphaBlendOp), (uint8_t)(g_vkp_dyn.write_mask ? 0 : m)};
+    }
+    const int logic = S->color.logic_op != NVN_LOGIC_OP_COPY && g_vk.f10.logicOp;
+    if ((fsv & VKSH_FS_ALPHA) && atest) { static int n; if (!n++) VKLOG("alpha test: function %u, reference %g (shader %s's alpha test variant)", S->color.alpha_func, S->alpha_ref, fs->key); }
+    if (!g_vkp_dyn.logic_op_enable) k->logic_en = (uint8_t)logic;
+    if (!g_vkp_dyn.logic_op) k->logic_op = (uint8_t)(logic ? vkp_logic_op(S->color.logic_op) : VK_LOGIC_OP_COPY);
+    if (!g_vkp_dyn.a2c) k->a2c = S->ms.a2c != 0;
+    if (!g_vkp_dyn.polygon_mode) k->poly = (uint8_t)S->poly.mode;
+    if (!g_vkp_dyn.depth_clamp) k->depth_clamp = S->depth_clamp != 0 && g_vk.f10.depthClamp;
+    *fsv_out = fsv; *atest_out = atest; *logic_out = logic;
+}
 static void draw(const p_draw *dw, const p_draw_idx *di) {
+    int state = g_last.state; g_last.same = g_last.state = 0;
     vkf_row *fr = fl_draw(dw, di);
     if (S->render_skip) { g_st.draws_skipped++; if (fr) fr->flags |= FL_RC_SKIP; return; }
+    if (di && !di->ind && di->count > 0) vkm_use_ahead(di->ibuf, (uint64_t)di->count * (di->itype == NVN_INDEX_TYPE_UNSIGNED_BYTE ? 1 : di->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? 2 : 4));
     int prim = dw ? dw->prim : di->prim, expand;
     int mesh = dw && prim == DM_PRIM_MESH_TASKS;
     if (mesh && vkc_int("no_mesh", 0)) return;
@@ -1647,14 +1766,18 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
         if (fr) { fr->mdi_cnt = cnt; if (!rd) fr->flags |= FL_MDI_UNREADABLE; }
         if (rd && (uint32_t)mdi_i >= cnt) { if (fr) fr->flags |= FL_MDI_CUT; return; }
         RED_ONCE(52, "an indirect-count multi-draw: its count is read from guest memory at replay (a count the GPU writes in the same submission is missed)"); }
-    VkPrimitiveTopology topo = vkp_topology(prim, &expand);
+    VkPrimitiveTopology topo; const vks_shader *sh[5] = {0}; VkPipelineLayout layout; VkViewport vp; VkCommandBuffer cb; uint32_t used, tw, th; int use_zero, rep = 1;
+    if (state && !fr && !ind && !mdi && !mesh && prim == g_last.prim && !g_nubk && !g_pd && !g_gt_on && last_holds()) {
+        cb = g_last.cb; memcpy(sh, g_last.sh, sizeof sh); layout = g_last.layout; vp = g_last.vp; topo = g_last.topo; expand = g_last.expand;
+        used = g_last.used; use_zero = g_last.use_zero; tw = g_last.tw; th = g_last.th; goto data;
+    }
+    topo = vkp_topology(prim, &expand);
     if (expand == VKP_EXPAND_UNSUPPORTED || expand == VKP_EXPAND_LINE_LOOP) {
         static int n; if (n++ < 4) VKRED("primitive type %d is not drawn", prim);
         if (fr) { fr->flags |= FL_UNSUPPORTED_PRIMITIVE; fr->primitive = (uint32_t)prim; }
         g_st.draws_skipped++; return;
     }
     if (S->poly.cull == NVN_FACE_FRONT_AND_BACK && !S->rast_discard) return;
-    const vks_shader *sh[5] = {0};
     for (int s = 0; s < 5; s++) if (S->bst[s]) sh[s] = prog_stage(S->bst[s], s);
     if (fr && (vkc_hidden(fr->vs) || vkc_hidden(fr->ps))) { fr->flags |= FL_HIDDEN; return; }
     if (!fr && vkc_any_hidden() && (vkc_hidden(vkf_key(sh[0] ? sh[0]->key : NULL)) || vkc_hidden(vkf_key(sh[1] ? sh[1]->key : NULL)))) return;
@@ -1681,9 +1804,9 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
         if (end) { PASS_END(); g_ubk_ends++; }
     }
     if (!P.open && !pass_begin()) { if (fr) fr->flags |= FL_MISSING_TARGET; g_st.skip_no_target++; g_st.draws_skipped++; return; }
-    uint32_t tw = P.any ? P.w : (uint32_t)(S->vp[0][0] + S->vp[0][2]), th = P.any ? P.h : (uint32_t)(S->vp[0][1] + S->vp[0][3]);
+    tw = P.any ? P.w : (uint32_t)(S->vp[0][0] + S->vp[0][2]); th = P.any ? P.h : (uint32_t)(S->vp[0][1] + S->vp[0][3]);
     VkRect2D sc; if (!scissor_rect(tw, th, &sc)) { if (!S->rast_discard) return; sc = (VkRect2D){{0, 0}, {tw, th}}; }
-    VkViewport vp = S->has_vp ? (VkViewport){S->vp[0][0], S->vp[0][1], S->vp[0][2], S->vp[0][3], S->dr[0], S->dr[1]} : (VkViewport){0, 0, (float)tw, (float)th, S->dr[0], S->dr[1]};
+    vp = S->has_vp ? (VkViewport){S->vp[0][0], S->vp[0][1], S->vp[0][2], S->vp[0][3], S->dr[0], S->dr[1]} : (VkViewport){0, 0, (float)tw, (float)th, S->dr[0], S->dr[1]};
     if (vp.width <= 0 || vp.height == 0) return;
     int flip = !g_origin_ll;
     { uint32_t sw; memcpy(&sw, S->vp_sw[0], 4);
@@ -1694,61 +1817,11 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
     if (upscale_mode() >= UPSCALE_FSR && P.di && P.hd) upscale_note_camera(sh[0], vp, P.di);
     if (upscale_mode() >= UPSCALE_FSR && P.di && P.hd) upscale_jitter_viewport(&vp, P.di);
     vp.minDepth = vp.minDepth < 0 ? 0 : vp.minDepth > 1 ? 1 : vp.minDepth; vp.maxDepth = vp.maxDepth < 0 ? 0 : vp.maxDepth > 1 ? 1 : vp.maxDepth;
-    VkCommandBuffer cb = vks_cb();
-    // M6 phase B: target 0 blending with output 1 as its second source takes the dual-source variant (nvn_mtl.m pso_reads_src1 / fs_dual), an alpha function other than
-    // ALWAYS the alpha test variant (nvn_mtl.m atest_key: no test when colour 0 goes to an integer target), with the function and reference as push constants (at_bind)
-    int fsv = 0, atest = 0;
-    if (sh[1] && P.ncolor && P.cv[0] && (S->chmask.mask & 0xf) && (S->color.blend_en & 1) && (sh[1]->out_mask & 2) && g_vk.f10.dualSrcBlend) {
-        blend_st b0 = vkp_adv_blend(S->blend[0]);
-        if (vkp_blend_is_src1(b0.src_rgb) || vkp_blend_is_src1(b0.dst_rgb) || vkp_blend_is_src1(b0.src_a) || vkp_blend_is_src1(b0.dst_a)) fsv |= VKSH_FS_DUAL;
-    }
-    if (sh[1] && S->color.alpha_func && S->color.alpha_func != NVN_ALPHA_FUNC_ALWAYS && (sh[1]->out_mask & 1) && !(P.ncolor && P.cv[0] && fmt_int_kind(P.cf[0]))) fsv |= VKSH_FS_ALPHA;
-    if (sh[1]) for (int i = 0; i < P.ncolor && i < 8; i++)   // a float colour into an integer target: the variant writes its bits as integers (vkspv_int_outputs)
-        if (P.cv[i] && (sh[1]->out_mask >> i & 1) && sh[1]->out_ct[i] == VKS_CT_FLOAT) {
-            int kind = fmt_int_kind(P.cf[i]);
-            if (kind) fsv |= VKSH_FS_INT | (kind == 1 ? 1 << (8 + i) : 1 << (16 + i));
-        }
-    if (fsv) { sh[1] = vksh_fs_variant(sh[1], fsv); atest = sh[1]->alpha; }
-    if (g_id_on && sh[1]) sh[1] = vksh_id_variant(sh[1]);
-    // pipeline: what is not dynamic here
-    vkp_gkey k; memset(&k, 0, sizeof k);
-    for (int s = 0; s < 5; s++) k.sh[s] = sh[s];
-    k.ncolor = (uint8_t)P.ncolor; for (int i = 0; i < P.ncolor; i++) k.cfmt[i] = P.cv[i] ? (uint32_t)P.cf[i] : 0;
-    k.dfmt = P.dv ? (uint32_t)P.df : 0; k.has_depth = (uint8_t)P.hd; k.has_stencil = (uint8_t)P.hs; k.samples = P.samples;
-    k.topo_class = g_vkp_dyn.topo_unrestricted ? VKP_TOPO_ANY : (uint8_t)vkp_topology_class(topo);
-    k.depth_m1 = !g_depth_zero;
-    VkBool32 ben[8]; VkColorBlendEquationEXT beq[8]; VkColorComponentFlags wm[8];
+    cb = vks_cb();
+    int fsv, atest, logic; vkp_gkey k; VkBool32 ben[8]; VkColorBlendEquationEXT beq[8]; VkColorComponentFlags wm[8];
+    draw_key(&P, sh, topo, &k, &fsv, &atest, &logic, ben, beq, wm);
     const vks_shader *fs = sh[1];
-    for (int i = 0; i < P.ncolor; i++) {
-        uint32_t m = (S->chmask.mask >> (4 * i)) & 0xf;
-        if (!P.cv[i] || !fs || !(fs->out_mask >> i & 1)) m = 0;   // an output the shader does not write: Maxwell leaves the target as it was (nvn_mtl.m pso_desc)
-        blend_st bl = vkp_adv_blend(S->blend[i]);
-        int en = m && (S->color.blend_en >> i & 1) && (fmt_features(P.cf[i], 0) & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT);
-        if (en && (vkp_blend_is_src1(bl.src_rgb) || vkp_blend_is_src1(bl.dst_rgb) || vkp_blend_is_src1(bl.src_a) || vkp_blend_is_src1(bl.dst_a))) {
-            if (i == 0 && fs && fs->dual) { static int n; if (!n++) VKLOG("dual-source blending: shader %s's output 1 is target 0's second source", fs->key); }
-            else {   // an unwritten second source counts as zero, as nvn_mtl.m blend_zero_src1
-                RED_ONCE(54, "dual-source blending (shader %s, target %d): the second source counts as zero (%s)", fs ? fs->key : "-", i, !fs || !(fs->out_mask & 2) ? "the shader does not write output 1" :
-                         !g_vk.f10.dualSrcBlend ? "the device has no dual-source blending" : i ? "only target 0 blends with a second source" : "no dual-source variant");
-                bl.src_rgb = vkp_blend_zero_src1(bl.src_rgb); bl.dst_rgb = vkp_blend_zero_src1(bl.dst_rgb); bl.src_a = vkp_blend_zero_src1(bl.src_a); bl.dst_a = vkp_blend_zero_src1(bl.dst_a);
-            }
-        }
-        if (m && fs && fs->out_ct[i] == VKS_CT_FLOAT && fmt_int_kind(P.cf[i])) RED_ONCE(55, "shader %s writes float colour %d into an integer target (nvn_mtl.m fs_uint): the values are undefined", fs->key, i);
-        ben[i] = en; wm[i] = m;
-        beq[i] = (VkColorBlendEquationEXT){vkp_blend_factor(bl.src_rgb), vkp_blend_factor(bl.dst_rgb), vkp_blend_op(bl.eq_rgb), vkp_blend_factor(bl.src_a), vkp_blend_factor(bl.dst_a), vkp_blend_op(bl.eq_a)};
-        k.att[i] = (vkp_att){(uint8_t)(g_vkp_dyn.blend_enable ? 0 : en), (uint8_t)(g_vkp_dyn.blend_eq ? 0 : beq[i].srcColorBlendFactor), (uint8_t)(g_vkp_dyn.blend_eq ? 0 : beq[i].dstColorBlendFactor),
-                             (uint8_t)(g_vkp_dyn.blend_eq ? 0 : beq[i].srcAlphaBlendFactor), (uint8_t)(g_vkp_dyn.blend_eq ? 0 : beq[i].dstAlphaBlendFactor),
-                             (uint8_t)(g_vkp_dyn.blend_eq ? 0 : beq[i].colorBlendOp), (uint8_t)(g_vkp_dyn.blend_eq ? 0 : beq[i].alphaBlendOp), (uint8_t)(g_vkp_dyn.write_mask ? 0 : m)};
-    }
-    int logic = S->color.logic_op != NVN_LOGIC_OP_COPY && g_vk.f10.logicOp;
-    if ((fsv & VKSH_FS_ALPHA) && atest) { static int n; if (!n++) VKLOG("alpha test: function %u, reference %g (shader %s's alpha test variant)", S->color.alpha_func, S->alpha_ref, fs->key); }
-    if (!g_vkp_dyn.logic_op_enable) k.logic_en = (uint8_t)logic;
-    if (!g_vkp_dyn.logic_op) k.logic_op = (uint8_t)(logic ? vkp_logic_op(S->color.logic_op) : VK_LOGIC_OP_COPY);
-    if (!g_vkp_dyn.a2c) k.a2c = S->ms.a2c != 0;
-    if (!g_vkp_dyn.polygon_mode) k.poly = (uint8_t)S->poly.mode;
-    if (!g_vkp_dyn.depth_clamp) k.depth_clamp = S->depth_clamp != 0 && g_vk.f10.depthClamp;
-    uint32_t used; int use_zero;
     if (!mesh) set_vertex_input(cb, sh[0], &k, &used, &use_zero);
-    VkPipelineLayout layout;
     VkPipeline pipe = vkp_graphics(&k, &layout);
     if (!pipe) { if (fr) fr->flags |= FL_MISSING_PIPELINE; g_st.skip_no_pipeline++; g_st.draws_skipped++; return; }
     if (pipe != g_last_pipe) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); g_last_pipe = pipe;
@@ -1805,6 +1878,7 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
     if (g_vkp_dyn.a2c) DS_U(cb, DS_A2C, a2c, S->ms.a2c != 0, vkCmdSetAlphaToCoverageEnableEXT(cb, (VkBool32)v_));
     if (g_vkp_dyn.polygon_mode) DS_U(cb, DS_POLY, poly, vkp_polygon_mode(S->poly.mode), vkCmdSetPolygonModeEXT(cb, (VkPolygonMode)v_));
     if (g_vkp_dyn.depth_clamp) DS_U(cb, DS_DCLAMP, dclamp, S->depth_clamp != 0 && g_vk.f10.depthClamp, vkCmdSetDepthClampEnableEXT(cb, (VkBool32)v_));
+data:
     bind_vertex_buffers(cb, used, use_zero);
     // the draw's base instance for c0 + 0x644 (an indirect draw's from its record in guest memory)
     g_draw_binst = (uint32_t)(dw ? dw->base_instance : di->base_instance);
@@ -1890,11 +1964,7 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
             S->stream[st].stride, S->stream[st].divisor, (unsigned long long)S->vbuf[st].address, (unsigned long long)S->vbuf[st].size, sh[0]->in[i].ct, v0, hx); }
     }
     if (vkq_on()) vkq_close(cb);
-    if (S->vis_on && !P.query.pool) {
-        P.query = q_alloc();
-        vkCmdBeginQuery(cb, P.query.pool->handle, P.query.slot, 0);
-        g_st.queries++;
-    }
+    query_begin(cb);
     // the draw
     if (g_temporal_frames) {
         temporal_capture_camera(sh[0], sh[1], vp);
@@ -1916,7 +1986,6 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
     if (vkq_on() && fr && !vkq_resetting()) vkq_begin(cb, fr->vs, fr->ps, dw ? (uint32_t)dw->count : (uint32_t)di->count, di ? di->base_vertex : dw->first, di ? di->ibuf : 0, (uint32_t)P_index(), fr->rt, !P.query.pool);
     // NXRT_VK_REPEAT=<vertex shader key>:<n> (test, the GPU freeze): that shader's direct draws are recorded n times in a row, same state, so a fault that
     // depends on one draw comes n times sooner (the picture changes where they blend)
-    int rep = 1;
     { static char rk[17]; static int rn = -1; if (rn < 0) { const char *e = getenv("NXRT_VK_REPEAT"); rn = 0; if (e && strlen(e) > 17 && e[16] == ':') { memcpy(rk, e, 16); rk[16] = 0; rn = atoi(e + 17); } }
       if (rn > 1 && sh[0] && !strcmp(sh[0]->key, rk)) rep = rn; }
     // NXRT_VK_DRAWLOG=KEY[,KEY...] (test, up to 8 shader keys): the first draw whose vertex or pixel shader has one of these keys is logged with its instances,
@@ -1979,6 +2048,11 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
     if (fr) fr->flags |= FL_DRAWN;
     g_st.draws++;
     if (g_rh_on) rh_note((uint32_t)vp.width, (uint32_t)fabsf(vp.height), tw, th);
+    if (di && !ind && !mdi && !swrites && !fr && rep == 1 && di->count > 0 && expand != VKP_EXPAND_QUADS && g_nwb < 240 && !g_pd && !g_temporal_frames && g_vk.has.checkpoints < 2 && !vkq_on() && !g_dl_on
+        && upscale_mode() < UPSCALE_FSR && reuse_on()) {
+        g_last.s = S; g_last.cb = cb; g_last.seq = vks_take_seq(); g_last.di = *di; memcpy(g_last.sh, sh, sizeof sh); g_last.layout = layout; g_last.vp = vp; g_last.topo = topo; g_last.prim = prim;
+        g_last.expand = expand; g_last.used = used; g_last.use_zero = use_zero; g_last.tw = tw; g_last.th = th; g_last.same = g_last.state = 1;
+    }
     (void)swrites;
     if (g_nwb >= 240) PASS_END();   // the write-back list is nearly full: record the copies now
 }
@@ -2436,9 +2510,11 @@ static void state_op(uint32_t op, const void *a) {
         break; }
     case OP_BIND_VATTR: { const p_bind_vattr *b = a; if (b->n >= 0 && b->n <= NVN_MAX_VERTEX_ATTRIBS) { memcpy(S->attr, b->st, sizeof b->st[0] * (size_t)b->n); S->nattr = b->n; } break; }
     case OP_BIND_VSTREAM: { const p_bind_vstream *b = a; if (b->n >= 0 && b->n <= 16) { memcpy(S->stream, b->st, 8 * (size_t)b->n); S->nstream = b->n; } break; }
-    case OP_BIND_VBUF: case OP_BIND_VBUF1: { p_bind_vbuf tmp; const p_bind_vbuf *b = vbuf_rec(op, a, &tmp); if (b->first >= 0 && b->first + b->n <= 16) memcpy(&S->vbuf[b->first], b->r, sizeof *b->r * (size_t)b->n); break; }
+    case OP_BIND_VBUF: case OP_BIND_VBUF1: { p_bind_vbuf tmp; const p_bind_vbuf *b = vbuf_rec(op, a, &tmp); if (b->first >= 0 && b->first + b->n <= 16) { memcpy(&S->vbuf[b->first], b->r, sizeof *b->r * (size_t)b->n);
+        for (int i = 0; i < b->n; i++) vkm_use_ahead(b->r[i].address, b->r[i].size); } break; }
     case OP_BIND_UBO: case OP_BIND_UBO_SMALL: { p_bind_buf tmp; const p_bind_buf *b = bind_buf_rec(op, a, &tmp); if (b->stage >= 0 && b->stage < 6 && b->index >= 0 && b->index < 16) {
-        if (memcmp(&S->ubo[b->stage][b->index], b, sizeof *b)) { S->ubo[b->stage][b->index] = *b; g_bver[b->stage]++; } } break; }
+        if (memcmp(&S->ubo[b->stage][b->index], b, sizeof *b)) { S->ubo[b->stage][b->index] = *b; g_bver[b->stage]++;
+            vkm_use_ahead(b->addr, b->size > g_vk.props.limits.maxUniformBufferRange ? g_vk.props.limits.maxUniformBufferRange : b->size); } } break; }
     case OP_BIND_SSBO: { const p_bind_buf *b = a; if (b->stage >= 0 && b->stage < 6 && b->index >= 0 && b->index < 16) {
         if (memcmp(&S->ssbo[b->stage][b->index], b, sizeof *b)) { S->ssbo[b->stage][b->index] = *b; g_bver[b->stage]++; } } break; }
     case OP_BIND_TEX: case OP_BIND_TEX1: { p_bind_handles t1; const p_bind_handles *b = bind_rec(op, a, &t1);
@@ -2627,6 +2703,9 @@ static void bad_record(const uint8_t *p, op_hdr h, const char *why) {
 static int g_shader_wait_ms;
 static void shader_wait(const prog_t *pr, const uint8_t **scan);
 
+// Where the replay is, for ahead_scan: the record being replayed, its CALL depth, where each caller goes on, and the submission's lists after this one
+static struct { const uint8_t *p, *ret[9]; int depth, scanned; const uint64_t *rest; int nrest; } g_walk;
+void vkr_exec_rest(const uint64_t *handles, int n) { g_walk.rest = handles; g_walk.nrest = n; if (!handles) g_walk.scanned = 0; }
 static int walk(const uint8_t *p, int depth, uint64_t *budget, const uint8_t **scan) {
     for (;;) {
         op_hdr h; memcpy(&h, p, sizeof h);
@@ -2634,11 +2713,13 @@ static int walk(const uint8_t *p, int depth, uint64_t *budget, const uint8_t **s
         if (h.op >= OP_COUNT_ || h.size < 8 || (h.size & 7) || (h.op != OP_END && h.size > (64u << 20))) { bad_record(p, h, "a malformed record"); return -1; }
         const uint8_t *a = p + 8;
         g_st.records++;
+        if (h.op > OP_CALL && !(1ull << h.op & SAME_DRAW_OPS)) { g_last.same = 0; if (!(1ull << h.op & SAME_STATE_OPS)) g_last.state = 0; }
         switch (h.op) {
         case OP_END: return 0;
         case OP_BEGIN: break;
         case OP_JUMP: { const uint8_t *t; memcpy(&t, a, 8); if (!t) { bad_record(p, h, "a JUMP to 0"); return -1; } p = t; continue; }
         case OP_CALL: { uint64_t t; memcpy(&t, a, 8); if (depth >= 8 || !t) { bad_record(p, h, depth >= 8 ? "CALLs nested deeper than 8" : "a CALL of handle 0"); return -1; }
+            g_walk.ret[depth] = p + h.size;
             if (walk((const uint8_t *)(uintptr_t)t, depth + 1, budget, scan)) return -1; break; }
         case OP_BIND_PROGRAM:
             if (*scan) shader_wait(((const p_bind_program *)a)->prog, scan);
@@ -2656,9 +2737,9 @@ static int walk(const uint8_t *p, int depth, uint64_t *budget, const uint8_t **s
         case OP_SET_RT: set_rt((const p_set_rt *)a); maybe_split(); break;
         case OP_CLEAR_COLOR: clear_color((const p_clear_color *)a); break;
         case OP_CLEAR_DS: clear_ds((const p_clear_ds *)a); break;
-        case OP_DRAW: { rt_unbind_apply(); PH0(); p_draw t; draw(draw_rec(a, h.size, &t), NULL); PH1(PH_DRAW); break; }
-        case OP_DRAW_IDX: { rt_unbind_apply(); PH0(); p_draw_idx t; draw(NULL, draw_idx_rec(a, h.size, &t)); PH1(PH_DRAW); break; }
-        case OP_DISPATCH: { PH0(); dispatch((const p_dispatch *)a); PH1(PH_DISP); } maybe_split(); break;
+        case OP_DRAW: { g_walk.p = p; g_walk.depth = depth; rt_unbind_apply(); PH0(); p_draw t; draw(draw_rec(a, h.size, &t), NULL); PH1(PH_DRAW); break; }
+        case OP_DRAW_IDX: { g_walk.p = p; g_walk.depth = depth; rt_unbind_apply(); PH0(); p_draw_idx t; const p_draw_idx *di = draw_idx_rec(a, h.size, &t); if (!draw_same(di)) draw(NULL, di); PH1(PH_DRAW); break; }
+        case OP_DISPATCH: { g_walk.p = p; g_walk.depth = depth; PH0(); dispatch((const p_dispatch *)a); PH1(PH_DISP); } maybe_split(); break;
         case OP_BARRIER: PASS_END(); g_st.barriers++; g_game_barrier = 1; break;
         case OP_COPY_B2T: copy_b2t((const p_copy_b2t *)a); break;
         case OP_COPY_T2B: copy_t2b((const p_copy_b2t *)a); break;
@@ -2709,6 +2790,84 @@ static int prefetch_program(const prog_t *pr, char (*keys)[17], int cap) {
     }
     if (!pending) { known[slot].prog = pr; known[slot].serial = pr->serial; }
     return n;
+}
+
+// ---------- The pipelines the rest of a submission will need (vk_pipe.c, pipelines made ahead of a stall) ----------
+// Called at the first pipeline the replay lacks in a submission. Follows the binding state on a copy, without recording anything, and asks for the pipeline of every
+// draw and dispatch still to come. A guess that turns out wrong only makes a pipeline that is not used yet. A program whose code a copy in between writes is left
+// alone: its shader would be keyed from the old bytes
+static uint64_t g_ahead_scans, g_ahead_ns, g_ahead_max_ns, g_ahead_draws;
+typedef struct { typeof(P) t; int targets_ok, dirty; int nw; struct { uint64_t a, n; } w[256]; uint64_t budget; } ahead_st;
+static void ahead_targets(ahead_st *st) {   // pass_targets' formats, from the textures' descriptions: no image is made
+    typeof(P) *T = &st->t; memset(T, 0, sizeof *T); T->samples = 1;
+    for (int i = 0; i < S->nrt && i < 8; i++) if (S->has_ct[i]) {
+        const tex_t *t = &S->ct[i]; const vkf_info *fi = vkf_get(t->d.format); if (!fi || !(fi->feat & VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT)) continue;
+        T->cv[i] = (VkImageView)(uintptr_t)1; T->cf[i] = vkf_view_format(t->d.format, S->has_cview[i] && S->cview[i].set_format ? S->cview[i].format : t->d.format);
+        T->ncolor = i + 1; T->any = 1; T->samples = (uint8_t)(t->d.samples > 1 ? t->d.samples : 1);
+    }
+    if (S->has_dt) { const vkf_info *fi = vkf_get(S->dt.d.format);
+        if (fi && (fi->feat & VK_FORMAT_FEATURE_2_DEPTH_STENCIL_ATTACHMENT_BIT)) { VkImageAspectFlags a = vkf_aspect(fi->vk);
+            T->dv = (VkImageView)(uintptr_t)1; T->df = fi->vk; T->hd = (a & VK_IMAGE_ASPECT_DEPTH_BIT) != 0; T->hs = (a & VK_IMAGE_ASPECT_STENCIL_BIT) != 0; T->any = 1;
+            T->samples = (uint8_t)(S->dt.d.samples > 1 ? S->dt.d.samples : 1); } }
+    st->targets_ok = T->any || !(S->nrt || S->has_dt);
+}
+static void ahead_wrote(ahead_st *st, uint64_t a, uint64_t n) { if (st->nw < 256) { st->w[st->nw].a = a; st->w[st->nw++].n = n; } else st->budget = 0; }   // too many to follow: the scan ends
+static const vks_shader *ahead_stage(const ahead_st *st, const prog_t *p, int stage) {
+    if (!p || !p->serial) return NULL;
+    for (unsigned i = 0; i < p->nstage && i < 6; i++) for (int w = 0; w < st->nw; w++) { uint64_t c = (uint64_t)p->sd[i].data; if (c < st->w[w].a + st->w[w].n && st->w[w].a < c + (1u << 16)) return NULL; }
+    return prog_stage(p, stage);
+}
+static void ahead_draw(ahead_st *st, int prim) {
+    if (!st->targets_ok || (S->poly.cull == NVN_FACE_FRONT_AND_BACK && !S->rast_discard)) return;
+    int expand; VkPrimitiveTopology topo = vkp_topology(prim, &expand); if (expand == VKP_EXPAND_UNSUPPORTED || expand == VKP_EXPAND_LINE_LOOP) return;
+    const vks_shader *sh[5] = {0}; for (int s = 0; s < 5; s++) if (S->bst[s]) sh[s] = ahead_stage(st, S->bst[s], s);
+    if (sh[4] && sh[4]->mesh) sh[3] = sh[4] = NULL;
+    if (!sh[0]) return;
+    for (int s = 1; s < 5; s++) if (S->bst[s] && !sh[s] && s != 3 && s != 4 && !(s == 1 && S->rast_discard)) return;   // a shader that is not there yet
+    sh[0] = vin_shader(sh[0]); if (S->rast_discard) sh[1] = NULL;
+    int fsv, atest, logic, zero; uint32_t used; vkp_gkey k; VkBool32 ben[8]; VkColorBlendEquationEXT beq[8]; VkColorComponentFlags wm[8];
+    draw_key(&st->t, sh, topo, &k, &fsv, &atest, &logic, ben, beq, wm);
+    if (!g_vkp_dyn.vertex_input) set_vertex_input(VK_NULL_HANDLE, sh[0], &k, &used, &zero);
+    g_ahead_draws++; vkp_ahead_graphics(&k);
+}
+static int ahead_walk(ahead_st *st, const uint8_t *p, int depth) {
+    for (;;) {
+        op_hdr h; memcpy(&h, p, sizeof h);
+        if (!st->budget || !st->budget--) return -1;
+        if (h.op >= OP_COUNT_ || h.size < 8 || (h.size & 7) || (h.op != OP_END && h.size > (64u << 20))) return -1;
+        const uint8_t *a = p + 8;
+        switch (h.op) {
+        case OP_END: return 0;
+        case OP_JUMP: { const uint8_t *t; memcpy(&t, a, 8); if (!t) return -1; p = t; continue; }
+        case OP_CALL: { uint64_t t; memcpy(&t, a, 8); if (depth >= 8 || !t || ahead_walk(st, (const uint8_t *)(uintptr_t)t, depth + 1)) return -1; break; }
+        case OP_BIND_PROGRAM: case OP_BIND_STATE: case OP_BIND_VATTR: case OP_BIND_VSTREAM: case OP_RAST_DISCARD: case OP_DEPTH_CLAMP: state_op(h.op, a); st->dirty = ~0; break;
+        case OP_SET_RT: { const p_set_rt *r = (const p_set_rt *)a;
+            S->nrt = r->n > 8 ? 8 : r->n < 0 ? 0 : r->n; memset(S->has_ct, 0, sizeof S->has_ct);
+            for (int i = 0; i < S->nrt; i++) { const tex_t *t = snap(r->color[i]); if (t) { S->ct[i] = *t; S->has_ct[i] = 1; } S->cview[i] = r->cview[i]; S->has_cview[i] = r->has_cview[i]; }
+            const tex_t *d = snap(r->depth); S->has_dt = d != NULL; if (d) S->dt = *d;
+            ahead_targets(st); st->dirty = ~0; break; }
+        case OP_COPY_B2B: { uint64_t d, n; memcpy(&d, a + 8, 8); memcpy(&n, a + 16, 8); ahead_wrote(st, d, n); break; }
+        case OP_COPY_T2B: ahead_wrote(st, ((const p_copy_b2t *)a)->src, 64u << 20); break;
+        case OP_DRAW: case OP_DRAW_IDX: { int32_t prim; memcpy(&prim, a, 4); if (prim == DM_PRIM_MESH_TASKS || prim < 0 || prim > 30) break;   // the primitive is both records' first field
+            if (!(st->dirty >> prim & 1)) break;   // the same state and primitive as an earlier draw
+            st->dirty &= ~(1 << prim); ahead_draw(st, prim); break; }
+        case OP_DISPATCH: { const vks_shader *cs = S->cprog ? ahead_stage(st, S->cprog, VKS_CS) : NULL; if (cs) vkp_ahead_compute(cs); break; }
+        default: break;
+        }
+        p += h.size;
+    }
+}
+static void ahead_scan(void) {
+    if (g_walk.scanned || !g_walk.p || !S) return;
+    g_walk.scanned = 1;   // once a submission (vkr_exec_rest)
+    static rs copy; static ahead_st st; uint64_t t0 = now_ns();
+    rs *keep = S; copy = *S; S = &copy; memset(&st, 0, sizeof st); st.budget = 1u << 20; st.dirty = ~0; ahead_targets(&st);
+    op_hdr h; memcpy(&h, g_walk.p, sizeof h);
+    int bad = ahead_walk(&st, g_walk.p + h.size, g_walk.depth);
+    for (int d = g_walk.depth - 1; d >= 0 && !bad; d--) bad = ahead_walk(&st, g_walk.ret[d], d);
+    for (int i = 0; i < g_walk.nrest && !bad; i++) if (g_walk.rest[i]) bad = ahead_walk(&st, (const uint8_t *)(uintptr_t)g_walk.rest[i], 0);
+    S = keep;
+    uint64_t d = now_ns() - t0; g_ahead_scans++; g_ahead_ns += d; if (d > g_ahead_max_ns) g_ahead_max_ns = d;
 }
 
 static void shader_wait(const prog_t *pr, const uint8_t **scan) {
@@ -2797,7 +2956,7 @@ static void split_now_(void) {   // what is recorded so far goes to the GPU, rec
     { uint64_t c1[6] = {g_st.draws, g_st.dispatches, g_st.passes, g_st.copies, g_st.tex_copies, g_st.clears}; for (int i_ = 0; i_ < 6; i_++) g_sub.c0[i_] = c1[i_] - g_sub.c0[i_]; g_sub.wall = g_sub.wall ? now_ns() - g_sub.wall : 0; }
     subres *r = malloc(sizeof *r); *r = g_sub; memset(&g_sub, 0, sizeof g_sub); vks_post_fn(subres_done, r);
     vks_split();
-    P.valid = 0; P.open = 0; P.query = (query_ref){0}; g_last_pipe = VK_NULL_HANDLE; g_nwb = 0; ds_forget();
+    P.valid = 0; P.open = 0; P.query = (query_ref){0}; g_last.same = g_last.state = 0; g_last_pipe = VK_NULL_HANDLE; g_nwb = 0; ds_forget();
     sub_open_rest();
 }
 void vkr_sub_begin(void) {
@@ -2806,7 +2965,7 @@ void vkr_sub_begin(void) {
     g_split_t = now_ns(); g_split_ms = vkc_int("split_ms", 4);   // 4 ms: the GPU starts sooner on a long submission (co-op corridor 51.3 -> 53.0 FPS, p95 23.0 ms; 2 ms is no faster and worse at p95)
     memset(&g_sub, 0, sizeof g_sub); g_memo_sub++;   // the texture / sampler memo starts again with each submission
     vkm_wb_drop(g_wb, g_nwb);   // (none: the last submission's end wrote them back; a plan left over would hold the write-back ring)
-    P.valid = 0; P.open = 0; P.query = (query_ref){0}; g_last_pipe = VK_NULL_HANDLE; g_nwb = 0; g_nrtrb = 0; ds_forget();
+    P.valid = 0; P.open = 0; P.query = (query_ref){0}; g_last.same = g_last.state = 0; g_last_pipe = VK_NULL_HANDLE; g_nwb = 0; g_nrtrb = 0; ds_forget();
     if (!S) S = rs_get(0);
     g_rc_npend = 0; S->render_skip = 0;
     // the slot's reset is recorded (VUID-vkResetQueryPool-firstQuery-02741: a host reset may meet the slot's last use still running while loading floods the queue)
@@ -3012,6 +3171,9 @@ void vkr_frame(uint64_t frame) {
         a0 = g_ub_bind; a1 = g_ub_ovl; a2 = g_ub_full; a3 = g_ub_draws; a4 = g_ub_draws_ok; a5 = g_ub_word; }
     { uint64_t vkp_gpl_stats(uint64_t *, uint64_t *, uint64_t *); uint64_t gl, gf, gns, gp = vkp_gpl_stats(&gl, &gf, &gns);
       if (gl || gf) VKLOG("pipelines linked from parts so far: %llu (%llu made whole instead); %llu parts made, %.0f ms", (unsigned long long)gl, (unsigned long long)gf, (unsigned long long)gp, gns / 1e6); }
+    if (g_ahead_scans) { uint64_t aa, am, aw; vkp_ahead_stats(&aa, &am, &aw);
+        VKLOG("pipelines made ahead of a stall so far: %llu asked for by %llu look-aheads (%.1f ms, longest %.2f; %llu draws read), %llu made by the threads, %.0f ms waited for them", (unsigned long long)aa,
+              (unsigned long long)g_ahead_scans, g_ahead_ns / 1e6, g_ahead_max_ns / 1e6, (unsigned long long)g_ahead_draws, (unsigned long long)am, aw / 1e6); }
     if (s.plain_nocmp) VKLOG("plain samples given a sampler without comparison so far: %llu (plain_nocmp)", (unsigned long long)s.plain_nocmp);
     if (ps.prewarmed) VKLOG("pipelines made ahead by the prewarm up to frame %llu: %llu (%.1f ms on its threads)", (unsigned long long)frame, (unsigned long long)ps.prewarmed, ps.prewarm_ns / 1e6);
     if (ph_on()) { static uint64_t pp[PH_N], pt0, pn0, pu; uint64_t tn = PH_T(), nn = now_ns(); double tsc = pn0 && nn > pn0 ? (double)(tn - pt0) / (double)(nn - pn0) : 0; pt0 = tn; pn0 = nn;
@@ -3043,6 +3205,7 @@ void vkr_frame(uint64_t frame) {
 int vkr_init(void) {
     if (vksh_init() || vkpl_init()) return -1;
     const char *wait_ms = getenv("NXRT_SHADER_WAIT_MS");
+    g_vkp_miss = ahead_scan;
     g_shader_wait_ms = wait_ms && *wait_ms ? atoi(wait_ms) : getenv("SWR_NXS_LIVE") ? 15000 : 0;
     if (!nxs_rt_enabled()) g_shader_wait_ms = 0;
     VKLOG("shader translation wait: %d ms per batch", g_shader_wait_ms > 0 ? g_shader_wait_ms : 0);
@@ -3088,7 +3251,8 @@ void vkr_shutdown(void) {
         vkDestroyQueryPool(g_vk.dev, pool->handle, NULL);
         free(pool);
     }
-    g_vis_acc = 0;
+    for (int i = 0; i < 8; i++) q_list_free(atomic_exchange(&g_ql_free[i], NULL));
+    g_ql = NULL; g_vis_acc = 0;
     if (g_gtp) { vkDestroyQueryPool(g_vk.dev, g_gtp, NULL); g_gtp = VK_NULL_HANDLE; }
     if (g_tqp) vkDestroyQueryPool(g_vk.dev, g_tqp, NULL);
     g_tqp = VK_NULL_HANDLE;

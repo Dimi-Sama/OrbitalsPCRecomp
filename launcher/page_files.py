@@ -7,7 +7,7 @@ from pathlib import Path
 from tkinter import filedialog, ttk
 
 from .core import REPO, WINDOWS, game_release, game_source, outdated_release, setup_log, shader_preparation, source_lacks
-from . import dialogs, nup, paint
+from . import dialogs, nup, nup_direct, paint
 from .look import BG, BLUE, CYAN, INK, MUTED, PANEL, PEACH, RED, card, headline, label, px
 
 DISK_GIB = 5
@@ -17,6 +17,7 @@ SETUP_NAMES = (("Python and GCC", "g++, the Vulkan tools, .NET and SDL", "The Vu
                ("The build tools and your files, checked", "The links to your files", "The Vulkan layer and the runtime",
                 "Your copy's code, the longest", "The game's folder"))
 _NUP_SUMMARIES = {}
+_NUP_READING = {}
 
 
 def nup_summary(path):
@@ -33,6 +34,19 @@ def nup_summary(path):
         return None, f"Cannot read this NUP: {error}"
 
 
+def nup_reading(path):
+    """(what can be read from the NUP, bytes of the extracted game); (None, 0) if it cannot be read. Kept per file version."""
+    try:
+        stat = path.stat()
+        key = (str(path), stat.st_size, stat.st_mtime_ns)
+        if key not in _NUP_READING:
+            _NUP_READING.clear()
+            _NUP_READING[key] = nup_direct.survey(path)
+        return _NUP_READING[key]
+    except (OSError, nup.NupError):
+        return None, 0
+
+
 class FilesPage:
     def __init__(self, app):
         self.app, self.page, self.first = app, app.page, None
@@ -45,6 +59,7 @@ class FilesPage:
                 self.notice(app.notice)
             if app.game:
                 self.installed()
+                self.game_files()
                 self.shaders()
                 self.again()
             else:
@@ -145,6 +160,7 @@ class FilesPage:
                 self.text(body, "Liftoff verifies and extracts the base game into the installation folder.")
             if any(package.kind not in (nup.KIND_BASE, nup.KIND_UPDATE) for package in info.packages):
                 self.text(body, "DLC and other extra packages are skipped.", color=PEACH)
+            self.reading(body, source, busy)
         else:
             self.text(body, "Keep this folder in place: the installation links to it." if source else
                       "Choose a NUP containing the base game or the folder that holds exefs and romfs.")
@@ -156,7 +172,7 @@ class FilesPage:
         free = shutil.disk_usage(volume).free / 2**30
         body = self.step(2, "Installation folder", free >= DISK_GIB)
         self.text(body, str(destination), color=INK)
-        self.text(body, f"{free:.0f} GiB free. Allow space for the build and, with NUP, the extracted game.",
+        self.text(body, f"{free:.0f} GiB free. Allow space for the build and, unless it is read from the NUP, the extracted game.",
                   color=MUTED if free >= DISK_GIB else PEACH)
         self.buttons(body, ("Choose installation folder", self.choose_destination, False, not busy),
                      ("Use default", self.default_destination, False, not busy and app.install_target is not None))
@@ -183,6 +199,58 @@ class FilesPage:
         self.text(body, "Allow 20 to 60 minutes for recompilation. You can stop a NUP extraction before recompilation starts.")
         self.buttons(body, ("INSTALL", app.start_install, True, lacks == [] and not problem and not busy),
                      *((("Select an existing installation folder", app.locate, False, not busy),) if not app.game else ()), first=lacks == [])
+
+    def reading(self, body, source, busy):
+        """Extract the game, or read it from the NUP."""
+        direct, whole = nup_reading(source)
+        if direct is None or not direct.files:
+            self.app.install_direct.set(False)
+            if direct is not None:
+                self.text(body, "This NUP is compressed: its files are extracted.")
+            return
+        names = (f"Extract the files ({whole / 2**30:.1f} GiB)", f"Read from the NUP ({(whole - direct.bytes) / 2**30:.1f} GiB)")
+        row = tk.Frame(body, bg=body.cget("bg"))
+        row.pack(anchor="w", pady=(px(6), px(4)))
+        label(row, "Game files", bg=body.cget("bg"), color=INK).pack(side="left", padx=(0, px(10)))
+        choice = ttk.Combobox(row, values=names, width=34, state="disabled" if busy else "readonly")
+        choice.current(int(self.app.install_direct.get()))
+        choice.pack(side="left")
+
+        def select(index):
+            choice.current(index)
+            self.app.install_direct.set(bool(index))
+            return "break"
+
+        choice.bind("<<ComboboxSelected>>", lambda _: self.app.install_direct.set(bool(choice.current())))
+        choice.bind("<Left>", lambda _: select(0))
+        choice.bind("<Right>", lambda _: select(1))
+        choice.bind("<Up>", lambda _: dialogs.toward(choice, 0, -1, self.app.page) and "break")
+        choice.bind("<Down>", lambda _: dialogs.toward(choice, 0, 1, self.app.page) and "break")
+        self.text(body, "Extracted, the game does not need the NUP afterwards. Read from the NUP, it takes less room, but the file has to "
+                        "stay where it is. Liftoff tests its speed first.")
+
+    def game_files(self):
+        """Where the installed game reads its data, and the change between the two ways."""
+        app, game = self.app, self.app.game
+        idle = not (app.process or app.job)
+        try:
+            direct = nup_direct.read(game.romfs) if nup_direct.lacking(game.romfs) else None
+        except nup_direct.DirectError as error:
+            self.text(self.card("Game files", strip=RED), str(error), color=PEACH)
+            return
+        if direct:
+            found = nup_direct.same_archive(direct, direct.archive)
+            body = self.card("Game files", strip=BLUE if found else RED)
+            self.text(body, f"Read from your NUP, which saves {direct.bytes / 2**30:.1f} GiB. Keep this file:" if found else
+                      "The game reads its data from this NUP file, which is not there any more or was changed:", color=MUTED if found else PEACH)
+            self.text(body, str(direct.archive), color=INK)
+            self.buttons(body, ("The NUP is somewhere else", app.locate_nup, not found, idle),
+                         ("Extract the files", app.extract_from_nup, False, idle and found))
+        elif size := nup_direct.removable(game):
+            body = self.card("Game files")
+            self.text(body, f"The extracted game takes {size / 2**30:.1f} GiB that your NUP holds too. The game can read them from the NUP "
+                            "instead. Liftoff tests its speed first; you have to keep the file then.")
+            self.buttons(body, ("Read from my NUP", app.use_nup, False, idle))
 
     def nup_contents(self, body, info):
         """The game, publisher and one line per package, read from the archive's metadata."""

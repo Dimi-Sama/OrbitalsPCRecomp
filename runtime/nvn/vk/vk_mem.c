@@ -11,6 +11,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 
 void dm_guest_write_prepare(void *addr, size_t len);   // host/crash.c: unprotect before the host writes guest memory
 
@@ -35,11 +38,15 @@ typedef struct {
     uint32_t *hot_at;             // per page: the submission that copied it (a 4 MB pool bound by a thousand draws was 16 GB of copies a frame)
     uint8_t *committed;           // per page: seen committed and readable once (pool_sync asks VirtualQuery only for pages not known yet)
     _Atomic uint8_t *gpu_pending;   // per page: GPU writes recorded whose bytes have not reached guest memory yet (the device copy is the newer one)
+    uint8_t *gst;                 // per page: GST_WRITTEN, GST_SHADOW
+    uint32_t *sent;               // per page: up_order's mark at its last copy to the device
     uint32_t **shadow;            // lazily allocated chunks of SHADOW_PAGES pages, indexed by pool-relative page
     uint64_t hot_n, cursor;       // vkm_sync_all's position
     uint64_t up_b, up_never, up_hot;   // bytes uploaded since the last report: all, of pages never copied, of hot pages
     uint32_t nvn_flags;           // the game's NVNmemoryPoolFlags (vkm_pool_flags): CPU_NO_ACCESS = the CPU never reads or writes it
 } pool_t_;
+// GST_WRITTEN: the GPU has written this page. GST_SHADOW: its shadow is what the device has, bytes in flight aside (set for hot pages, which are not write-protected)
+enum { GST_WRITTEN = 1, GST_SHADOW = 2 };
 
 static pool_t_ *g_pool[MAXPOOL]; static int g_npool;
 // research/extreme-performance: the pools' start addresses side by side, for pool_find_route's binary search (it read g_pool[m]->lo
@@ -205,7 +212,10 @@ static void st_reclaim(void) {   // caller holds g_st.lk
         unsigned i = g_st.qt % ST_Q;
         if (!g_st.q[i].value || g_st.q[i].value > done) break;
         if (g_st.q[i].ovf) { vkDestroyBuffer(g_vk.dev, g_st.q[i].ovf, NULL); vk_free_mem(&g_st.q[i].ovf_mem); g_st.q[i].ovf = VK_NULL_HANDLE; }
-        else g_st.tail = g_st.q[i].end;
+        else {
+            if (g_st.q[i].begin < g_st.tail) g_st.wrapped = 0;   // the tail starts the next lap too: free space is [head, size) then [0, tail) again
+            g_st.tail = g_st.q[i].end;
+        }
         g_st.qt++;
     }
     if (g_st.qt == g_st.qh) { g_st.head = g_st.tail = 0; g_st.wrapped = 0; }
@@ -319,7 +329,7 @@ static void pool_free(pool_t_ *p) {
         for (uint64_t i = 0; i < (p->npages + SHADOW_PAGES - 1) / SHADOW_PAGES; i++) free(p->shadow[i]);
         free(p->shadow);
     }
-    free(p->up); free(p->hot_at); free(p->last_dirty); free(p->streak); free(p->hot); free((void *)p->gpu_pending); free(p->committed); free(p);
+    free(p->up); free(p->hot_at); free(p->last_dirty); free(p->streak); free(p->hot); free((void *)p->gpu_pending); free(p->committed); free(p->gst); free(p->sent); free(p);
 }
 static void pool_free_cb(void *arg) { pool_free(arg); }
 
@@ -329,7 +339,7 @@ void vkm_pool_add(const void *mem, uint64_t size) {
     p->lo = (uintptr_t)mem; p->hi = p->lo + size; p->key = mem;
     p->base = p->lo & ~(uintptr_t)(PAGE - 1);
     p->size = ((p->hi - p->base) + PAGE - 1) & ~(uint64_t)(PAGE - 1); p->npages = p->size / PAGE;
-    p->up = calloc(p->npages, sizeof *p->up); p->last_dirty = calloc(p->npages, sizeof *p->last_dirty); p->streak = calloc(p->npages, 1); p->hot = calloc(p->npages, 1); p->hot_at = calloc(p->npages, sizeof *p->hot_at); p->gpu_pending = calloc(p->npages, 1);
+    p->gst = calloc(p->npages, 1); p->sent = calloc(p->npages, sizeof *p->sent); p->up = calloc(p->npages, sizeof *p->up); p->last_dirty = calloc(p->npages, sizeof *p->last_dirty); p->streak = calloc(p->npages, 1); p->hot = calloc(p->npages, 1); p->hot_at = calloc(p->npages, sizeof *p->hot_at); p->gpu_pending = calloc(p->npages, 1);
     p->committed = calloc(p->npages, 1);
     // MKW has thousands of small pools. Sparse, each first use is a queue bind that waits for the GPU, with a 2 MB granule for a pool of 16 KB: frames of seconds while it loads. A small pool is a plain
     // buffer that gets its memory at first use
@@ -477,12 +487,34 @@ static int guest_copy(void *dst, const void *src, size_t n) {
     NVN_GUARDED(memset(dst, 0, n); return -1);
     memcpy(dst, src, n); NVN_GUARD_END(); return 0;
 }
+// A guest page read once and written to two places, so both hold the same bytes even while the CPU writes the page: the staging memory and the page's
+// shadow. Past the cache, as neither is read soon: 1.07 instead of 1.40 ms a frame in co-op on the Steam Deck (1,400 pages). All three are 16-byte aligned
+static void guest_copy_both(void *staging, void *shadow, const void *guest) {
+#if defined(__x86_64__) || defined(_M_X64)
+    NVN_GUARDED(memset(staging, 0, PAGE); memset(shadow, 0, PAGE); return);
+    const __m128i *g = guest; __m128i *a = staging, *b = shadow;
+    for (int i = 0; i < PAGE / 16; i += 4) {
+        __m128i w = _mm_load_si128(g + i), x = _mm_load_si128(g + i + 1), y = _mm_load_si128(g + i + 2), z = _mm_load_si128(g + i + 3);
+        _mm_stream_si128(a + i, w); _mm_stream_si128(a + i + 1, x); _mm_stream_si128(a + i + 2, y); _mm_stream_si128(a + i + 3, z);
+        _mm_stream_si128(b + i, w); _mm_stream_si128(b + i + 1, x); _mm_stream_si128(b + i + 2, y); _mm_stream_si128(b + i + 3, z);
+    }
+    _mm_sfence(); NVN_GUARD_END();
+#else
+    guest_copy(shadow, guest, PAGE); memcpy(staging, shadow, PAGE);
+#endif
+}
 
 // A page copied before and written again: hot after HOT_STREAK writes in a row, with at most hot_gap frames between them: a double-buffered upload writes each buffer every other frame,
 // and at 2560x1440 a movie's two took 1,470 write faults a frame without this
 static void page_rewritten(pool_t_ *p, uint64_t pg) {
     if (p->last_dirty[pg] == (uint32_t)g_frame) return;
-    static int gap = -1; if (gap < 0) gap = vkc_int("hot_gap", 2);
+    // 8 on Linux: a page written a little less often stays writable too. In the co-op scene on the Steam Deck, 87 instead of 136 write faults a frame
+#ifdef __linux__
+    enum { HOT_GAP_DEFAULT = 8 };
+#else
+    enum { HOT_GAP_DEFAULT = 2 };
+#endif
+    static int gap = -1; if (gap < 0) gap = vkc_int("hot_gap", HOT_GAP_DEFAULT);
     p->streak[pg] = p->last_dirty[pg] + 1 + (uint32_t)gap >= (uint32_t)g_frame ? (uint8_t)(p->streak[pg] < 255 ? p->streak[pg] + 1 : 255) : 1;
     p->last_dirty[pg] = (uint32_t)g_frame;
     if (p->streak[pg] >= HOT_STREAK && !p->hot[pg]) { p->hot[pg] = 1; p->hot_n++; }
@@ -492,6 +524,14 @@ static inline int page_needs(pool_t_ *p, uint64_t pg) {
     if (atomic_load(&p->gpu_pending[pg])) return 0;   // a GPU write in flight: the device copy is ahead until its bytes are written back
     if (p->hot[pg]) return p->hot_at[pg] != atomic_load(&g_sub_epoch);
     if (!p->up[pg] || !p->span) return 1;
+    return nvn_dirty_since_span(p->span, (const void *)(p->base + pg * PAGE), PAGE, p->up[pg]);
+}
+// Whether the CPU wrote page pg since its device copy while a GPU write to it is in flight (page_needs says 0 there): pool_sync sends the changed words
+static inline int page_behind(pool_t_ *p, uint64_t pg) {
+    if (!atomic_load(&p->gpu_pending[pg])) return 0;
+    if (p->hot[pg]) return p->hot_at[pg] != atomic_load(&g_sub_epoch);
+    if (!p->span) return 0;
+    if (!p->up[pg]) return p->gst[pg] & GST_WRITTEN;   // cooled down (vkm_cool_pages) with the write in flight: nothing tracked it since, its shadow tells
     return nvn_dirty_since_span(p->span, (const void *)(p->base + pg * PAGE), PAGE, p->up[pg]);
 }
 // A clean group of 64 pages at once: one generation scan from the group's oldest copy
@@ -517,6 +557,21 @@ static void pool_fill_zero(pool_t_ *p, VkCommandBuffer cb, uint64_t off, uint64_
     while (n) { int k = win_of(p, off); uint64_t end = p->win_lo[k] + p->win_n[k], m = off + n <= end ? n : end - off; vkCmdFillBuffer(cb, p->buf[k], off - p->win_lo[k], m, 0); off += m; n -= m; }
 }
 
+// Called before pages [p0, p1) are written in cb, the upload command buffer. Nothing orders its copies among themselves: when a page is copied twice
+// (the CPU wrote it again between two uses), the device can finish the older copy last and keep its bytes. So a page already copied since the last
+// barrier, or since the command buffer's start, gets a barrier first. Recording thread only
+static void up_order(pool_t_ *p, uint64_t p0, uint64_t p1, copy_batch *b, VkCommandBuffer cb) {
+    static uint64_t seq; static uint32_t mark = 1;
+    uint64_t now = vks_recording_seq_here(); if (now != seq) { seq = now; mark++; }
+    int again = 0; for (uint64_t k = p0; k < p1; k++) again |= p->sent[k] == mark;
+    if (again) {
+        batch_flush(b, cb);
+        vk_mem_barrier(cb, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        mark++;
+    }
+    for (uint64_t k = p0; k < p1; k++) p->sent[k] = mark;
+}
+
 // Copies the pages among [p0, p1) of pool p whose device copy is behind into cb, until budget bytes; *stop_at (optional) is where it stopped.
 // Order per run (nxnative's): take the stamp, write-protect, then read guest memory: a write after the protection faults and is seen at the next check
 static _Atomic uint64_t s_ps_prot_ns, s_ps_prot_n, s_ps_stage_ns, s_ps_copy_ns, s_ps_vq_ns, s_ps_vq_n, s_ps_cm_pages;   // research: pool_sync's protections, staging, guest reads, VirtualQuery
@@ -528,19 +583,21 @@ static uint64_t pool_sync(pool_t_ *p, uint64_t p0, uint64_t p1, VkCommandBuffer 
     while (pg < p1 && queued < budget) {
         if (!(pg & 63) && pg + 64 <= p1 && group_clean(p, pg)) { pg += 64; continue; }
         if (!page_needs(p, pg)) {
-            if (atomic_load(&p->gpu_pending[pg]) && (p->hot[pg] ? p->hot_at[pg] != atomic_load(&g_sub_epoch) : p->span && p->up[pg] && nvn_dirty_since_span(p->span, (const void *)(p->base + pg * PAGE), PAGE, p->up[pg]))) {
+            if (page_behind(p, pg)) {
                 atomic_fetch_add(&s_wb_stale, 1);
                 uint32_t *shadow = shadow_page(p, pg);
                 if (shadow && vkc_int("pending_merge", 1)) {   // the words the CPU changed go to the device, the GPU's stay (Eden's OnCachedWrite, by comparison instead of a trap)
                     uint64_t stamp = nvn_dirty_now();
                     if (!p->hot[pg] && p->span) nvn_dirty_protect_span(p->span, (const void *)(p->base + pg * PAGE), PAGE);
                     uint32_t now[PAGE / 4], *s = shadow; guest_copy(now, (const void *)(p->base + pg * PAGE), PAGE);
+                    int ordered = 0;
                     for (uint32_t i = 0; i < PAGE / 4; ) {
                         if (now[i] == s[i]) { i++; continue; }
                         uint32_t e = i; while (e < PAGE / 4 && now[e] != s[e]) e++;
                         VkBuffer sb; VkDeviceSize so; uint8_t *dst = vkm_staging((uint64_t)(e - i) * 4, 16, &sb, &so);
                         if (!dst) break;
                         memcpy(dst, now + i, (size_t)(e - i) * 4); memcpy(s + i, now + i, (size_t)(e - i) * 4);
+                        if (!ordered++) up_order(p, pg, pg + 1, &b, cb);   // the runs of one page do not overlap
                         batch_put(&b, p, cb, sb, so, pg * PAGE + 4ull * i, (uint64_t)(e - i) * 4);
                         atomic_fetch_add(&s_wb_merged, e - i); i = e;
                     }
@@ -569,7 +626,7 @@ static uint64_t pool_sync(pool_t_ *p, uint64_t p0, uint64_t p1, VkCommandBuffer 
             int readable = mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD));
             if (rend < pg) pg = rend > run0 ? rend : run0 + 1;
             if (!readable) {
-                if (budget == UINT64_MAX) { if (pool_bind(p, run0 * PAGE, (pg - run0) * PAGE)) break; batch_flush(&b, cb); pool_fill_zero(p, cb, run0 * PAGE, (pg - run0) * PAGE); }
+                if (budget == UINT64_MAX) { if (pool_bind(p, run0 * PAGE, (pg - run0) * PAGE)) break; batch_flush(&b, cb); up_order(p, run0, pg, &b, cb); pool_fill_zero(p, cb, run0 * PAGE, (pg - run0) * PAGE); }
                 else if (rend > pg) pg = rend < p1 ? rend : p1;
                 atomic_fetch_add(&s_uncommitted, pg - run0);
                 continue;
@@ -593,9 +650,17 @@ static uint64_t pool_sync(pool_t_ *p, uint64_t p0, uint64_t p1, VkCommandBuffer 
         if (!dst) { pg = run0; break; }
         uint64_t tc_ = now_ns();
         { int vkd_host_copy(VkCommandBuffer, void *, const void *, size_t, void (*)(void *, const void *, size_t));
-          if (!vkd_host_copy(cb, dst, (const void *)(p->base + off), (size_t)n, guest_copy_v)) guest_copy(dst, (const void *)(p->base + off), (size_t)n); }
+          for (uint64_t k = run0; k < pg; ) {
+              uint8_t *to = dst + (k - run0) * PAGE; const void *from = (const void *)(p->base + k * PAGE);
+              uint32_t *shadow = p->hot[k] && (p->gst[k] & GST_WRITTEN) ? shadow_page(p, k) : NULL;
+              if (shadow) {   // the CPU keeps writing a hot page: through the shadow, so that the shadow is what the device gets and not a later state
+                  guest_copy_both(to, shadow, from); p->gst[k++] |= GST_SHADOW; continue; }
+              uint64_t e = k; do p->gst[e++] &= (uint8_t)~GST_SHADOW; while (e < pg && !(p->hot[e] && (p->gst[e] & GST_WRITTEN)));
+              if (!vkd_host_copy(cb, to, from, (size_t)((e - k) * PAGE), guest_copy_v)) guest_copy(to, from, (size_t)((e - k) * PAGE));
+              k = e; } }
         s_ps_copy_ns += now_ns() - tc_;
         { uint32_t ep = atomic_load(&g_sub_epoch); for (uint64_t k = run0; k < pg; k++) { p->up[k] = stamp; p->hot_at[k] = ep; } }
+        up_order(p, run0, pg, &b, cb);
         batch_put(&b, p, cb, sb, so, off, n);
         queued += n;
         if (g_batch_upload_stats) {
@@ -623,6 +688,9 @@ static uint64_t pool_sync(pool_t_ *p, uint64_t p0, uint64_t p1, VkCommandBuffer 
 // NXRT_VK_SEEN_BITS controls the table size (2^13 by default).
 typedef struct { uint64_t addr, len, gen; uint32_t ep, pgen; VkBuffer buf; VkDeviceSize off; pool_t_ *pool; } seen_t;   // pool: whose pages to look at when guest memory has changed since
 static seen_t *g_seen; static unsigned g_seen_mask;
+static inline unsigned seen_slot(uint64_t addr, uint64_t len) {
+    return (unsigned)((((addr >> 4) * 0x9E3779B97F4A7C15ull) ^ (len * 0x85EBCA6Bull)) >> 32) & g_seen_mask;
+}
 static int g_use_fast = -1;
 static uint64_t s_use_hit, s_use_calls, s_use_synced, s_use_keymiss;   // the recording thread's vkm_use calls, fast-path hits, those that ran pool_sync, and those whose slot held another range
 void vkm_use_counts(uint64_t *calls, uint64_t *hits, uint64_t *synced) { *calls = s_use_calls; *hits = s_use_hit; *synced = s_use_synced; }
@@ -661,6 +729,15 @@ static inline int route_clean_binding(const pool_route *route, uint64_t seq, uin
     if (buf) *buf = p->buf[k];
     if (off) *off = o - p->win_lo[k];
     return 1;
+}
+// The table does not fit in a small L2 (512 KB on the Steam Deck), so the first look at an entry waits for L3 or memory. The replay thread
+// knows a draw's buffers when the game binds them, long before the draw: asking for the entry there lets it arrive in the meantime.
+// Only a hint, it changes no result. NXRT_VK_SEEN_AHEAD=0 turns it off
+void vkm_use_ahead(uint64_t addr, uint64_t len) {
+    static int on = -1; if (on < 0) on = vkc_int("seen_ahead", 1);
+    if (!on || !g_seen || !addr || !len) return;
+    const char *e = (const char *)&g_seen[seen_slot(addr, len)];
+    __builtin_prefetch(e, 1); __builtin_prefetch(e + sizeof(seen_t) - 1, 1);
 }
 static int vkm_use_(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off);
 int vkm_use(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) {
@@ -727,7 +804,7 @@ static int vkm_use_(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *of
             }
         }
     }
-    unsigned h = (unsigned)((((addr >> 4) * 0x9E3779B97F4A7C15ull) ^ (len * 0x85EBCA6Bull)) >> 32) & g_seen_mask;
+    unsigned h = seen_slot(addr, len);
     if (g_seen[h].addr != addr || g_seen[h].len != len) s_use_keymiss++;
     if (recording && g_use_fast && g_seen_on && g_seen[h].addr == addr && g_seen[h].len == len && g_seen[h].pgen == pgen && g_seen[h].buf) {
         uint64_t now = use_stamp(); uint32_t ep = atomic_load(&g_sub_epoch);
@@ -739,7 +816,7 @@ static int vkm_use_(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *of
         if (!ok && g_seen[h].ep != ep && g_use_fast == 2) g_seen[h].pool = NULL;
         if (!ok && g_seen[h].pool) {   // what pool_sync would look at: each page against the stamp of its own copy (pgen above: the pool is still there)
             pool_t_ *p = g_seen[h].pool; uint64_t p0 = (addr - p->base) / PAGE, p1 = (addr + (len ? len : 1) - p->base + PAGE - 1) / PAGE;
-            ok = p1 <= p->npages; for (uint64_t pg = p0; pg < p1 && ok; pg++) ok = !page_needs(p, pg);
+            ok = p1 <= p->npages; for (uint64_t pg = p0; pg < p1 && ok; pg++) ok = !page_needs(p, pg) && !page_behind(p, pg);
         }
         if (ok) {
             s_use_hit++;
@@ -825,6 +902,31 @@ uint64_t vkm_sync_all(void) {
     return total;
 }
 
+// Page pg's shadow, for a GPU write just recorded: guest memory as the device has it. What the CPU wrote since the device copy was taken would be in the shadow
+// but not on the device, and pool_sync's comparison would never send it: such a page is copied first, in the upload command buffer, which runs before the GPU write
+static void shadow_take(pool_t_ *p, uint64_t pg) {
+    uint32_t *d = shadow_page(p, pg); const void *guest = (const void *)(p->base + pg * PAGE);
+    if (!d) return;
+    VkCommandBuffer cb = vks_recording_seq_here() ? vks_upload_cb() : VK_NULL_HANDLE;
+    p->gst[pg] |= GST_WRITTEN;
+    for (int i = 0; i < 4 && !p->hot[pg]; i++) {
+        if (cb && page_needs(p, pg)) { pool_sync(p, pg, pg + 1, cb, UINT64_MAX, NULL); if (p->hot[pg]) break; }
+        if (lz_mode() && lz_take(p, pg, d)) return;   // lazy: copied only if something writes the page before the GPU's bytes land
+        s_shadow_reads++; s_shadow_pages++; guest_copy(d, guest, PAGE);
+        if (!cb || !p->span || !p->up[pg] || !page_needs(p, pg)) return;   // else written meanwhile: again
+    }
+    if (!p->hot[pg] || (p->gst[pg] & GST_SHADOW)) return;   // hot, and its last copy went through the shadow: nothing to do
+    VkBuffer sb; VkDeviceSize so; uint8_t *dst = cb ? vkm_staging(PAGE, 16, &sb, &so) : NULL;
+    uint64_t stamp = nvn_dirty_now();
+    s_shadow_reads++; s_shadow_pages++;
+    if (!dst) { guest_copy(d, guest, PAGE); return; }
+    guest_copy_both(dst, d, guest);
+    copy_batch b; b.n = 0; b.src = b.dst = VK_NULL_HANDLE;
+    up_order(p, pg, pg + 1, &b, cb);
+    batch_put(&b, p, cb, sb, so, pg * PAGE, PAGE); batch_flush(&b, cb);
+    p->up[pg] = stamp; p->hot_at[pg] = atomic_load(&g_sub_epoch); p->gst[pg] |= GST_SHADOW;
+}
+
 // GPU writes in flight over [a, a+len): +1 when recorded, -1 when their bytes have reached guest memory. The pages are copied again from guest memory after
 // that (the write back stamps them), which also brings in anything the CPU wrote beside the GPU's bytes
 static void gpu_pending(uint64_t a, uint64_t len, int d) {
@@ -835,43 +937,22 @@ static void gpu_pending(uint64_t a, uint64_t len, int d) {
         if (d < 0) {
             for (; page < end; page++) if (atomic_fetch_sub(&p->gpu_pending[page], 1) == 1 && g_lz_mode > 0) lz_drop(p, page);
         } else {
-            static int batch = -1;
-            if (batch < 0) batch = vkc_int("wb_batch_shadow", 1);
             if (!p->shadow) p->shadow = calloc((p->npages + SHADOW_PAGES - 1) / SHADOW_PAGES, sizeof *p->shadow);
-            while (page < end) {
+            // Not under the lock: shadow_take can wait for room in the staging ring, which only the completion thread makes, and its landings take this lock.
+            // With a pool being added meanwhile, Windows lets no new reader in, and all three would wait for each other. The recording keeps the pool alive
+            int recording = vks_recording_seq_here() != 0;
+            if (recording) lk_rd_end();
+            for (; page < end; page++) {
                 uint8_t pending = atomic_load(&p->gpu_pending[page]);
                 // Increment a live count without letting retirement move it to zero between the check and the increment.
                 while (pending && !atomic_compare_exchange_weak(&p->gpu_pending[page], &pending, (uint8_t)(pending + 1))) {}
-                if (pending) { page++; continue; }
+                if (pending) continue;
                 uint64_t chunk = page / SHADOW_PAGES;
                 if (p->shadow && !p->shadow[chunk]) p->shadow[chunk] = malloc(SHADOW_PAGES * PAGE);
-                uint32_t *shadow = shadow_page(p, page);
-                uint64_t next = page + 1;
-                if (batch && shadow) {
-                    uint64_t limit = (chunk + 1) * SHADOW_PAGES;
-                    if (limit > end) limit = end;
-                    while (next < limit && !atomic_load(&p->gpu_pending[next])) next++;
-                }
-                if (shadow && lz_mode()) {   // lazy: listed pages are copied only if something writes them before the GPU's bytes land
-                    for (uint64_t k = page; k < next; k++) {
-                        uint32_t *d = shadow_page(p, k);
-                        if (!lz_take(p, k, d)) { s_shadow_reads++; s_shadow_pages++; guest_copy(d, (const void *)(p->base + k * PAGE), PAGE); }
-                    }
-                } else if (shadow) {
-                    size_t bytes = (size_t)(next - page) * PAGE;
-                    const uint8_t *guest = (const uint8_t *)(p->base + page * PAGE);
-                    s_shadow_reads++;
-                    s_shadow_pages += next - page;
-                    if (guest_copy(shadow, guest, bytes) && next - page > 1) {
-                        // Preserve readable pages when a stale pool spans an unmapped page.
-                        for (uint64_t offset = 0; offset < next - page; offset++) {
-                            guest_copy(shadow + offset * (PAGE / sizeof *shadow), guest + offset * PAGE, PAGE);
-                            s_shadow_reads++;
-                        }
-                    }
-                }
-                for (; page < next; page++) atomic_fetch_add(&p->gpu_pending[page], 1);
+                shadow_take(p, page);
+                atomic_fetch_add(&p->gpu_pending[page], 1);
             }
+            if (recording) return;
         }
     }
     lk_rd_end();
@@ -1117,6 +1198,18 @@ static void wb_release(wb_t *w) {
     free((void *)w->cpu);
     free(w);
 }
+// The bytes of a landing that was not compared (kinds 0, 1, 2 and 4) go to the shadows too. src NULL: the fill word
+static void shadow_put(uint64_t addr, uint64_t len, const uint8_t *src, uint32_t fill) {
+    lk_rd();
+    pool_t_ *p = pool_find((uintptr_t)addr, len);
+    if (p) for (uint64_t i = 0; i < len; ) {
+        uint64_t o = addr + i - p->base, m = PAGE - o % PAGE; if (m > len - i) m = len - i;
+        uint8_t *d = (uint8_t *)shadow_page(p, o / PAGE);
+        if (d) { d += o % PAGE; if (src) memcpy(d, src + i, (size_t)m); else for (uint64_t k = 0; k < m; k++) d[k] = (uint8_t)(fill >> 8 * ((i + k) & 3)); }
+        i += m;
+    }
+    lk_rd_end();
+}
 static void wb_land(void *arg) {
     wb_t *w = arg;
     if (atomic_load(&g_vk.lost)) { wb_release(w); return; }
@@ -1128,7 +1221,7 @@ static void wb_land(void *arg) {
     else if (w->kind == 4) {   // the whole range, page by page: a page that came back unchanged is not written, so it is not sent to the device again
         const uint8_t *a = (const uint8_t *)g_wr_mem.map + w->after_at; uint8_t *g = (uint8_t *)(uintptr_t)w->addr;
         for (uint64_t i = 0; i < w->len; ) { uint64_t e = ((((uintptr_t)(g + i)) | (PAGE - 1)) + 1 - (uintptr_t)g); if (e > w->len) e = w->len;
-            if (memcmp(a + i, g + i, (size_t)(e - i))) { dm_guest_write_prepare(g + i, (size_t)(e - i)); memcpy(g + i, a + i, (size_t)(e - i)); }
+            if (memcmp(a + i, g + i, (size_t)(e - i))) { dm_guest_write_prepare(g + i, (size_t)(e - i)); memcpy(g + i, a + i, (size_t)(e - i)); shadow_put(w->addr + i, e - i, a + i, 0); }
             i = e; }
     } else {
         uint8_t *d = (uint8_t *)(uintptr_t)w->addr;
@@ -1136,6 +1229,7 @@ static void wb_land(void *arg) {
         if (w->kind == 0) memcpy(d, w->mem.map, (size_t)w->len);
         else if (w->kind == 1) memcpy(d, w->cpu, (size_t)w->len);
         else for (uint64_t i = 0; i < w->len; i++) d[i] = (uint8_t)(w->fill >> 8 * (i & 3));
+        shadow_put(w->addr, w->len, w->kind == 0 ? (const uint8_t *)w->mem.map : w->kind == 1 ? w->cpu : NULL, w->fill);
     }
     if (landed) atomic_fetch_add(&s_wb_bytes, w->len);
     wb_release(w);
@@ -1310,10 +1404,20 @@ void vkm_stats(vkm_stats_t *s) {
 void vkm_frame_tick(uint64_t frame) {
     static vkm_stats_t prev; static uint64_t prev_frame, t_prev;
     g_frame = frame + 1; g_budget_used = 0; g_seen_on = vkc_int("use_seen", 1);
-    static int stagger = -1;
+    static int stagger = -1, left = 0;
     if (stagger < 0) {
-        stagger = vkc_int("stagger_cooling", 0) == 1;
+        // On Linux by default: cooling every hot page in one frame (about 4,900 on the Steam Deck) means as many protection changes and
+        // copies in the next few, and caused about half of the slowest frames of the co-op scene there. NXRT_VK_STAGGER_COOLING=0: all at once
+#ifdef __linux__
+        enum { STAGGER_DEFAULT = 1, HOT_AGAIN_DEFAULT = 1 };
+#else
+        enum { STAGGER_DEFAULT = 0, HOT_AGAIN_DEFAULT = 0 };
+#endif
+        stagger = vkc_int("stagger_cooling", STAGGER_DEFAULT) == 1;
         if (stagger) VKLOG("spreading hot page checks across %d frames (NXRT_VK_STAGGER_COOLING)", VKM_COOL_PERIOD);
+        // On Linux by default: a page that was just cooled is hot again after one write, not after HOT_STREAK. Most of them are still written
+        // all the time: 63 instead of 88 write faults a frame in the co-op scene on the Steam Deck. NXRT_VK_HOT_AGAIN=0: count from zero
+        left = vkc_int("hot_again", HOT_AGAIN_DEFAULT) ? HOT_STREAK - 1 : 0;
     }
     if (stagger || frame % VKM_COOL_PERIOD == 0) {
         lk_rd();
@@ -1321,7 +1425,7 @@ void vkm_frame_tick(uint64_t frame) {
             pool_t_ *p = g_pool[i];
             if (p->hot_n)
                 p->hot_n -= vkm_cool_pages(p->base, p->npages, frame, p->hot,
-                                          p->streak, p->up, stagger);
+                                          p->streak, p->up, stagger, (uint8_t)left, p->last_dirty, (uint32_t)g_frame);
         }
         lk_rd_end();
     }

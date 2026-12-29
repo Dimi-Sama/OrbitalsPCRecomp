@@ -13,6 +13,7 @@ extern "C" {
 int vkr_init(void);
 void vkr_shutdown(void);
 void vkr_sub_begin(void);                    // gfx_sub_begin, after vks_begin
+void vkr_exec_rest(const uint64_t *handles, int n);   // gfx_exec_rest: the submission's lists after the next one
 void vkr_exec(const uint8_t *handle);        // gfx_exec: one command list (JUMPs and CALLs followed)
 void vkr_sub_end(void);                      // before the commit: the open pass ends, pending write-backs are recorded, the submission's arenas go with it
 void vkr_queue_activate(uint64_t serial);    // the queue whose bindings the next submission continues (NVN state belongs to a queue)

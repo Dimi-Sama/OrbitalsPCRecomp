@@ -272,8 +272,8 @@ u64 swr_nvn_guest_call(u64 va, int n, const u64* args){
 void swr_nvn_frame(void){
   extern void swr_vt_frame(void); extern u64 swr_run_ns(void); extern volatile u32 g_swr_present_seq; extern void input_rec_present(u32);
   extern volatile int g_nvn_present_interval; extern void swr_present_pace(u32 iv); extern volatile u64 g_frame_mode;
-  /* the frame-rate mode and vblank pacing, as vi2_present does on the Eden path: without them the game kept its 60 FPS mode at about 30 FPS (half speed).
-     In the 30 FPS mode the game's clock moves two vblanks a frame whatever interval it last set */
+  /* the frame-rate mode and vblank pacing, as vi2_present does on the Eden path: without them the game kept its 60 FPS mode at about 30 FPS.
+     The 30 FPS mode shows a frame every two vblanks whatever interval the game last set */
   u32 iv=(u32)(g_frame_mode==3 ? 2 : g_frame_mode==2 ? 1 : g_nvn_present_interval);
   u64 t0=swr_run_ns(); swr_present_pace(iv); u64 waited=swr_run_ns()-t0;
   g_frames++; swr_vt_frame(); g_swr_present_seq++; input_rec_present(iv);

@@ -82,7 +82,7 @@ class RecompileReasonTest(unittest.TestCase):
             self.assertEqual(code_update.recompile_reason(game), code_update.CONTRACT_CHANGE)
         same = {"inputs": {"contract": code_update.build.runtime_contract(), "options": {"recipe": "an older recipe"}}}
         with mock.patch.object(code_update.build, "read_manifest", return_value=same):
-            self.assertEqual(code_update.recompile_reason(game), code_update.CONTRACT_CHANGE)
+            self.assertEqual(code_update.recompile_reason(game), code_update.RECIPE_CHANGE)
         with mock.patch.object(code_update.build, "read_manifest", return_value=None):
             self.assertIn("compatible game code", code_update.recompile_reason(game))
         self.assertIn("Saves, settings and shader caches are kept", code_update.KEPT)

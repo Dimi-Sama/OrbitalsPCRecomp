@@ -30,12 +30,13 @@ int guest_range_valid(u64 addr, u64 size){
   return addr<=AS_SIZE && size<=AS_SIZE-addr;
 }
 
+u64 g_as_base=AS_LOW;
 int g_identity_mem;   /* guest address == host address (renderer=vulkan, plat_identity_early): g_mem stays 0 */
 static void ins_at(int i, MemBlock b);
 void mem_init(void){
   pm_init(&g_memlock);
   if(g_identity_mem){   /* Windows keeps the first 64 KB and two fixed pages at 7ffe0000: page 0 can't be mapped, and the game never gets that hole */
-    MemBlock h={0x7FFE0000ull,0x10000,MS_INACCESSIBLE,0,0,0,0}; ins_at(0,h); LOG("memory: identity mapped, guest address == host address\n"); return; }
+    MemBlock h={0x7FFE0000ull,0x10000,MS_INACCESSIBLE,0,0,0,0}; ins_at(0,h); LOG("memory: identity mapped, guest address == host address%s\n",g_as_base==AS_HIGH? ", nothing below 2 GB" : ""); return; }
   g_mem = plat_vm_reserve(AS_SIZE);
   if(!g_mem) fatal("Could not reserve %llu GB of virtual memory for the game.", (unsigned long long)(AS_SIZE>>30));
   /* page 0 is mapped and zeroed so a NULL(+off) read gives 0 instead of a crash */

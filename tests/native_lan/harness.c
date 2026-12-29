@@ -522,6 +522,31 @@ static void test_return_menu(void) {
     native_lan_stop();
 }
 
+static void test_host_lost(void) {
+    assert(native_lan_install() && active && lan_world_enabled());
+    LanLink *l=&link_state;
+    u64 now=plat_ns()/1000000;
+    l->remote=l->local^1;
+    l->ready=1;
+    l->last_rx=now-PEER_SILENT_MS-1000;
+    if (l->role==2) {   /* gone before any game traffic: nobody to go back from */
+        lan_poll(enqueue);
+        assert(!l->ready && !l->host_lost && !native_lan_finished(2));
+        l->remote=l->local^1;
+        l->ready=1;
+        l->last_rx=now-PEER_SILENT_MS-1000;
+    }
+    l->game_tx=l->game_rx=1;
+    lan_poll(enqueue);
+    assert(!l->ready && !native_lan_finished(2));   /* a cut that can still heal */
+    assert(!!l->host_lost==(l->role==2));
+    if (l->role==2) {
+        l->host_lost=now-HOST_LOST_MS;
+        assert(native_lan_finished(2));
+    }
+    native_lan_stop();
+}
+
 static void test_movie_before_fade(void) {
     assert(native_lan_install() && active && lan_world_enabled());
     LanLink *l=&link_state;
@@ -714,6 +739,7 @@ int main(int argc,char **argv) {
     if (!strcmp(argv[1],"clock")) { test_world(); return 0; }
     if (!strcmp(argv[1],"second_session")) { test_second_session(); return 0; }
     if (!strcmp(argv[1],"return_menu")) { test_return_menu(); return 0; }
+    if (!strcmp(argv[1],"host_lost")) { test_host_lost(); return 0; }
     if (!strcmp(argv[1],"render_wait")) { test_render_wait(); return 0; }
     if (!strcmp(argv[1],"before_fade")) { test_movie_before_fade(); return 0; }
     if (!strcmp(argv[1],"scene_samples")) { test_scene_samples(); return 0; }

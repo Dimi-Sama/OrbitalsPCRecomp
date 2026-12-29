@@ -91,6 +91,24 @@ class CodeUpdateTest(unittest.TestCase):
             self.assertTrue(os.path.samestat(path.stat(), info))
             self.assertEqual(path.read_bytes(), contents)
 
+    def test_a_module_whose_compiled_files_all_serve_is_announced_as_a_short_update(self):
+        options = sw.module_options("zig", sw.DEFAULT_OPT, core.WINDOWS, ())
+        def installed(**changes):
+            self.stamp(cc="zig", compiler={"version": "clang test", "driver": "zig-cc"}, options=options | {"recipe": "an older one"} | changes)
+        installed()
+        self.assertEqual(update.plan(self.game), update.RECOMPILE)
+        self.assertEqual(update.title(self.game, update.RECOMPILE), update.RECOMPILE)   # its compiled files are gone
+        self.assertEqual(update.recompile_reason(self.game), update.RECIPE_CHANGE)
+        cache = self.game_dir / "Orbitals_build/objects-v1"
+        cache.mkdir(parents=True)
+        for n in range(500):
+            (cache / f"{n}.o").touch()
+        self.assertEqual(update.title(self.game, update.RECOMPILE), update.PARTIAL)
+        self.assertEqual(update.recompile_reason(self.game), update.RELINK)
+        installed(compile=[flag for flag in options["compile"] if flag != "-g0"])       # Linux before #105: other objects
+        self.assertEqual(update.title(self.game, update.RECOMPILE), update.RECOMPILE)
+        self.assertEqual(update.recompile_reason(self.game), update.RECIPE_CHANGE)
+
     def test_runtime_override_uses_a_session_copy_and_checks_its_contract(self):
         self.stamp()
         previous = self.game.exe.read_bytes()
@@ -182,6 +200,21 @@ class CodeUpdateTest(unittest.TestCase):
             self.assertEqual(update.plan(self.game), update.RECOMPILE)
         with patch.dict(os.environ, {"SWR_A64_NO_INLINE_SIMD": "1"}):
             self.assertEqual(update.plan(self.game), update.RECOMPILE)
+
+    def test_a_pc_without_the_usual_addresses_compiles_once_for_the_others(self):
+        self.stamp()
+        update.apply(self.game, update.FAST)
+        with patch.object(core, "outdated_release", return_value=None):
+            self.assertFalse(update.kit_differs(self.game))
+            with patch.object(core, "needs_high_layout", return_value=True):
+                self.assertTrue(update.kit_differs(self.game))
+        with patch.object(core, "needs_high_layout", return_value=True):
+            self.assertEqual(update.plan(self.game), update.RECOMPILE)
+            self.assertEqual(update.recompile_reason(self.game), update.LAYOUT_CHANGE)
+            self.stamp(code_base=sw.HIGH_CODE)
+            self.assertFalse(update.needs_other_layout(build.read_manifest(self.module)))
+            self.assertNotEqual(update.plan(self.game), update.RECOMPILE)
+        self.assertNotEqual(update.plan(self.game), update.RECOMPILE)     # and it stays when the addresses are back
 
     def test_changed_module_is_refused_before_any_file_is_replaced(self):
         self.stamp()

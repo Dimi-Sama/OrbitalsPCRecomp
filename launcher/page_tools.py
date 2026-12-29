@@ -81,7 +81,7 @@ class ToolsPage(RowsPage):
         rows.group("Updates")
         rows.action("Latest release", lambda: "Update" if app.update_info else "Check now",
                     lambda: app.download_update() if app.update_info else app.check_now(),
-                    lambda: app.update_answer or f"You have {app.version}. This asks GitHub for the latest public release.",
+                    lambda: app.update_answer or f"You have {app.version}. This asks GitHub for the latest " + ("version, betas included." if app.channel() == "beta" else "public release."),
                     enabled=lambda: not (app.process or app.job))
         rows.action("What's new", "Read", app.update_notes, "The notes of the new release.", enabled=lambda: bool(app.update_info))
         rows.action("All releases", "Open", lambda: webbrowser.open(RELEASES_URL), "The releases' page in your browser.")

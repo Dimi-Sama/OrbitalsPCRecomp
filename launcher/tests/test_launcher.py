@@ -270,6 +270,26 @@ class LocalStateTest(unittest.TestCase):
         self.assertEqual(env["SWR_AUDIO_VOLUME"], "65")
         self.assertEqual(env["NXRT_VK_PRESENT"], "immediate")
 
+    def test_in_game_3d_resolution_keeps_handheld_mode(self):
+        run = self.profiles.directory / "runs" / "session"
+        run.mkdir(parents=True)
+        game = core.installation(self.native)
+        deck = {"gfx_preset": "Low", "handheld_resolution": "1280×800 (Steam Deck)"}
+        self.profiles.update_active(settings=deck)
+        for height, preset, mode, scene in (
+            (1080, "Low", None, []), (0, "Low", None, []),   # what handheld mode has anyway: nothing changes
+            (720, "Custom", "Portable 1067x600", ["scene_resolution=720"]), (540, "Custom", "Portable 800x450", ["scene_resolution=540"]),
+            (900, "Custom", "Portable 1333x750", ["scene_resolution=900"]), (0, "Custom", "Portable", []),
+        ):
+            with self.subTest(height=height):
+                (run / "orbitals-pc-settings.ini").write_text(f"[Settings]\nscene_height={height}\n", encoding="ascii")
+                core.import_pc_settings(run, self.profiles)
+                settings = self.profiles.settings
+                self.assertEqual(settings, core.DEFAULT_SETTINGS | deck | {"gfx_preset": preset} | ({"mode": mode} if mode else {}))
+                self.assertIn("--docked=0", core.launch_options(game, run, self.root / "cache", settings)[0])
+                lines = core.apply_graphics(run, "", settings).splitlines()
+                self.assertEqual([line for line in lines if "_resolution" in line], [*scene, "handheld_resolution=1280x800"])
+
     def test_in_game_mouse_sensitivity_updates_the_next_launch(self):
         run = self.profiles.directory / "runs" / "session"
         run.mkdir(parents=True)
@@ -298,6 +318,40 @@ class LocalStateTest(unittest.TestCase):
         core.import_pc_settings(run, self.profiles)
         _, env = core.launch_options(core.installation(self.native), run, self.root / "cache", self.profiles.settings)
         self.assertEqual(env["NXRT_VK_UPSCALE"], "fsr1")
+
+    def test_in_game_settings_survive_when_liftoff_ends_with_the_game(self):
+        def saved(after):
+            """The time of launcher.json, in seconds after the panel wrote its file"""
+            stamp = config.stat().st_mtime_ns + after * 10**9
+            os.utime(self.profiles.path, ns=(stamp, stamp))
+
+        core.import_missed_pc_settings(self.profiles)   # no session yet
+        runs = self.profiles.directory / "runs"
+        older, run = runs / "20261227-150000", runs / "20261227-160000"
+        for folder in (older, run):
+            folder.mkdir(parents=True)
+        core.import_missed_pc_settings(self.profiles)   # a session without a choice
+        self.assertEqual(self.profiles.settings, core.DEFAULT_SETTINGS)
+        (older / "orbitals-pc-settings.ini").write_text("[Settings]\nvolume=10\nvsync=0\n", encoding="ascii")
+        config = run / "orbitals-pc-settings.ini"
+        config.write_text("[Settings]\nvolume=65\n", encoding="ascii")
+
+        saved(-5)
+        restarted = core.Profiles(self.profiles.root)
+        core.import_missed_pc_settings(restarted)
+        self.assertEqual(restarted.settings, core.DEFAULT_SETTINGS | {"volume": 65})   # the last session only
+        self.assertEqual(core.Profiles(self.profiles.root).settings["volume"], 65)
+
+        restarted.update_active(settings={"volume": 30})   # changed in Liftoff afterwards: the old choice stays out
+        saved(5)
+        core.import_missed_pc_settings(restarted)
+        self.assertEqual(restarted.settings["volume"], 30)
+
+        config.write_bytes(b"not a settings file")
+        saved(-5)
+        with self.assertLogs(core.LOG, level="WARNING"):
+            core.import_missed_pc_settings(restarted)
+        self.assertEqual(restarted.settings["volume"], 30)
 
     def test_temporal_upscalers_and_frame_generation_reach_the_game(self):
         run = self.profiles.directory / "runs" / "session"
@@ -616,6 +670,20 @@ class LocalStateTest(unittest.TestCase):
             self.assertIn("fixture", (run / "console.log").read_text())
             self.assertFalse((run / core.EXE).exists())
 
+    def test_launch_says_that_it_checks_the_game_before_it_does(self):
+        game, steps = core.installation(self.native), []
+        popen = subprocess.Popen
+        with patch("launcher.core.subprocess.Popen", side_effect=lambda c, **k: steps.append("process") or popen([sys.executable, "-c", "pass"], **k)), \
+                patch("launcher.code_update.assert_launchable", side_effect=lambda *_, **__: steps.append("check")):
+            process, _ = core.launch(game, self.profiles, notify=steps.append)
+        process.wait(timeout=10)
+        self.assertEqual([step for step in steps if step != "process"], ["Checking game files…", "check", "Starting Orbitals…"])
+        self.assertEqual(steps[-1], "process")
+        steps.clear()
+        with patch("launcher.code_update.assert_launchable", side_effect=core.LauncherError("incompatible")), self.assertRaises(core.LauncherError):
+            core.launch(game, self.profiles, notify=steps.append)
+        self.assertEqual(steps, ["Checking game files…"])
+
     def test_lan_uses_the_active_profile_and_cleans_up_its_overlay(self):
         game = core.installation(self.native)
         with (game.root / core.EXE).open("ab") as runtime:
@@ -634,6 +702,7 @@ class LocalStateTest(unittest.TestCase):
             self.assertEqual(env["SWR_LAN_ROLE"], "join")
             self.assertEqual(env["SWR_LAN_PEER"], "127.0.0.2")
             self.assertEqual(env["SWR_LAN_KEY"], key)
+            self.assertEqual((env["SWR_LAN_SYNC"], env["SWR_LAN_WAIT_WORLD"]), ("1", "1"))
             self.assertEqual(Path(env["SWR_ROMFS_EXTRA_OVERLAY"]), overlay)
             self.assertEqual((run / core.DATA / "save").resolve(), self.profiles.saves.resolve())
             self.assertIn("127.0.0.2:7777", (overlay / "UECommandLine.txt").read_text())

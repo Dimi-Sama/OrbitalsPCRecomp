@@ -4,15 +4,16 @@
 import re
 
 from . import dialogs, graphics, navigation
-from .core import (BUTTON_LAYOUTS, DEFAULT_SETTINGS, FRAME_GENERATION_ENV, UPSCALE_ENV, UPSCALE_QUALITY, FOV_CHOICES, FPS_COUNTER_CORNERS, GYRO_BUTTONS, GYRO_BUTTON_MODES, GYRO_MODES, GYRO_SENSITIVITIES,
+from .core import (BUTTON_LAYOUTS, CHANNELS, DEFAULT_SETTINGS, FRAME_GENERATION_ENV, UPSCALE_ENV, UPSCALE_QUALITY, FOV_CHOICES, FPS_COUNTER_CORNERS, GYRO_BUTTONS, GYRO_BUTTON_MODES, GYRO_MODES, GYRO_SENSITIVITIES,
                    LOG, WINDOWS, LauncherError, gamepad_inventory, gpu_writeback_mode, graphics_settings, upscaler_files_missing)
 from .look import native_size
 from .neo import motion_allowed
 from .rows import Rows
 
-PRESET_OF_MODE_LABELS = {"TV": "1920×1080 (TV)", "Portable": "1600×900 (handheld)"}
+PRESET_OF_MODE_LABELS = {"TV": "1920×1080 (TV)", "Portable": "1600×900 (handheld)",
+                         **{mode: f"{mode.split()[1].replace('x', '×')} (handheld)" for mode in graphics.HANDHELD_SCENE}}
 REMOVED = object()   # a setting taken out of the profile: its default again
-DISPLAY_KEYS = ("fps", "mode", "display", "size", "upscale", "upscale_quality", "frame_generation", "vsync", "tv_resolution", "stretch_wide", "fps_counter",
+DISPLAY_KEYS = ("fps", "mode", "display", "size", "upscale", "upscale_quality", "frame_generation", "vsync", "tv_resolution", "handheld_resolution", "stretch_wide", "fps_counter",
                 "fps_counter_corner", "fov")
 
 
@@ -84,7 +85,7 @@ class GraphicsPage(SettingsPage):
         rows.group("Display")
         tv_resolution = self.get("tv_resolution")
         aspect = lambda: graphics.tv_aspect_ratio(tv_resolution())
-        tv_enabled = lambda: free() and self.mode() != "Portable"
+        tv_enabled = lambda: free() and not graphics.handheld(self.mode())
         rows.choice("Aspect ratio", tuple(graphics.TV_RESOLUTIONS_BY_ASPECT), aspect,
                     lambda value: self.app.keep(tv_resolution=graphics.closest_tv_resolution(value, tv_resolution())),
                     "Choose the shape of the TV picture to see its available resolutions.", default=("16:9",), enabled=tv_enabled)
@@ -92,6 +93,11 @@ class GraphicsPage(SettingsPage):
                     describe="Resolution of the final picture in TV mode. Ultrawide is experimental. "
                              "Some menus and videos retain their original framing. Internal 3D resolution is set separately.",
                     enabled=tv_enabled, **setting("tv_resolution"))
+        rows.choice("Handheld resolution", tuple(graphics.HANDHELD_RESOLUTIONS),
+                    describe="Resolution of the final picture in handheld mode (the Low preset). 1080p is the game's own. 1280×800 is the Steam Deck's "
+                             "screen: faster, and softer because the 3D follows, from 1600×900 to about 1068×668. Menus and videos keep their 16:9 "
+                             "framing, with bars above and below.",
+                    enabled=lambda: free() and graphics.handheld(self.mode()), **setting("handheld_resolution"))
         rows.choice("Field of view", FOV_CHOICES, show=lambda n: "100% (game)" if n == 100 else f"{n}%",
                     describe="Widens or narrows the camera in percent of the game's own. F10 in the game changes it while you play. "
                              "With an ultrawide TV resolution the sides widen and the top and bottom stay.",
@@ -151,10 +157,14 @@ class GraphicsPage(SettingsPage):
         return {f"gfx_{name}": value for name, value in graphics.resolve(self.options()).items()}
 
     def fps_text(self):
-        fps = self.app.settings()["fps"]
-        if fps == graphics.FPS_CHOICES[0]:
-            return graphics.FPS_WARNINGS[fps]
-        return graphics.FPS_WARNINGS[graphics.FPS_CHOICES[0]], "Experimental. " + graphics.FPS_WARNINGS[fps]
+        fps, default, notes = self.app.settings()["fps"], DEFAULT_SETTINGS["fps"], dict(graphics.FPS_WARNINGS)
+        if default == "30 (async replay)":
+            notes |= {"30 (reference)": "30 FPS: the game's own pace, with Vulkan replay on the game's render thread. Co-op is slower on the Steam Deck.",
+                      default: "30 FPS with Vulkan replay on a separate thread. The default on the Steam Deck, where it makes co-op faster. "
+                               "Timing is experimental."}
+        if fps in (graphics.FPS_CHOICES[0], default):
+            return notes[fps]
+        return notes[default], "Experimental. " + notes[fps]
 
     def size_text(self):
         text = "The size of the game's window. The final picture is scaled to fit it."
@@ -300,6 +310,11 @@ class GeneralPage(SettingsPage):
         rows.switch("Check for updates at start", lambda: bool(app.profiles.data.get("update_check", True)),
                     lambda v: app.profiles.update(update_check=v),
                     "One request to GitHub when the launcher starts. Nothing is downloaded until you accept it.", default=(True,))
+        rows.choice("Update channel", tuple(CHANNELS), app.channel, app.set_channel,
+                    "Stable: finished versions only.\n\nBeta: also the test versions of the next update, made automatically. They get fixes "
+                    "earlier, but they can have new problems: back up your saves first. A finished version is offered here too when it comes out.\n\n"
+                    "Going back to Stable does not remove a beta: you keep it until the next finished version.",
+                    show=CHANNELS.get, default=("stable",), enabled=self.free)
         rows.group("Problem reports")
         rows.entry("GitHub issues page", lambda: app.profiles.data.get("issues", ""), self.set_issues,
                    "Where TOOLS' GitHub issues goes. Reports are never sent by the launcher.")

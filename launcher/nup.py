@@ -121,9 +121,18 @@ class ArchiveInfo:
         updates = [package for package in self.packages if package.kind == KIND_UPDATE and package is not base]
         if not updates:
             return None
-        if (base is None or not base.title_id
-                or any(package.standalone or package.title_id != base.title_id + UPDATE_TITLE_OFFSET for package in updates)):
-            raise NupError("The NUP update does not match the base game title ID.")
+        if base is None or not base.title_id:
+            raise NupError("The NUP update does not match the base game title ID: the base game has no title ID.")
+        expected = base.title_id + UPDATE_TITLE_OFFSET
+        for package in updates:
+            # Some dumps store the update under the base game's own ID (#86): the right files, only the +0x800 is missing.
+            if package.title_id not in (expected, base.title_id):
+                raise NupError(f"The NUP update does not match the base game title ID: the base game is {base.title_id:016X}, "
+                               f"so its update should be {expected:016X}, but this one is {package.title_id:016X} "
+                               f"({package.version_text}{', marked standalone' if package.standalone else ''}).")
+            if package.standalone:
+                raise NupError(f"The NUP update {package.title_id:016X} ({package.version_text}) is marked standalone (an update "
+                               f"alone, without its base game), but this archive also has the base game {base.title_id:016X}.")
         if len(updates) != 1:
             raise NupError("This NUP contains several game updates. Choose an archive with the base and the update you want to install.")
         if not (updates[0].has_exefs or updates[0].has_romfs):
@@ -518,11 +527,12 @@ def extract_file(archive, destination, relative, extent, copy, zstd, report, sto
         raise NupError(f"NUP file failed its size or SHA-256 check ({relative.as_posix()}).")
 
 
-def extract_game(archive, destination, get_zstd, progress, *, with_update=True, check_exefs=None, workers=None):
-    """Write the verified game trees and return the installed game version."""
+def extract_game(archive, destination, get_zstd, progress, *, with_update=True, check_exefs=None, workers=None, leave=frozenset()):
+    """Write the verified game trees and return the installed game version. The files named in `leave` ("romfs/...") are only verified."""
     with archive.open("rb") as stream:
         plan = install_plan(stream, with_update=with_update)
-    directories, entries = plan.directories, plan.entries
+    directories = plan.directories
+    entries = [(relative, extent, copy and relative.as_posix() not in leave) for relative, extent, copy in plan.entries]
     main = Path("exefs/main")
     total = sum(entry.size for _, entry, _ in entries)
     bytes_to_write = sum(entry.size for _, entry, copy in entries if copy)

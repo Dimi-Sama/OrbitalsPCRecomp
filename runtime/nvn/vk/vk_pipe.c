@@ -21,7 +21,7 @@ static int g_failed_mark;
 #define PIPE_FAILED ((void *)&g_failed_mark)
 // M6 phase B: the maps are shared by the replay and the prewarm threads (below); pipelines are made outside the lock, the first one put stays
 static SRWLOCK g_pl = SRWLOCK_INIT;
-static __thread int t_prewarm;   // this thread is a prewarm thread: its pipelines count apart and are not listed again
+static __thread int t_prewarm;   // 1: a prewarm thread: its pipelines count apart and are not listed again; 2: a thread of the pipelines made ahead (below): counted apart, listed
 static void manifest_note_gfx(const vkp_gkey *k);
 static void manifest_note_cs(const vks_shader *cs);
 
@@ -211,6 +211,7 @@ VkPipelineLayout vkp_layout_cs(const vks_shader *cs) {
 // ---------- Graphics pipelines ----------
 static void note_time(uint64_t t0) {
     uint64_t d = now_ns() - t0;
+    if (t_prewarm == 2) return;
     if (t_prewarm) { g_st.prewarm_ns += d; return; }   // made ahead of its use: no stall where it is drawn
     g_st.create_ns += d; if (d > g_st.max_ns) g_st.max_ns = d;
 }
@@ -222,6 +223,101 @@ static VkPipeline put_first(vk_hmap *m, const void *k, VkPipeline p) {
     vk_hm_put(m, k, p ? (void *)p : PIPE_FAILED);
     ReleaseSRWLockExclusive(&g_pl);
     return p;
+}
+// ---------- Pipelines made ahead of a stall ----------
+// A new place or effect brings tens of pipelines within a few lists, and the replay made them one after the other as it reached them: the freezes when an area
+// loads. At the first one it lacks, the replay now reads the rest of the submission (g_vkp_miss, vk_replay.c ahead_scan) and asks for every pipeline its draws and
+// dispatches will use; these threads make them at the same time, and the replay takes them as they come: it waits for one being made, and makes itself one that no
+// thread has begun. Every draw keeps its pipeline: nothing is skipped. The threads sleep between such moments. NXRT_VK_AHEAD=N: N threads, 0 turns it off
+enum { AH_QUEUED = 1, AH_RUNNING, AH_DONE, AH_MAX_THREADS = 8 };
+typedef struct ah_job { int state; const vks_shader *cs; struct ah_job *next; vkp_gkey k; } ah_job;
+static SRWLOCK g_ah_lk = SRWLOCK_INIT; static CONDITION_VARIABLE g_ah_work = CONDITION_VARIABLE_INIT, g_ah_done = CONDITION_VARIABLE_INIT;
+static vk_hmap g_ah_g = {sizeof(vkp_gkey)}, g_ah_c = {sizeof(void *)};   // every job of the session, by what it makes
+static ah_job *g_ah_q, **g_ah_qt = &g_ah_q; static HANDLE g_ah_th[AH_MAX_THREADS]; static int g_ah_nth, g_ah_stop;
+static _Atomic uint64_t g_ah_asked, g_ah_made, g_ah_wait_ns;
+void (*g_vkp_miss)(void);
+static unsigned __stdcall ah_main(void *a);
+static int ah_on(void) {   // the threads wanted (0: off)
+    static int n = -1;
+    if (n < 0) { const char *e = getenv("NXRT_VK_AHEAD"); extern int plat_ncpu(void); int half = plat_ncpu() / 2;
+        n = e && *e ? atoi(e) : half > 6 ? 6 : half < 2 ? 2 : half; if (n > AH_MAX_THREADS) n = AH_MAX_THREADS; if (n < 0) n = 0; }
+    return n;
+}
+static void ah_ask(const vkp_gkey *k, const vks_shader *cs) {
+    if (!ah_on()) return;
+    AcquireSRWLockShared(&g_pl); void *hit = cs ? vk_hm_get(&g_cs, &cs) : vk_hm_get(&g_gfx, k); ReleaseSRWLockShared(&g_pl);
+    if (hit) return;
+    AcquireSRWLockExclusive(&g_ah_lk);
+    if (!g_ah_stop && !(cs ? vk_hm_get(&g_ah_c, &cs) : vk_hm_get(&g_ah_g, k))) {
+        ah_job *j = calloc(1, sizeof *j);
+        if (j) {
+            j->state = AH_QUEUED; j->cs = cs; if (cs) vk_hm_put(&g_ah_c, &cs, j); else { j->k = *k; vk_hm_put(&g_ah_g, k, j); }
+            *g_ah_qt = j; g_ah_qt = &j->next; g_ah_asked++;
+            if (!g_ah_nth) for (int n = ah_on(); g_ah_nth < n; g_ah_nth++) if (!(g_ah_th[g_ah_nth] = (HANDLE)_beginthreadex(NULL, 0, ah_main, NULL, 0, NULL))) break;
+            WakeConditionVariable(&g_ah_work);
+        }
+    }
+    ReleaseSRWLockExclusive(&g_ah_lk);
+}
+void vkp_ahead_graphics(const vkp_gkey *k) { ah_ask(k, NULL); }
+void vkp_ahead_compute(const vks_shader *cs) { ah_ask(NULL, cs); }
+void vkp_ahead_stats(uint64_t *asked, uint64_t *made, uint64_t *wait_ns) { *asked = g_ah_asked; *made = g_ah_made; *wait_ns = g_ah_wait_ns; }
+// The replay lacks a pipeline. 0: it makes it itself, then calls ah_leave; 1: a thread has just made it (or could not): look again
+static int ah_enter(const vkp_gkey *k, const vks_shader *cs) {
+    AcquireSRWLockExclusive(&g_ah_lk);
+    ah_job *j = cs ? vk_hm_get(&g_ah_c, &cs) : vk_hm_get(&g_ah_g, k);
+    if (!j) {
+        if ((j = calloc(1, sizeof *j))) { j->state = AH_RUNNING; j->cs = cs; if (cs) vk_hm_put(&g_ah_c, &cs, j); else { j->k = *k; vk_hm_put(&g_ah_g, k, j); } }
+        ReleaseSRWLockExclusive(&g_ah_lk);
+        if (g_vkp_miss) g_vkp_miss();
+        return 0;
+    }
+    int waited = 0;
+    if (j->state == AH_QUEUED) j->state = AH_RUNNING;   // (it stays in the queue: the threads pass over it)
+    else if (j->state == AH_RUNNING) {
+        uint64_t t0 = now_ns(); waited = 1;
+        while (j->state != AH_DONE) SleepConditionVariableSRW(&g_ah_done, &g_ah_lk, INFINITE, 0);
+        uint64_t d = now_ns() - t0; g_ah_wait_ns += d; g_st.create_ns += d; if (d > g_st.max_ns) g_st.max_ns = d;
+    }
+    ReleaseSRWLockExclusive(&g_ah_lk);
+    return waited;
+}
+static void ah_leave(const vkp_gkey *k, const vks_shader *cs) {
+    AcquireSRWLockExclusive(&g_ah_lk);
+    ah_job *j = cs ? vk_hm_get(&g_ah_c, &cs) : vk_hm_get(&g_ah_g, k); if (j) j->state = AH_DONE;
+    ReleaseSRWLockExclusive(&g_ah_lk);
+}
+static VkPipeline gfx_make(const vkp_gkey *k, VkPipelineLayout *layout);
+static VkPipeline cs_make(const vks_shader *cs, VkPipelineLayout *layout);
+static unsigned __stdcall ah_main(void *a) {
+    (void)a; t_prewarm = 2;
+    SetThreadDescription(GetCurrentThread(), L"vk pipelines ahead");
+    AcquireSRWLockExclusive(&g_ah_lk);
+    for (;;) {
+        while (!g_ah_q && !g_ah_stop) SleepConditionVariableSRW(&g_ah_work, &g_ah_lk, INFINITE, 0);
+        if (g_ah_stop) break;
+        ah_job *j = g_ah_q; g_ah_q = j->next; if (!g_ah_q) g_ah_qt = &g_ah_q;
+        if (j->state != AH_QUEUED) continue;
+        j->state = AH_RUNNING;
+        ReleaseSRWLockExclusive(&g_ah_lk);
+        AcquireSRWLockShared(&g_pl); void *hit = j->cs ? vk_hm_get(&g_cs, &j->cs) : vk_hm_get(&g_gfx, &j->k); ReleaseSRWLockShared(&g_pl);
+        if (!hit) {   // (else the prewarm made it since)
+            VkPipelineLayout l = j->cs ? vkp_layout_cs(j->cs) : vkp_layout(j->k.sh);
+            if (j->cs) cs_make(j->cs, &l); else gfx_make(&j->k, &l);
+            g_ah_made++;
+        }
+        AcquireSRWLockExclusive(&g_ah_lk);
+        j->state = AH_DONE; WakeAllConditionVariable(&g_ah_done);
+    }
+    ReleaseSRWLockExclusive(&g_ah_lk);
+    return 0;
+}
+static void ah_shutdown(void) {
+    AcquireSRWLockExclusive(&g_ah_lk); g_ah_stop = 1; WakeAllConditionVariable(&g_ah_work); ReleaseSRWLockExclusive(&g_ah_lk);
+    for (int i = 0; i < g_ah_nth; i++) { WaitForSingleObject(g_ah_th[i], INFINITE); CloseHandle(g_ah_th[i]); g_ah_th[i] = NULL; }
+    for (uint32_t i = 0; i < g_ah_g.cap; i++) free(g_ah_g.vals[i]);
+    for (uint32_t i = 0; i < g_ah_c.cap; i++) free(g_ah_c.vals[i]);
+    vk_hm_free(&g_ah_g); vk_hm_free(&g_ah_c); g_ah_q = NULL; g_ah_qt = &g_ah_q; g_ah_nth = g_ah_stop = 0;
 }
 // ---------- Graphics pipeline libraries (NXRT_VK_GPL=1, VK_EXT_graphics_pipeline_library) ----------
 // A pipeline is four parts: vertex input, pre-rasterization shaders, fragment shader, fragment output. Each part is compiled once, kept by what it depends on,
@@ -360,6 +456,12 @@ static VkPipeline vkp_graphics_(const vkp_gkey *k, VkPipelineLayout *layout) {
     if (hit) { g_pk_n[2]++; t_last.k = *k; t_last.p = (VkPipeline)hit; t_last.l = *layout; t_last.ok = 1;
                if (pc_on) { t_pc[ps].h = ph; t_pc[ps].k = *k; t_pc[ps].p = (VkPipeline)hit; t_pc[ps].l = *layout; t_pc[ps].gen = pg; }
                return (VkPipeline)hit; }
+    if (t_prewarm || !ah_on()) return gfx_make(k, layout);
+    if (ah_enter(k, NULL)) return vkp_graphics_(k, layout);   // (in the map now)
+    VkPipeline p = gfx_make(k, layout); ah_leave(k, NULL);
+    return p;
+}
+static VkPipeline gfx_make(const vkp_gkey *k, VkPipelineLayout *layout) {
     uint64_t t0 = now_ns();
     VkPipelineShaderStageCreateInfo st[5]; uint32_t ns = 0;
     int mesh = k->sh[4] && k->sh[4]->mesh;   // no vertex input, input assembly or tessellation: those states may not be given
@@ -419,7 +521,7 @@ static VkPipeline vkp_graphics_(const vkp_gkey *k, VkPipelineLayout *layout) {
         p = gpl_link(k, &ci, &gl);
         if (p) { *layout = gl; note_time(t0); g_st_gpl_linked++;
                  VkPipeline q = put_first(&g_gfx, k, p); g_gpl_layout_put(k, gl);
-                 if (q == p) { if (t_prewarm) g_st.prewarmed++; else { g_st.graphics++; manifest_note_gfx(k); } }
+                 if (q == p) { if (t_prewarm == 1) g_st.prewarmed++; else { if (!t_prewarm) g_st.graphics++; manifest_note_gfx(k); } }
                  t_last.ok = 0; return q; }
         g_st_gpl_failed++;
     }
@@ -433,7 +535,7 @@ static VkPipeline vkp_graphics_(const vkp_gkey *k, VkPipelineLayout *layout) {
         put_first(&g_gfx, k, VK_NULL_HANDLE); return VK_NULL_HANDLE;
     }
     VkPipeline q = put_first(&g_gfx, k, p);
-    if (q == p) { if (t_prewarm) g_st.prewarmed++; else { g_st.graphics++; manifest_note_gfx(k); } vkpc_note_created(1); }
+    if (q == p) { if (t_prewarm == 1) g_st.prewarmed++; else { if (!t_prewarm) g_st.graphics++; manifest_note_gfx(k); } vkpc_note_created(1); }
     return q;
 }
 
@@ -488,6 +590,12 @@ VkPipeline vkp_compute(const vks_shader *cs, VkPipelineLayout *layout) {
     AcquireSRWLockShared(&g_pl); void *hit = vk_hm_get(&g_cs, &cs); ReleaseSRWLockShared(&g_pl);
     if (hit == PIPE_FAILED) return VK_NULL_HANDLE;
     if (hit) return (VkPipeline)hit;
+    if (t_prewarm || !ah_on()) return cs_make(cs, layout);
+    if (ah_enter(NULL, cs)) return vkp_compute(cs, layout);
+    VkPipeline p = cs_make(cs, layout); ah_leave(NULL, cs);
+    return p;
+}
+static VkPipeline cs_make(const vks_shader *cs, VkPipelineLayout *layout) {
     uint64_t t0 = now_ns();
     int subgroup32 = vk_compute_has_32_lanes(g_vk.sg32_stages, g_vk.compute32_particle_sort_only, cs->key);
     VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, NULL, 0,
@@ -497,7 +605,7 @@ VkPipeline vkp_compute(const vks_shader *cs, VkPipelineLayout *layout) {
     note_time(t0);
     if (r != VK_SUCCESS) { g_st.failed++; VKRED("compute pipeline %s could not be created (%d): its dispatches are skipped", cs->key, r); put_first(&g_cs, &cs, VK_NULL_HANDLE); return VK_NULL_HANDLE; }
     VkPipeline q = put_first(&g_cs, &cs, p);
-    if (q == p) { if (t_prewarm) g_st.prewarmed++; else { g_st.compute++; manifest_note_cs(cs); } vkpc_note_created(1); }
+    if (q == p) { if (t_prewarm == 1) g_st.prewarmed++; else { if (!t_prewarm) g_st.compute++; manifest_note_cs(cs); } vkpc_note_created(1); }
     return q;
 }
 
@@ -662,7 +770,7 @@ int vkpl_init(void) {
     return 0;
 }
 void vkpl_shutdown(void) {
-    prewarm_stop();
+    ah_shutdown(); prewarm_stop();
     t_last.ok = 0; atomic_fetch_add(&g_pc_gen, 1);
     for (uint32_t i = 0; i < g_gfx.cap; i++) if (g_gfx.vals[i] && g_gfx.vals[i] != PIPE_FAILED) vkDestroyPipeline(g_vk.dev, (VkPipeline)g_gfx.vals[i], NULL);
     for (uint32_t i = 0; i < g_cs.cap; i++) if (g_cs.vals[i] && g_cs.vals[i] != PIPE_FAILED) vkDestroyPipeline(g_vk.dev, (VkPipeline)g_cs.vals[i], NULL);

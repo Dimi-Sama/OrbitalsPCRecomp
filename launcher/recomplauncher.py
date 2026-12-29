@@ -10,7 +10,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import VERSION, code_update, core, nup
+from . import VERSION, code_update, core, lan, nup
 from .core import (DATA, DEFAULT_SETTINGS, EXE, LOG, MODULE, REPO, WINDOWS, InstallFinalizationError, InstallationLinksMissing,
                    LauncherError, Profiles, atomic_output, build_ids,
                    carry_saves, detect_installation, finish_session, install_fraction, installation, instance_lock,
@@ -286,10 +286,29 @@ def setting(text):
     return key, value
 
 
+def lan_session(game, profiles):
+    """The lobby in its own window. Tk only loads here: setup and a normal start do without it."""
+    try:
+        from .lobby_window import choose_session
+    except ImportError as error:
+        raise LauncherError("LAN co-op opens a window and needs a Python with Tk. Install Python 3.12 or newer from python.org "
+                            f"(keep \"tcl/tk\" checked), or use Liftoff's LAN CO-OP page. {error}") from error
+    say("LAN co-op: choose or create a game in the window that opened.")
+    return choose_session(game, profiles)
+
+
 def play(args, game, profiles):
     changes = dict(setting(text) for text in args.set)
-    process, run = launch(game, profiles, overrides=changes)
+    options = {}
+    if args.lan:
+        options["lan_session"] = lan_session(game, profiles)
+        if options["lan_session"] is None:
+            say("LAN co-op was cancelled. The game was not started.")
+            return 0
+    process, run = launch(game, profiles, overrides=changes, notify=say, **options)
     code = process.wait()
+    if args.lan and lan.host_left(run):
+        say("The host left, or the connection to the host was lost.")
     finish_session(run, code, Profiles(profiles.root))
     try:
         shutil.copy2(run / "Orbitals.log", profiles.root / "logs" / "Orbitals.log")
@@ -310,7 +329,7 @@ def find_quiver_game(game_dir, profiles):
     return detect_installation()
 
 
-def main(argv, *, open_liftoff=None, quiver_compat=False):
+def main(argv, *, open_liftoff=None, liftoff_first=False):
     parser = argparse.ArgumentParser(prog="launcher", description="Set up or play Orbitals without opening Liftoff.")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--prepare", action="store_true", help="install from your own copy")
@@ -321,16 +340,17 @@ def main(argv, *, open_liftoff=None, quiver_compat=False):
     parser.add_argument("--shaders", action="store_true", help="prepare the shaders after building")
     parser.add_argument("--compiler", choices=("gcc", "clang"), help="choose the compiler if game code needs to be built")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="change a setting for this session")
+    parser.add_argument("--lan", action="store_true", help="open the LAN co-op lobby first, then start the game with the other player")
     args = parser.parse_args(argv)
     if args.data is None:
         parser.error("--data or RECOMPLAUNCHER_DATA is required")
-    if (args.play and (args.game or args.shaders or args.compiler)) or (args.prepare and args.set):
-        parser.error("--game, --shaders and --compiler are for --prepare, and --set is for --play")
+    if (args.play and (args.game or args.shaders or args.compiler)) or (args.prepare and (args.set or args.lan)):
+        parser.error("--game, --shaders and --compiler are for --prepare, and --set and --lan are for --play")
     data = args.data.resolve()
     local = data / "launcher"
     game_dir = data / "games" / "Orbitals"
-    # Quiver can omit the play flag and the variables from the managed launch protocol.
-    quiver = args.play and (quiver_compat or (
+    # Quiver's Play sends --play. liftoff_first: it left that out, because the player wants Liftoff before the game.
+    quiver = args.play and (liftoff_first or (
         os.environ.get("RECOMPLAUNCHER") == "1" and not os.environ.get("RECOMPLAUNCHER_VERSION")
     ))
     try:
@@ -339,11 +359,12 @@ def main(argv, *, open_liftoff=None, quiver_compat=False):
                 raise LauncherError("The RecompLauncher games path must be a directory.")
             recover_installation(game_dir)
             profiles = Profiles(local)
+            core.import_missed_pc_settings(profiles)
             if args.prepare:
                 return prepare(args, game_dir, profiles)
             if quiver:
                 game = find_quiver_game(game_dir, profiles)
-                if game:
+                if game and not liftoff_first:
                     declined = profiles.data.get("recompile_declined")
                     if not code_update.kit_differs(game) or declined == code_update.kit_revision():
                         return play(args, game, profiles)

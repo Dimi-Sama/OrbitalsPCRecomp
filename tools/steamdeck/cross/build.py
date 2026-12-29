@@ -29,6 +29,7 @@ cli.add_argument("what", choices=("runtime", "code"))
 cli.add_argument("--jobs", type=int, default=max(2, (os.cpu_count() or 4) - 4))
 cli.add_argument("--out")
 cli.add_argument("--generated")
+cli.add_argument("--strip", action="store_true", help="leave out the runtime's symbols, as in a release")
 cli.add_argument("--nvn-profile", type=Path, help="LLVM .profdata for the runtime's own NVN C sources only")
 settings = cli.parse_args()
 if settings.nvn_profile is not None:
@@ -91,7 +92,7 @@ def run_target(cmd, **options):
         for arg in parts[1:]:
             if arg == "-lstdc++":
                 new.append("-lc++")
-            elif arg == "-Wl,-S" and not shared:
+            elif arg == "-Wl,-S" and not shared and not settings.strip:
                 continue   # zig's linker then drops .symtab too: keep the runtime's symbols for perf on the Deck
             elif arg == "-rdynamic" and not shared:
                 continue   # the module imports nothing from the runtime; exports only interpose system libraries

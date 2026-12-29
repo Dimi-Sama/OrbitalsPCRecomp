@@ -4,6 +4,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from launcher import core, graphics
@@ -36,7 +37,8 @@ class GraphicsTest(unittest.TestCase):
         build_fixture(native)
         game = core.installation(native)
         for preset, mode, docked in (("High", "Portable", "--docked=1"), ("Low", "TV", "--docked=0"), ("Performance", "Portable", "--docked=1"),
-                                     ("Custom", "TV", "--docked=1"), ("Custom", "Portable", "--docked=0")):
+                                     ("Custom", "TV", "--docked=1"), ("Custom", "Portable", "--docked=0"),
+                                     *(("Custom", mode, "--docked=0") for mode in graphics.HANDHELD_SCENE)):
             argv, env = core.launch_options(game, self.root, self.root / "cache", self.profiles.settings | {"gfx_preset": preset, "mode": mode})
             self.assertIn(docked, argv, (preset, mode))
         with self.assertRaises(core.LauncherError):
@@ -140,6 +142,12 @@ class GraphicsTest(unittest.TestCase):
         for preset in ("High", "Low"):
             self.assertEqual(graphics.launch_changes({"preset": preset, "mode": "960x540"})[2], {})
 
+    def test_the_steam_deck_starts_with_async_replay(self):
+        for deck, fps in ((True, "30 (async replay)"), (False, "30 (reference)")):
+            with patch.object(core, "steam_deck", return_value=deck):
+                self.assertEqual(core.default_fps(), fps)
+        self.assertIn(core.DEFAULT_SETTINGS["fps"], graphics.FPS_MODES)
+
     def test_async_30_fps_writes_the_existing_runtime_mode(self):
         native = self.root / "game"
         build_fixture(native)
@@ -222,6 +230,36 @@ class GraphicsTest(unittest.TestCase):
         with self.assertRaises(core.LauncherError):
             core.validate_settings(self.profiles.settings | {"tv_resolution": "8K"})
 
+    def test_handheld_resolution_is_written_only_in_handheld_mode(self):
+        native = self.root / "game"
+        build_fixture(native)
+        ini = "handheld_resolution=640x360\ndisplay_resolution=2160\nlog=1\n"
+        (native / "Orbitals.ini").write_text(ini, encoding="utf-8")
+        game = core.installation(native)
+        self.assertEqual(self.profiles.settings["handheld_resolution"], "1080p (console)")
+        deck = "1280×800 (Steam Deck)"
+        for changes, expected in (
+            ({"gfx_preset": "Low"}, []),
+            ({"gfx_preset": "Low", "handheld_resolution": deck}, ["handheld_resolution=1280x800"]),
+            ({"gfx_preset": "Custom", "mode": "Portable", "handheld_resolution": deck}, ["handheld_resolution=1280x800"]),
+            ({"gfx_preset": "Low", "handheld_resolution": deck, "tv_resolution": "1440p"}, ["handheld_resolution=1280x800"]),
+            ({"gfx_preset": "Custom", "mode": "Portable 1067x600", "handheld_resolution": deck}, ["scene_resolution=720", "handheld_resolution=1280x800"]),
+            ({"gfx_preset": "High", "handheld_resolution": deck}, []),
+            ({"gfx_preset": "High", "handheld_resolution": deck, "tv_resolution": "1440p"}, ["display_resolution=1440"]),
+            ({"gfx_preset": "Performance", "handheld_resolution": deck}, []),
+        ):
+            with self.subTest(changes=changes):
+                run = core.session_directory(game, self.profiles)
+                self.addCleanup(core.prune_run_payload, run)
+                with patch.object(core, "session_directory", return_value=run), patch.object(core.subprocess, "Popen"):
+                    core.launch(game, self.profiles, overrides=changes)
+                lines = (run / "Orbitals.ini").read_text(encoding="utf-8").splitlines()
+                self.assertIn("log=1", lines)
+                self.assertEqual([line for line in lines if "_resolution" in line], expected)
+        self.assertEqual((native / "Orbitals.ini").read_text(encoding="utf-8"), ini)
+        with self.assertRaises(core.LauncherError):
+            core.validate_settings(self.profiles.settings | {"handheld_resolution": "1280x800"})
+
 
 class UpdateCheckTest(unittest.TestCase):
     """core.check_update against canned GitHub answers (no network)."""
@@ -261,6 +299,37 @@ class UpdateCheckTest(unittest.TestCase):
             core.check_update("0.1.0", repository="o/r", opener=self.opener({"tag_name": "v9", "html_url": "https://evil.example/x"}))
         with self.assertRaises(core.LauncherError):
             core.check_update("0.1.0", repository="not a repo")
+
+    def test_betas_only_on_the_beta_channel(self):
+        def release(tag, **changes):
+            assets = [{"name": name, "browser_download_url": f"https://github.com/o/r/{name}"}
+                      for name in (core.kit_archive(tag.lstrip("v")), "SHA256SUMS.txt")]
+            return {"tag_name": tag, "html_url": f"https://github.com/o/r/releases/tag/{tag}", "assets": assets, "prerelease": "-" in tag} | changes
+
+        check = lambda current, releases: core.check_update(current, repository="o/r", opener=self.opener(releases), channel="beta")
+        listed = [release("v0.2.3-beta.10", draft=True), release("v0.2.3-beta.9", assets=[]), release("tools-1"),
+                  release("v0.2.3-beta.2"), release("v0.2.3-beta.1"), release("v0.2.2"), release("v0.2.2-beta.12")]
+        info = check("0.2.2", listed)
+        self.assertEqual(self.seen, "https://api.github.com/repos/o/r/releases?per_page=30")
+        self.assertEqual((info["latest"], info["newer"]), ("v0.2.3-beta.2", True))
+        self.assertFalse(check("0.2.3-beta.2", listed)["newer"])
+        # the finished version replaces its betas, on both channels
+        self.assertEqual(check("0.2.3-beta.2", [release("v0.2.3"), *listed])["latest"], "v0.2.3")
+        self.assertTrue(core.check_update("0.2.3-beta.2", repository="o/r", opener=self.opener(release("v0.2.3")))["newer"])
+        # a beta player back on Stable keeps the beta instead of getting an older version
+        self.assertFalse(core.check_update("0.2.3-beta.2", repository="o/r", opener=self.opener(release("v0.2.2")))["newer"])
+        with self.assertRaises(core.LauncherError):
+            check("0.2.2", [])
+        with self.assertRaises(core.LauncherError):
+            check("0.2.2", {"message": "rate limit"})
+
+    def test_the_channel_is_stable_unless_chosen(self):
+        channel = lambda current, **data: core.update_channel(SimpleNamespace(data=data), current)
+        self.assertEqual(channel("0.2.2"), "stable")
+        self.assertEqual(channel("0.2.2", update_channel="beta"), "beta")
+        self.assertEqual(channel("0.2.2", update_channel="other"), "stable")
+        self.assertEqual(channel("0.2.3-beta.1"), "beta")   # someone who downloaded a beta by hand
+        self.assertEqual(channel("0.2.3-beta.1", update_channel="stable"), "stable")
 
 
 class CacheSeedTest(unittest.TestCase):
