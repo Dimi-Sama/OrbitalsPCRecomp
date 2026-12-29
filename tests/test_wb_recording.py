@@ -21,7 +21,7 @@ typedef struct {uint64_t a,n; void*land; int covered;} vkm_writeback;
 static struct {uint64_t saved_copies,saved_host,reused,reused_bytes;} g_wbr;
 static wbo_t g_wbo;
 static VkBuffer g_wr=100;
-static int at,host,calls,barriers,coalesce=1;
+static int at,host,calls,barriers,shared_n,coalesce=1;
 static wb_t w[1024];
 static void vkCmdCopyBuffer(int cb,VkBuffer s,VkBuffer d,unsigned n,const VkBufferCopy *r){
     assert(cb==1 && d==100 && n && n<=256);
@@ -46,6 +46,7 @@ static void wb_compare(int cb,wb_t *rec){assert(cb==1 && rec==w+at);at++;calls++
 #define vkm_wb_drop(...) abort()
 #define wbr_note(...)
 #define gpu_wrote(...) calls++
+#define shared_wrote(addr,len,batched) (assert(batched),shared_n++)
 ''' +src[src.index('typedef struct { VkBufferCopy r[256]'):src.index('// [off, off+n)')]+src[src.index('static int gpu_wrote_base'):src.index('void vkm_wb_drop(')]+'''
 int main(){
     for(int round=0;round<1000;round++){
@@ -73,6 +74,9 @@ int main(){
     coalesce=0;at=host=0;r[0].land=w;
     vkm_gpu_writebacks(r,1);
     assert(at==1 && host==1);
+    calls=barriers=0;r[0].covered=2;r[1].land=NULL;   // a shared pool's range: nothing is copied, the other one as before
+    vkm_gpu_writebacks(r,2);
+    assert(shared_n==1 && calls==1 && barriers==1 && !r[0].covered);
     puts("1000 ordered batches and immediate/deferred/covered/fallback cases OK");
 }
 ''')

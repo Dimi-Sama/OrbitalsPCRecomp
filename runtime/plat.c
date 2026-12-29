@@ -690,6 +690,8 @@ int plat_text_input(const u16* def, u16* out, int max){
 #else
 /* ------------------------------------------------------------------ POSIX */
 #include <sys/mman.h>
+#include <sys/syscall.h>
+#include <fcntl.h>
 #include <stdatomic.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -770,10 +772,30 @@ int plat_vm_commit(u8* p, u64 size){ int r=mprotect(p,size,PROT_READ|PROT_WRITE)
    128 GB, so the range is normally free; MAP_FIXED_NOREPLACE never takes over a mapping that is there */
 int plat_identity_check(void){ puts("ok"); return 0; }   /* only Windows asks before an installation */
 
+/* the game's memory as one file in RAM (place in the file = address), so that an integrated GPU can use parts of it in place instead of a copy
+   (nvn/vk/vk_share.c). By default only on the Steam Deck, where it was measured. NXRT_VK_SHARE=0: never, 1: on other computers too.
+   -1: without it, a private mapping */
+int g_guest_fd=-1;
+static int guest_file_wanted(void){
+  const char* e=getenv("NXRT_VK_SHARE"); int deck=0; char n[16];
+  FILE* f=fopen("/sys/devices/virtual/dmi/id/product_name","r");
+  if(f){ if(fgets(n,sizeof n,f)) deck= !strncmp(n,"Jupiter",7) || !strncmp(n,"Galileo",7); fclose(f); }
+  return (e && *e? atoi(e)!=0 : deck) && !access("/dev/udmabuf",R_OK|W_OK); }
+static void* guest_file_map(void){
+  int fd=(int)syscall(SYS_memfd_create,"game memory",3u);   /* MFD_CLOEXEC | MFD_ALLOW_SEALING */
+  if(fd<0) return MAP_FAILED;
+  void* a=MAP_FAILED;
+  if(!ftruncate(fd,AS_SIZE) && !fcntl(fd,1033,2))   /* F_ADD_SEALS, F_SEAL_SHRINK: /dev/udmabuf wants it */
+    a=mmap((void*)AS_BASE,AS_SIZE-AS_BASE,PROT_NONE,MAP_SHARED|MAP_NORESERVE|MAP_FIXED_NOREPLACE,fd,(off_t)AS_BASE);
+  if(a!=(void*)AS_BASE){ if(a!=MAP_FAILED) munmap(a,AS_SIZE-AS_BASE); close(fd); return MAP_FAILED; }
+  madvise(a,AS_SIZE-AS_BASE,MADV_HUGEPAGE);   /* a file in RAM only gets large pages when asked */
+  g_guest_fd=fd; LOG("memory: the game's memory is one file in RAM, parts of it can be shared with the GPU\n"); return a; }
+
 int plat_identity_early(void){
   extern int g_identity_mem; const char* gb=getenv("SWR_GPU"); const char* id=getenv("SWR_IDMEM");
   if(id? !atoi(id) : !(gb && !strcmp(gb,"nvn"))) return 0;
-  void* a=mmap((void*)AS_BASE,AS_SIZE-AS_BASE,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE|MAP_FIXED_NOREPLACE,-1,0);
+  void* a= guest_file_wanted()? guest_file_map() : MAP_FAILED;
+  if(a==MAP_FAILED) a=mmap((void*)AS_BASE,AS_SIZE-AS_BASE,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE|MAP_FIXED_NOREPLACE,-1,0);
   if(a!=(void*)AS_BASE){ if(a!=MAP_FAILED) munmap(a,AS_SIZE-AS_BASE); fatal("Could not reserve the game's addresses (%llx-%llx) for renderer=vulkan.",(unsigned long long)AS_BASE,(unsigned long long)AS_SIZE); }
   /* page 0 zeroed, as in the normal mode: games read NULL+offset and expect 0. Linux only allows it when
      vm.mmap_min_addr is 0 (sudo sysctl vm.mmap_min_addr=0); otherwise those reads crash */
@@ -782,7 +804,12 @@ int plat_identity_early(void){
     else LOG("memory: page 0 mapped (NULL reads give 0)\n"); }
   g_identity_mem=1; return 1; }
 
-void plat_vm_decommit(u8* p, u64 size){ cbits_set((u64)(uintptr_t)p,size,0); madvise(p,size,MADV_DONTNEED); mprotect(p,size,PROT_NONE); }
+void plat_vm_decommit(u8* p, u64 size){ cbits_set((u64)(uintptr_t)p,size,0);
+  if(size && g_guest_fd>=0 && (u64)(uintptr_t)p>=AS_BASE){   /* MADV_DONTNEED would leave the bytes in the file */
+    mprotect(p,size,PROT_NONE);
+    if(fallocate(g_guest_fd,FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE,(off_t)(uintptr_t)p,(off_t)size)) WARN("memory: %llx+%llx not given back (errno %d)\n",(unsigned long long)(uintptr_t)p,(unsigned long long)size,errno);
+    return; }
+  madvise(p,size,MADV_DONTNEED); mprotect(p,size,PROT_NONE); }
 
 void* plat_dl_open(const char* path){ return dlopen(path,RTLD_NOW|RTLD_LOCAL); }
 

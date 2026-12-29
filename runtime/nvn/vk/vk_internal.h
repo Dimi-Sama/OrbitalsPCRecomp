@@ -31,6 +31,7 @@ typedef struct {
         vertex_divisor, prim_list_restart, stencil_export, fs_interlock, blend_adv, gs_passthrough_nv, viewport_array2_nv, feedback_loop,
         color_write_enable, view_min_lod, mem_report, depth_clamp_01, push_descriptor, gpl, sparse_buffer, sparse_aliased, sparse_image, bc, astc_ldr, mirror_clamp_edge,
         minmax_filter, debug_utils, surface_maint1, fmt_4444, vertex_input_dynamic, device_fault, pipe_exec, compute_derivatives;
+    int mem_fd, mem_dmabuf;   // VK_KHR_external_memory_fd, VK_EXT_external_memory_dma_buf: guest memory used in place (vk_share.c), asked for only then
     int amd_marker;    // VK_AMD_buffer_marker: where the GPU got to, for the stall and device-lost reports on AMD (checkpoints' level applies)
     int checkpoints;   // VK_NV_device_diagnostic_checkpoints: 1 = before each dispatch, 2 = draws too (NXRT_VK_CHECKPOINTS=all), 0 = off (=0, or not NVIDIA)
     int corpus_ok;   // everything the translated corpus declares (docs/m5-record-shaders.md section 7): draw parameters, subgroup ballot / vote / shuffle, formatless storage images, gather, geometry
@@ -130,6 +131,10 @@ int vk_alloc_mem(const VkMemoryRequirements *r, VkMemoryPropertyFlags want, VkMe
 void vk_free_mem(vk_alloc *a);
 void vk_alloc_stats(uint64_t *blocks, uint64_t *block_bytes, uint64_t *used_bytes, uint64_t *dedicated_bytes);
 int vk_budget(uint64_t *device_local_budget, uint64_t *device_local_usage);   // VK_EXT_memory_budget; 0 when not available
+
+// Guest memory the GPU uses in place (vk_share.c): integrated GPUs on Linux, by default only on the Steam Deck. NXRT_VK_SHARE=0: never, 1: elsewhere too
+int vk_share_on(void);
+int vk_share_import(uint64_t addr, uint64_t size, VkBufferUsageFlags usage, VkBuffer *buf, vk_alloc *mem);   // 0 on success
 
 // Deferred destruction: freed after the GPU passes the timeline value current at the call (vk_retire_poll runs them)
 void vk_retire(void (*fn)(void *), void *arg);
