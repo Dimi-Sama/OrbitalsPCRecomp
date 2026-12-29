@@ -205,6 +205,7 @@ int vk_dev_open(const vk_dev_opts *o, const char *const *inst_exts, uint32_t n_i
         {VK_NV_VIEWPORT_ARRAY_2_EXTENSION_NAME, &h->viewport_array2_nv}, {VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, &h->push_descriptor},
         {VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME, NULL},   // with the graphics pipeline library only
         {VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME, &h->checkpoints},   // vk_lost's report; NXRT_VK_CHECKPOINTS=0 leaves it off
+        {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, &h->mem_fd}, {VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME, &h->mem_dmabuf},   // vk_share.c
         {VK_AMD_BUFFER_MARKER_EXTENSION_NAME, &h->amd_marker},                     // the same report on AMD (RADV, AMD's driver); =0 leaves it off too
     };
     const char *ck = getenv("NXRT_VK_CHECKPOINTS");
@@ -235,6 +236,7 @@ int vk_dev_open(const vk_dev_opts *o, const char *const *inst_exts, uint32_t n_i
         if (!has_ext(de, nde, ex[i].ext)) continue;
         if (!ex[i].flag && !(has_ext(de, nde, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME))) continue;
         if ((ex[i].flag == &h->checkpoints || ex[i].flag == &h->amd_marker) && ck && *ck == '0') continue;
+        if ((ex[i].flag == &h->mem_fd || ex[i].flag == &h->mem_dmabuf) && !vk_share_on()) continue;
         if (NOEXT(ex[i].ext)) { VKLOG("left out for a test: %s", ex[i].ext); continue; }
         dexts[nd++] = ex[i].ext; if (ex[i].flag) *ex[i].flag = 1;
     }
