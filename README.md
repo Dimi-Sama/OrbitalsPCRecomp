@@ -197,6 +197,10 @@ The Debian launcher and native runtime checks used synthetic game data. [Known i
 - **`pherrymason`** proposed the compilation speed-ups that became the largest-files-first recompilation and the parallel NUP extraction.
   [Issue #62](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/62) · [Issue #63](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/63)
 - **`lynxsenpai`** reported the Intel crash that led to the pipeline cache fix. [Issue #65](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/65)
+- **`orbitaldecomper-code`** made most of the Steam Deck and Linux improvements in v0.2.2: a faster and steadier frame rate, the 1280×800 handheld
+  resolution, F10 settings that work and stay in Gaming Mode, and many fixes in the graphics code.
+  [Pull requests](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pulls?q=is%3Apr+is%3Amerged+author%3Aorbitaldecomper-code)
+- **`k1yr5`** made the compiled game about 2.5 GB smaller on Linux. [PR #105](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/105)
 - **`auz466`** wrote [fsr4up-vk](https://github.com/auz466/fsr4up-vk) (MIT), the native Linux Vulkan port of FSR 4 that Liftoff builds on your PC from AMD's own DLL. **AMD** (FidelityFX SDK, MIT) and **NVIDIA** (Streamline, DLSS, NGX) make the upscalers and frame generation that Liftoff downloads from their repositories.
 - The testers who ran the release candidates and sent bug reports and frame-rate data on AMD, NVIDIA and Steam Deck made the performance and upscaler fixes of 0.2.0 possible.
 
