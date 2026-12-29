@@ -5,7 +5,7 @@ Co-op space adventure, split screen, controllers, the game's own rendering — r
 
 **Experimental LAN co-op (Windows and Linux / SteamOS)** · [Build, connect two PCs and test the Smooth profile](docs/NATIVE_LAN.md). Each PC runs its own copy. Liftoff's **LAN CO-OP** page has a lobby: a game created on one machine shows up on the other, and loading screens and cutscenes wait for both players. The Smooth profile is in the command-line LAN launcher. RecompLauncher and Quiver do not offer LAN. Ordinary offline and local play keep LAN disabled.
 
-**[Download v0.2.1](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases/tag/v0.2.1)** · [Getting started](#getting-started) · [Release notes](docs/RELEASE_NOTES_v0.2.1.md) · [RecompLauncher and Quiver](#recomplauncher-and-quiver) · [Public releases](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases)
+**[Download v0.2.2](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases/tag/v0.2.2)** · [Getting started](#getting-started) · [Release notes](docs/RELEASE_NOTES_v0.2.2.md) · [RecompLauncher and Quiver](#recomplauncher-and-quiver) · [Public releases](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases)
 
 [![Get it on RecompLauncher](https://recomplauncher.com/assets/press/launcher/badge-dark.svg)](https://recomplauncher.com/game/orbitalspcrecomp)
 [![Verified developer on RecompStore](https://recompstore.com/assets/press/verified-dark.svg)](https://recompstore.com/dev/dimi-sama)
@@ -15,6 +15,8 @@ Co-op space adventure, split screen, controllers, the game's own rendering — r
 [![Linux setup](https://img.shields.io/badge/Linux-Setup-1A9FFF?style=for-the-badge&logo=linux&logoColor=white)](#linux)
 
 Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
+
+**v0.2.2.** LAN co-op with a lobby, sound without cuts, shorter freezes in new areas, a faster Steam Deck, updates that stay in the same folder, and a game that can be read from your NUP to save about 10 GB. **On Linux and the Steam Deck, this update compiles the game again once.** [Release notes](docs/RELEASE_NOTES_v0.2.2.md) · [Changelog](CHANGELOG.md)
 
 **v0.2.1.** Fixes a freeze where the picture stopped while the sound went on (#83). Faster installation on Windows (the game code builds in about 9 min 30 s on an i7-14650HX with 16 compilers), no more automatic "Optimize now" card, a Quit to desktop action in F10, and fixes for the first v0.2.0 reports. On Windows, an installation of v0.2.0 compiles only the files that changed (a few minutes). [Release notes](docs/RELEASE_NOTES_v0.2.1.md) · [Changelog](CHANGELOG.md#v021--2026-12-23)
 
