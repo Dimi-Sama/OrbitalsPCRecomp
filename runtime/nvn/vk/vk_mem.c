@@ -508,9 +508,9 @@ static void guest_copy_both(void *staging, void *shadow, const void *guest) {
 // and at 2560x1440 a movie's two took 1,470 write faults a frame without this
 static void page_rewritten(pool_t_ *p, uint64_t pg) {
     if (p->last_dirty[pg] == (uint32_t)g_frame) return;
-    // 8 on Linux: a page written a little less often stays writable too. In the co-op scene on the Steam Deck, 87 instead of 136 write faults a frame
+    // 16 on Linux: a page written a little less often stays writable too. In some sessions the game comes back to many of its pages after 9 to 12 frames
 #ifdef __linux__
-    enum { HOT_GAP_DEFAULT = 8 };
+    enum { HOT_GAP_DEFAULT = 16 };
 #else
     enum { HOT_GAP_DEFAULT = 2 };
 #endif
