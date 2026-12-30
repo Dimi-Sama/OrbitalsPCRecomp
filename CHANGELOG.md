@@ -4,6 +4,10 @@ The upstream recompiler's own history is in [CHANGELOG.txt](CHANGELOG.txt).
 
 ## Unreleased
 
+## v0.2.3 — 2026-12-30
+
+[Release notes](docs/RELEASE_NOTES_v0.2.3.md)
+
 - **More FPS on the Steam Deck: the GPU uses the game's memory directly instead of copying it.** 7 to 11 % more in the four places its author measured on a Steam Deck LCD, about 5 % in an uncapped co-op scene on a Steam Deck OLED. The longest pause while a level loads gets about 0.2 s longer. Only the Steam Deck uses it by default ([#136](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/136), PR #137; thanks to @orbitaldecomper-code).
 - On the Steam Deck, some sessions ran up to 13 % slower than others in the same place. On Linux, memory pages that change often now stay writable longer, which fixes it ([#134](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/134), PR #135; thanks to @orbitaldecomper-code).
 - On Linux and the Steam Deck, the graphics code is built with a recording of real play, so its busy parts run faster: 2 to 4 % more FPS on a Steam Deck LCD as measured by its author, about 2 % in a co-op scene on a Steam Deck OLED ([#100](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/100), PR #138; thanks to @orbitaldecomper-code).
