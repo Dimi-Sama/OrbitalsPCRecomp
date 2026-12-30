@@ -75,6 +75,11 @@ static const char* ue_cmdline_host(const char* host, u64* size){
    names the archive and says where each one starts. A file that is in the folder too is read from the folder. The launcher looks for the
    first line in this program before it leaves files in the NUP */
 #define NUP_FILES ".nup-files"
+#ifdef _WIN32
+#define NUP_PATH "utf8:"   /* the list is UTF-8, other paths are in the system's code page (win_file_path) */
+#else
+#define NUP_PATH ""
+#endif
 __attribute__((used)) static const char NUP_MARK[]="LIFTOFF-NUP 1";   /* used: a compiler may turn the comparison into numbers */
 
 static void scan(const char* host, int di){
@@ -198,6 +203,7 @@ static void occlusion_ini(void){
     LOG("occlusion: the game uses visibility results that are up to %d frames old (Engine.ini)\n",frames); }
 
 static void nup_fail(const char* archive, const char* why){
+  if(!strncmp(archive,"utf8:",5)) archive+=5;
   char m[1800]; snprintf(m,sizeof m,"The game reads its data from your NUP file, and %s:\n\n%s\n\n"
     "Put the file back, or open Liftoff to choose where it is now.",why,archive);
   LOG("RomFS: NUP: %s (%s)\n",why,archive);
@@ -215,7 +221,7 @@ static void nup_files(const char* dir){
   while(fgets(line,sizeof line,f)){
     line[strcspn(line,"\r\n")]=0;
     if(first){ first=0; if(strcmp(line,NUP_MARK)) nup_fail(list,"its list of files was made by another version"); }
-    else if(!strncmp(line,"archive ",8)) snprintf(archive,sizeof archive,"%s",line+8);
+    else if(!strncmp(line,"archive ",8)) snprintf(archive,sizeof archive,NUP_PATH "%s",line+8);
     else if(!strncmp(line,"size ",5)) length=strtoull(line+5,NULL,10);
     else if(!strncmp(line,"header ",7)){   /* holds the checksum of the archive's table of contents */
       u64 have=plat_file_size(archive); if(!have) nup_fail(archive,"the file is not there any more");

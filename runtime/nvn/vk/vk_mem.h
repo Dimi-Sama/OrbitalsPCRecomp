@@ -25,7 +25,7 @@ void vkm_gpu_wrote(uint64_t addr, uint64_t len);
 // A dispatch's written range [a, a+n). vkm_wb_prepare plans it before the shader runs (land: its record, NULL none): the snapshot (host or device memory,
 // NXRT_VK_WB_BASE_DEVICE), the room its comparison writes, its record and its completion post are all made there or none is. After the shader
 // vkm_gpu_writebacks takes exactly that path (no plan: the whole range goes back). A planned range that will not be written back goes to vkm_wb_drop
-typedef struct { uint64_t a, n; void *land; int covered; } vkm_writeback;   // covered: an earlier comparison of this submission takes it
+typedef struct { uint64_t a, n; void *land; int covered; } vkm_writeback;   // covered: 1 an earlier comparison of this submission takes it, 2 the pool is shared (vk_share.c): nothing goes back
 int vkm_wb_prepare(vkm_writeback *w);   // 1 when a snapshot copy was recorded (the dispatch must wait for it)
 void vkm_gpu_writebacks(vkm_writeback *ranges, int count);
 void vkm_wb_drop(vkm_writeback *ranges, int count);

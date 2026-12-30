@@ -44,9 +44,15 @@ typedef struct {
     uint64_t hot_n, cursor;       // vkm_sync_all's position
     uint64_t up_b, up_never, up_hot;   // bytes uploaded since the last report: all, of pages never copied, of hot pages
     uint32_t nvn_flags;           // the game's NVNmemoryPoolFlags (vkm_pool_flags): CPU_NO_ACCESS = the CPU never reads or writes it
+    uint8_t share;                // SHARE_*: on the way to being used in place, or below SHARE_PICKED the reports in a row with many copies
+    VkBuffer sh_buf; vk_alloc sh_mem;   // SHARE_READY: the buffer over guest memory that takes buf[0]'s place
 } pool_t_;
 // GST_WRITTEN: the GPU has written this page. GST_SHADOW: its shadow is what the device has, bytes in flight aside (set for hot pages, which are not write-protected)
 enum { GST_WRITTEN = 1, GST_SHADOW = 2 };
+
+// pool_t_.share. Small pools are not worth a buffer import (SHARE_SIZE), pools from 8 MB on are sparse. SHARE_COPIED: 2 MB in 60 frames
+enum { SHARE_PICKED = 3, SHARE_READY = 4, SHARE_ON = 5, SHARE_NO = 6, SHARE_SIZE = 256 << 10, SHARE_COPIED = 2 << 20 };
+static int g_shared;   // pools shared since the start
 
 static pool_t_ *g_pool[MAXPOOL]; static int g_npool;
 // research/extreme-performance: the pools' start addresses side by side, for pool_find_route's binary search (it read g_pool[m]->lo
@@ -322,6 +328,7 @@ static int win_for(const pool_t_ *p, uint64_t off, uint64_t n) { int k = win_of(
 void vkr_bview_forget(VkBuffer b);   // vk_replay.c: the texel buffer views kept over a buffer, destroyed before it is
 static void pool_free(pool_t_ *p) {
     for (int k = 0; k < p->nwin; k++) if (p->buf[k]) { vkr_bview_forget(p->buf[k]); vkDestroyBuffer(g_vk.dev, p->buf[k], NULL); }
+    if (p->sh_buf) { vkDestroyBuffer(g_vk.dev, p->sh_buf, NULL); vk_free_mem(&p->sh_mem); }
     if (p->sparse) { for (uint64_t g = 0; g < p->ngran; g++) vk_free_mem(&p->gran[g]); free(p->gran); }
     else for (int k = 0; k < p->nwin; k++) vk_free_mem(&p->mem[k]);
     if (p->shadow) {
@@ -508,9 +515,9 @@ static void guest_copy_both(void *staging, void *shadow, const void *guest) {
 // and at 2560x1440 a movie's two took 1,470 write faults a frame without this
 static void page_rewritten(pool_t_ *p, uint64_t pg) {
     if (p->last_dirty[pg] == (uint32_t)g_frame) return;
-    // 8 on Linux: a page written a little less often stays writable too. In the co-op scene on the Steam Deck, 87 instead of 136 write faults a frame
+    // 16 on Linux: a page written a little less often stays writable too. In some sessions the game comes back to many of its pages after 9 to 12 frames
 #ifdef __linux__
-    enum { HOT_GAP_DEFAULT = 8 };
+    enum { HOT_GAP_DEFAULT = 16 };
 #else
     enum { HOT_GAP_DEFAULT = 2 };
 #endif
@@ -521,6 +528,7 @@ static void page_rewritten(pool_t_ *p, uint64_t pg) {
 }
 // Whether page pg's device copy is behind guest memory: never copied, hot, or written (a fault stamped it) since its copy; untracked pages always are
 static inline int page_needs(pool_t_ *p, uint64_t pg) {
+    if (p->share == SHARE_ON) return 0;   // no device copy
     if (atomic_load(&p->gpu_pending[pg])) return 0;   // a GPU write in flight: the device copy is ahead until its bytes are written back
     if (p->hot[pg]) return p->hot_at[pg] != atomic_load(&g_sub_epoch);
     if (!p->up[pg] || !p->span) return 1;
@@ -576,8 +584,9 @@ static void up_order(pool_t_ *p, uint64_t p0, uint64_t p1, copy_batch *b, VkComm
 // Order per run (nxnative's): take the stamp, write-protect, then read guest memory: a write after the protection faults and is seen at the next check
 static _Atomic uint64_t s_ps_prot_ns, s_ps_prot_n, s_ps_stage_ns, s_ps_copy_ns, s_ps_vq_ns, s_ps_vq_n, s_ps_cm_pages;   // research: pool_sync's protections, staging, guest reads, VirtualQuery
 static uint64_t pool_sync(pool_t_ *p, uint64_t p0, uint64_t p1, VkCommandBuffer cb, uint64_t budget, uint64_t *stop_at) {
-    if (!p->span) p->span = nvn_dirty_span((const void *)p->lo, p->hi - p->lo);
     if (p1 > p->npages) p1 = p->npages;
+    if (p->share == SHARE_ON) { if (stop_at) *stop_at = p1; return 0; }
+    if (!p->span) p->span = nvn_dirty_span((const void *)p->lo, p->hi - p->lo);
     copy_batch b; b.n = 0; b.src = b.dst = VK_NULL_HANDLE;
     uint64_t queued = 0, pages = 0, runs = 0, t0 = now_ns(), pg = p0;
     while (pg < p1 && queued < budget) {
@@ -1241,12 +1250,27 @@ static void wb_to_host(VkCommandBuffer cb) {
                    VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
                    VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
 }
+// A GPU write into a shared pool is in guest memory already. Once it is done, only the dirty tracker has to hear of it, for textures made from these pages
+static int pool_is_shared(uint64_t addr, uint64_t len) {
+    if (!g_shared || !len) return 0;
+    lk_rd(); pool_t_ *p = pool_find((uintptr_t)addr, len); int on = p && p->share == SHARE_ON; lk_rd_end();
+    return on;
+}
+typedef struct { uint64_t addr, len; } shared_wb;
+static void shared_land(void *arg) { shared_wb *w = arg; dm_guest_write_prepare((void *)(uintptr_t)w->addr, (size_t)w->len); free(w); }
+static void shared_wrote(uint64_t addr, uint64_t len, int batched) {
+    VkCommandBuffer cb = batched ? VK_NULL_HANDLE : vks_cb();
+    if (cb) vk_mem_barrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+    shared_wb *w = malloc(sizeof *w); w->addr = addr; w->len = len;
+    vks_post_fn(shared_land, w);
+}
 static void wb_seal(uint64_t addr, uint64_t len);
 static void gpu_wrote(uint64_t addr, uint64_t len, int batched) {
     if (wb_off()) return;
     wb_seal(addr, len);
     wblog("rec", addr, len, 4, 0);
     if (wb_skip(addr, len, 1)) return;
+    if (pool_is_shared(addr, len)) { shared_wrote(addr, len, batched); return; }
     VkBuffer pb; VkDeviceSize po;
     VkCommandBuffer cb = vks_cb();
     if (!cb || !len || !vkm_addr(addr, len, &pb, &po)) return;
@@ -1293,6 +1317,7 @@ int vkm_wb_prepare(vkm_writeback *w) {
     if (w->land) { wb_plan_drop(w->land); w->land = NULL; }   // planned for an earlier dispatch that posted nothing (its copy is recorded: its room is not rewound)
     w->covered = 0;
     if (wb_off() || wb_skip(w->a, len, 0)) return 0;
+    if (pool_is_shared(w->a, len)) { w->covered = 2; return 0; }
     if (vkc_int("wb_whole", 0) || !cb || !len || !vkm_addr(w->a, len, &pb, &po) || !wr_init()) return 0;
     if (wbc_on() && wbo_find(&g_wbo, w->a, len, vkm_pool_gen())) { w->covered = 1; return 0; }
     static uint64_t seen; static int every = -1; if (every < 0) every = vkc_int("wb_base_device_fail", 0);
@@ -1365,9 +1390,12 @@ void vkm_gpu_writebacks(vkm_writeback *ranges, int count) {
     if (defer_host < 0) defer_host = vkc_int("wb_defer_host", 0);
     int immediate = 0;
     // These operations only read game buffers and write to independent staging allocations.
+    int shared = 0; for (int i = 0; i < count; i++) shared |= ranges[i].covered == 2;
     vk_mem_barrier(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
-                   VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+                   VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT | (shared ? VK_PIPELINE_STAGE_2_HOST_BIT : 0),
+                   VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT | (shared ? VK_ACCESS_2_HOST_READ_BIT : 0));
     for (int i = 0; i < count; i++) {
+        if (ranges[i].covered == 2) { ranges[i].covered = 0; shared_wrote(ranges[i].a, ranges[i].n, 1); continue; }   // (the barrier above is for it too)
         wbr_note(ranges[i].a, ranges[i].n, ranges[i].land != NULL || ranges[i].covered);
         if (ranges[i].covered) { ranges[i].covered = 0; g_wbr.reused++; g_wbr.reused_bytes += ranges[i].n; (void)wb_skip(ranges[i].a, ranges[i].n, 1); continue; }
         if (ranges[i].land) immediate |= gpu_wrote_base(&ranges[i], cb);
@@ -1382,10 +1410,62 @@ void vkm_wb_drop(vkm_writeback *ranges, int count) { for (int i = 0; i < count; 
 // Writes whose bytes the CPU knows (inline uniform updates, fills): the GPU writes the mirror in order, guest memory gets the same bytes at completion
 void vkm_cpu_also(uint64_t addr, uint64_t len, const void *data, int fill, uint32_t value) {
     wb_seal(addr, len);
+    if (pool_is_shared(addr, len)) { shared_wrote(addr, len, 0); return; }
     wb_t *w = calloc(1, sizeof *w); w->addr = addr; w->len = len; w->kind = fill ? 2 : 1; w->fill = value;
     if (!fill) { uint8_t *c = malloc((size_t)len); memcpy(c, data, (size_t)len); w->cpu = c; }
     gpu_pending(addr, len, 1);
     vks_post_fn(wb_land, w);
+}
+
+// ---------- Pools the GPU uses in place (vk_share.c) ----------
+// A pool the game writes a lot gives up its device copy: its buffer is then guest memory itself, as on the console. Nothing is copied or write-protected for it
+// any more, and GPU writes need no way back. The game only reuses memory after its fence, which comes when the GPU is really done, so the order of the CPU's
+// and the GPU's accesses is the console's. Every 60 frames: pools that had SHARE_COPIED bytes copied in SHARE_PICKED reports in a row are picked
+static int pool_can_share(const pool_t_ *p) {   // whole pages in one plain buffer, and all of it guest memory the game has
+    extern unsigned long long plat_vm_committed_run(unsigned long long a, unsigned long long max_pages);
+    return !p->sparse && p->nwin == 1 && p->size >= SHARE_SIZE && p->lo == p->base && p->hi - p->lo == p->size && !(p->nvn_flags & 1) &&
+           plat_vm_committed_run(p->base, p->npages) >= p->npages;
+}
+static int g_share_todo;   // pools between SHARE_PICKED and SHARE_ON
+static void pool_share_pick(void) {   // at a report, before its copy counts start again; g_lk is held
+    if (!vk_share_on()) return;
+    for (int i = 0; i < g_npool; i++) { pool_t_ *p = g_pool[i];
+        if (p->share >= SHARE_PICKED) continue;
+        p->share = p->up_b >= SHARE_COPIED && pool_can_share(p) ? p->share + 1 : 0;
+        g_share_todo += p->share == SHARE_PICKED; }
+}
+typedef struct { VkBuffer buf; vk_alloc mem; } old_copy;
+static void old_copy_free(void *arg) { old_copy *o = arg; vkr_bview_forget(o->buf); vkDestroyBuffer(g_vk.dev, o->buf, NULL); vk_free_mem(&o->mem); free(o); }
+static void pool_share_step(void) {   // each frame, on the recording thread between two recordings
+    if (!g_share_todo) return;
+    int left = 0, ready = 0; uint64_t t0 = now_ns();
+    lk_rd();
+    for (int i = 0; i < g_npool; i++) { pool_t_ *p = g_pool[i];
+        if (p->share == SHARE_PICKED) {
+            if (now_ns() - t0 > 2000000) { left++; continue; }   // 2 ms a frame, the others in the next ones
+            p->share = vk_share_import(p->base, p->size, g_usage, &p->sh_buf, &p->sh_mem) ? SHARE_NO : SHARE_READY;
+        }
+        ready += p->share == SHARE_READY; }
+    lk_rd_end();
+    g_share_todo = left + ready;
+    if (left || !ready) return;
+    vks_finish();   // GPU writes into the device copies land in guest memory first
+    old_copy *old[64]; int n = 0; uint64_t bytes = 0;
+    lk_wr();
+    for (int i = 0; i < g_npool && n < 64; i++) { pool_t_ *p = g_pool[i];
+        if (p->share != SHARE_READY) continue;
+        int pending = 0; for (uint64_t k = 0; k < p->npages && !pending; k++) pending = atomic_load(&p->gpu_pending[k]);
+        old_copy *o = pending ? NULL : malloc(sizeof *o);
+        if (!o) continue;   // again in the next frame
+        *o = (old_copy){p->buf[0], p->mem[0]}; old[n++] = o;
+        p->buf[0] = p->sh_buf; p->mem[0] = p->sh_mem; p->sh_buf = VK_NULL_HANDLE; memset(&p->sh_mem, 0, sizeof p->sh_mem);
+        p->bound = p->size; p->hot_n = 0; memset(p->hot, 0, p->npages); p->share = SHARE_ON; bytes += p->size;
+    }
+    if (n) atomic_fetch_add(&g_pool_gen, 1);   // the old buffers are remembered in places
+    lk_wr_end();
+    g_shared += n; g_share_todo -= n;
+    for (int i = 0; i < n; i++) vk_retire(old_copy_free, old[i]);
+    if (n) VKLOG("share: the GPU now uses %d more memory pools in place (%.1f MB; %d since the start)", n, bytes / 1048576.0, g_shared);
 }
 
 // ---------- Frames, statistics ----------
@@ -1404,6 +1484,7 @@ void vkm_stats(vkm_stats_t *s) {
 void vkm_frame_tick(uint64_t frame) {
     static vkm_stats_t prev; static uint64_t prev_frame, t_prev;
     g_frame = frame + 1; g_budget_used = 0; g_seen_on = vkc_int("use_seen", 1);
+    pool_share_step();
     static int stagger = -1, left = 0;
     if (stagger < 0) {
         // On Linux by default: cooling every hot page in one frame (about 4,900 on the Steam Deck) means as many protection changes and
@@ -1459,6 +1540,7 @@ void vkm_frame_tick(uint64_t frame) {
       for (int i = 0; i < g_npool; i++) { pool_t_ *q = g_pool[i]; for (int k = 0; k < 4; k++) if (!top[k] || q->up_b > top[k]->up_b) { for (int j = 3; j > k; j--) top[j] = top[j - 1]; top[k] = q; break; } }
       for (int k = 0; k < 4; k++) if (top[k] && top[k]->up_b >> 20) VKLOG("  pool %#llx+%llu MB: %llu MB uploaded since the last line (never copied %llu, hot %llu), span %d, %llu hot pages", (unsigned long long)top[k]->lo, (unsigned long long)(top[k]->size >> 20),
           (unsigned long long)(top[k]->up_b >> 20), (unsigned long long)(top[k]->up_never >> 20), (unsigned long long)(top[k]->up_hot >> 20), top[k]->span != NULL, (unsigned long long)top[k]->hot_n);
+      pool_share_pick();
       for (int i = 0; i < g_npool; i++) g_pool[i]->up_b = g_pool[i]->up_never = g_pool[i]->up_hot = 0;
       lk_rd_end(); }
 }

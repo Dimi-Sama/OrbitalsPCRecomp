@@ -26,7 +26,8 @@ python -B switchrecomp.py --build-runtime --target win64 --backend win32 --cc gc
 resources=$(x86_64-w64-mingw32-objdump -h bin/runtime_win64_win32.exe | awk '$2 == ".rsrc" { print $3 }')
 (( 16#${resources:-0} > 65536 )) || { echo "Orbitals.exe has no icon" >&2; exit 1; }
 echo "== Linux runtime"
-python -B tools/steamdeck/cross/build.py runtime --strip --jobs "$jobs" --out build/release-linux
+# The recording tells Clang which graphics code is busy (tools/release/recording/README.md)
+python -B tools/steamdeck/cross/build.py runtime --strip --jobs "$jobs" --nvn-profile tools/release/recording/nvn-linux.profdata --out build/release-linux
 echo "== Archives of $version"
 python -B tools/release/package.py --ref HEAD --version "$version" --out "$out" --windows-runtime bin/runtime_win64_win32.exe \
   --linux-runtime build/release-linux/Orbitals --sdl3 $tools/SDL3.dll --upscalers "$upscalers"

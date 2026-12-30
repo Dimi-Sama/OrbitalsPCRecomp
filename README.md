@@ -5,7 +5,7 @@ Co-op space adventure, split screen, controllers, the game's own rendering — r
 
 **Experimental LAN co-op (Windows and Linux / SteamOS)** · [Build, connect two PCs and test the Smooth profile](docs/NATIVE_LAN.md). Each PC runs its own copy. Liftoff's **LAN CO-OP** page has a lobby: a game created on one machine shows up on the other, and loading screens and cutscenes wait for both players. The Smooth profile is in the command-line LAN launcher. RecompLauncher and Quiver do not offer LAN. Ordinary offline and local play keep LAN disabled.
 
-**[Download v0.2.2](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases/tag/v0.2.2)** · [Getting started](#getting-started) · [Release notes](docs/RELEASE_NOTES_v0.2.2.md) · [RecompLauncher and Quiver](#recomplauncher-and-quiver) · [Public releases](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases)
+**[Download v0.2.3](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases/tag/v0.2.3)** · [Getting started](#getting-started) · [Release notes](docs/RELEASE_NOTES_v0.2.3.md) · [RecompLauncher and Quiver](#recomplauncher-and-quiver) · [Public releases](https://github.com/Dimi-Sama/OrbitalsPCRecomp/releases)
 
 [![Get it on RecompLauncher](https://recomplauncher.com/assets/press/launcher/badge-dark.svg)](https://recomplauncher.com/game/orbitalspcrecomp)
 [![Verified developer on RecompStore](https://recompstore.com/assets/press/verified-dark.svg)](https://recompstore.com/dev/dimi-sama)
@@ -15,6 +15,8 @@ Co-op space adventure, split screen, controllers, the game's own rendering — r
 [![Linux setup](https://img.shields.io/badge/Linux-Setup-1A9FFF?style=for-the-badge&logo=linux&logoColor=white)](#linux)
 
 Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
+
+**v0.2.3.** A faster Steam Deck: 24 to 63 % more FPS than v0.2.1 on a Steam Deck LCD, depending on the place and the setting. On Windows, playing from a NUP works when its path has letters such as é or 游. Coming from v0.2.2, nothing is compiled again. [Benchmarks](#performance-benchmarks) · [Release notes](docs/RELEASE_NOTES_v0.2.3.md)
 
 **v0.2.2.** LAN co-op with a lobby, sound without cuts, shorter freezes in new areas, a faster Steam Deck, updates that stay in the same folder, and a game that can be read from your NUP to save about 10 GB. **On Linux and the Steam Deck, this update compiles the game again once.** [Release notes](docs/RELEASE_NOTES_v0.2.2.md) · [Changelog](CHANGELOG.md)
 
@@ -53,6 +55,24 @@ Built on [SwitchRecomp by MZ Labs](docs/SWITCH2RECOMP.md).
 
 ## Performance benchmarks
 
+### v0.2.3 on the Steam Deck
+
+| Steam Deck LCD, 1280×800 handheld | v0.2.1 | v0.2.3 | Improvement |
+|---|---|---|---|
+| Co-op scene, 30 FPS cap | 19.9 FPS | 30.0 FPS | **+51 %** |
+| Co-op scene, unlocked | 25.2 FPS | 33.7 FPS | **+33 %** |
+| Episode 6, unlocked | 20.7 FPS | 33.6 FPS | **+63 %** |
+| Episode 9, unlocked | 29.2 FPS | 38.6 FPS | **+33 %** |
+| Episode 3, unlocked | 31.5 FPS | 41.7 FPS | **+33 %** |
+
+Measured by **`orbitaldecomper-code`** over 90 runs. In TV mode the gain is 25 to 52 % at 1280×800 and 24 to 32 % at 1080p, where the same places run at 21 to 28 FPS. [All the results](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/108)
+
+Game update 1.0.5, 15 W with automatic clocks, Desktop Mode, 3D at 1068×668, three runs of each version in turn. The v0.2.3 side is their own build of the same Linux code. With the 30 FPS cap, each version ran its default setting: "30 (reference)" in v0.2.1, "30 (async replay)" in v0.2.3.
+
+On an RTX 5070 Laptop at 1080p, unlocked, v0.2.3 is as fast as v0.2.1: about 62 FPS in the co-op scene (three runs of each, measured with v0.2.3-beta.2, the same code).
+
+### v0.2.0
+
 The same two-player co-op scenes on v0.1.7.5 and v0.2.0, each installed from scratch through its own launcher and run in turn. Higher is better.
 
 | Configuration / Scene | v0.1.7.5 | v0.2.0 | Improvement |
@@ -76,7 +96,7 @@ The slowest frames improve even more, which is what you feel as hitches:
 **Test conditions.** Game update 1.0.5. Laptop: i7-14650HX, RTX 5070 Laptop, 32 GB, Windows 11, **540p internal 3D resolution**, frame rate unlocked, three runs of each version. Steam Deck: OLED, SteamOS, handheld, 540p internal 3D resolution, **15 W with automatic clocks**, interleaved runs with the order swapped each round. *Unlimited* is the launcher's "Unlocked frame rate (benchmark)" mode; *30 FPS cap* is the game's own pacing. Shader caches were warm. FSR, DLSS, frame generation and LAN were off. The charts and every figure come from these measurements only.
 
 > [!NOTE]
-> **The Steam Deck does not hold 30 FPS everywhere.** Menus, cutscenes and lighter areas do, and the Deep Matter Caves come close (29.2 FPS on average over three runs, with about 44 % of the frames slower than 33 ms and a wide spread from run to run). Heavy co-op scenes such as the hub route and the Secret Gardens still run at 25 to 28 FPS.
+> **In v0.2.0, the Steam Deck did not hold 30 FPS everywhere.** Menus, cutscenes and lighter areas did, and the Deep Matter Caves came close (29.2 FPS on average over three runs, with about 44 % of the frames slower than 33 ms and a wide spread from run to run). Heavy co-op scenes such as the hub route and the Secret Gardens ran at 25 to 28 FPS.
 
 Measurements on an RTX 5080 and an RX 9070 XT will be added here once they have been made on both versions. Until then they are listed as "not measured" in [the full benchmark report](docs/PERFORMANCE_v0.2.0.md), which also gives the frame-time percentiles, memory use, startup, cold-cache runs and the installation times step by step.
 
@@ -197,10 +217,11 @@ The Debian launcher and native runtime checks used synthetic game data. [Known i
 - **`pherrymason`** proposed the compilation speed-ups that became the largest-files-first recompilation and the parallel NUP extraction.
   [Issue #62](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/62) · [Issue #63](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/63)
 - **`lynxsenpai`** reported the Intel crash that led to the pipeline cache fix. [Issue #65](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/65)
-- **`orbitaldecomper-code`** made most of the Steam Deck and Linux improvements in v0.2.2: a faster and steadier frame rate, the 1280×800 handheld
-  resolution, F10 settings that work and stay in Gaming Mode, and many fixes in the graphics code.
+- **`orbitaldecomper-code`** made most of the Steam Deck and Linux improvements in v0.2.2 and v0.2.3: a faster and steadier frame rate, the 1280×800 handheld
+  resolution, F10 settings that work and stay in Gaming Mode, many fixes in the graphics code, and the Steam Deck benchmarks of v0.2.3.
   [Pull requests](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pulls?q=is%3Apr+is%3Amerged+author%3Aorbitaldecomper-code)
 - **`k1yr5`** made the compiled game about 2.5 GB smaller on Linux. [PR #105](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/105)
+- **`asomimlrxd`** found and fixed the NUPs that Windows could not open when their path has letters such as é or 游. [PR #140](https://github.com/Dimi-Sama/OrbitalsPCRecomp/pull/140)
 - **`auz466`** wrote [fsr4up-vk](https://github.com/auz466/fsr4up-vk) (MIT), the native Linux Vulkan port of FSR 4 that Liftoff builds on your PC from AMD's own DLL. **AMD** (FidelityFX SDK, MIT) and **NVIDIA** (Streamline, DLSS, NGX) make the upscalers and frame generation that Liftoff downloads from their repositories.
 - The testers who ran the release candidates and sent bug reports and frame-rate data on AMD, NVIDIA and Steam Deck made the performance and upscaler fixes of 0.2.0 possible.
 
@@ -296,8 +317,8 @@ when GCC is unavailable. Downloads are reused across launcher updates. [Linux bu
 ### Steam Deck
 
 Open the Linux kit in Desktop Mode. Setup uses the included runtime and downloads Zig when needed to compile your copy. You can also reuse
-a compatible module. The **Performance** preset uses 720p internal 3D, and **3D resolution** can be changed in F10. v0.2.0 runs the heaviest co-op scenes at about 25 to
-28 FPS at 15 W, and holds 30 FPS in lighter areas and cutscenes: demanding co-op scenes can still run below 30 FPS.
+a compatible module. The **Performance** preset uses 720p internal 3D, and **3D resolution** can be changed in F10. v0.2.3 holds 30 FPS at 1280×800 in
+the co-op scene we measure on a Steam Deck LCD at 15 W. More demanding scenes, and TV mode at 1080p, can still run below 30 FPS.
 [Steam Deck build guide](BUILDING.md#linux--steam-deck) · [Performance benchmarks](#performance-benchmarks)
 
 ## RecompLauncher and Quiver
