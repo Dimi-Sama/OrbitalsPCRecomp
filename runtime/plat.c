@@ -234,10 +234,12 @@ void* plat_dl_sym(void* h, const char* n){ return (void*)GetProcAddress((HMODULE
 #define WIN_FILE_PATH_CAP 4096
 
 /* Session directories can push individual RomFS files past MAX_PATH. Extended
-   paths let us open them independently of the machine's long-path policy. */
+   paths let us open them independently of the machine's long-path policy.
+   A path after "utf8:" is UTF-8 (the player's NUP, svc_fs.c): the system's code page may not have its letters. */
 static int win_file_path(const char* path, wchar_t out[WIN_FILE_PATH_CAP]){
   wchar_t input[WIN_FILE_PATH_CAP];
-  if(!MultiByteToWideChar(CP_ACP,0,path,-1,input,WIN_FILE_PATH_CAP)) return 0;
+  int utf8=!strncmp(path,"utf8:",5);
+  if(!MultiByteToWideChar(utf8?CP_UTF8:CP_ACP,0,path+(utf8?5:0),-1,input,WIN_FILE_PATH_CAP)) return 0;
   for(wchar_t* p=input; *p; ++p) if(*p==L'/') *p=L'\\';
   if(wcsncmp(input,L"\\\\?\\",4)==0 || wcsncmp(input,L"\\\\.\\",4)==0){ wcscpy(out,input); return 1; }
   wchar_t* absolute=out+8;
